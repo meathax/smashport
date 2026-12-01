@@ -552,7 +552,7 @@ const std::vector<u32>& display_pens(const Machine& m) {
     pens = m.pens;
     for (int p = 0; p < 2; ++p) {
         const int bank = of::player_bank(m.ram, p), c = player_character(p);
-        if (c > 0) pc::apply_palette(pens, bank, c);
+        if (c > 0) pc::apply_palette(pens, bank, c, p);
         else of::apply(pens, bank, g_settings.outfit[std::size_t(p)]);
     }
     return pens;

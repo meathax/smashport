@@ -84,11 +84,14 @@ inline std::shared_ptr<const std::vector<std::uint8_t>> gfx(const gsp::Machine& 
     return e.art;
 }
 
-// Character colours into a 64-pen bank of the display pens.
-inline void apply_palette(std::span<std::uint32_t> pens, int bank, int c) {
+// Character colours into a 64-pen bank of the display pens; player p (0/1) adds the
+// character's player-2 colours (e.g. a different outfit colour) when it has them.
+inline void apply_palette(std::span<std::uint32_t> pens, int bank, int c, int p = 0) {
     if (c <= 0 || c >= kCount || bank < 0 || std::size_t(bank) + 64 > pens.size()) return;
     const Pack& pk = kPack[c - 1];
     for (int i = 0; i < pk.pen_count; ++i) pens[std::size_t(bank) + pk.pens[i].pen] = pk.pens[i].rgb;
+    if ((p & 1) && pk.pens2)
+        for (int i = 0; i < pk.pen2_count; ++i) pens[std::size_t(bank) + pk.pens2[i].pen] = pk.pens2[i].rgb;
 }
 
 // The 64-colour retail palette of player p (NUP1 / NUP2 in the L8 program) with character c
@@ -103,7 +106,7 @@ inline std::array<std::uint32_t, 64> palette(const gsp::Machine& m, int p, int c
         pal[std::size_t(i)] = (ch5((v >> 10) & 31u) << 16) | (ch5((v >> 5) & 31u) << 8) | ch5(v & 31u);
     }
     if (c == 0) outfit::apply(pal, 0, s);
-    else apply_palette(pal, 0, c);
+    else apply_palette(pal, 0, c, p);
     return pal;
 }
 
