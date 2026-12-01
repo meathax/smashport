@@ -84,6 +84,13 @@ const std::vector<XTable>& x_tables() {
         // Its source-matched prefix consumes four signed 16.16 values per door.
         {"HULKS.ASM:228 GXL (GHULK)", 0xFFE3BBD0u, Field::FixHi, STV_ROM_X_FFE3BBD0},
         {"HULKS.ASM:229 GXR (GHULK)", 0xFFE3BC50u, Field::FixHi, STV_ROM_X_FFE3BC50},
+        // OPENCLS mouth/statue overlays (FACL1/FACL2/FACR1/FACR2, 208-bit
+        // records ending at GXL). Their ADJSTWTL screen X must follow the
+        // carved wall faces (left wall, right wall +widen) like GXL/GXR.
+        {"SNAKE.ASM:245 FACL1", 0xFFF46010u, Field::FixHi, {0x68}},
+        {"SNAKE.ASM:249 FACL2", 0xFFF460E0u, Field::FixHi, {0x5F}},
+        {"SNAKE.ASM:253 FACR1", 0xFFF461B0u, Field::FixHi, {0x128}},
+        {"SNAKE.ASM:257 FACR2", 0xFFF46280u, Field::FixHi, {0x131}},
         {"SNAKE.ASM:263 GXL", 0xFFF46350u, Field::FixHi, STV_ROM_X_FFF46350},
         {"SNAKE.ASM:264 GXR", 0xFFF463B0u, Field::FixHi, STV_ROM_X_FFF463B0},
         {"TANK.ASM:651 SX", 0xFFEE02C0u, Field::FixHi, STV_ROM_X_FFEE02C0},
@@ -299,6 +306,7 @@ void Machine::draw_aimed_sprite(u32 offset,int width,int height,int x,int y,int 
                 sprite_coverage[cell]=world_ink;
                 shadow_underlay[cell]=0;
             }
+            if(!vram_tag.empty()){ vram_tag[cell]=dma_object_tag; if(!dma_object_tag)vram_back[cell]=vram[cell]; }
         }
     }
 }
@@ -932,11 +940,12 @@ bool apply_enhanced(Machine& m, int widen) {
         r.sl(slot, enhanced_data_address(pointer));
     }
     // SCORE GETCNT indexes the DIP-selected shot table on refill and meter
-    // depletion. Faster Widescreen fire drains a segment sooner, so spray,
-    // grenade and non-stop shots double and bubble (fire cadence unchanged)
-    // gains 60%, rounded to nearest. Entry zero is the default gun.
+    // depletion. Faster Widescreen fire (6 ticks vs 8) drains a segment sooner;
+    // spray, grenade and non-stop shots rise 50% (about 1.13x retail time per
+    // segment) and bubble (fire cadence unchanged) 25%, rounded to nearest
+    // (29 November 2026; was 2x / 1.6x). Entry zero is the default gun.
     for (u32 base : {0xffe28b50u, 0xffe28bd0u}) {
-        constexpr unsigned num[5]={1,2,8,2,2}, den[5]={1,1,5,1,1};
+        constexpr unsigned num[5]={1,3,5,3,3}, den[5]={1,2,4,2,2};
         for (unsigned mode=1; mode<=4; ++mode) {
             auto& charges=r.w(base+16*mode);
             charges=u16((charges*num[mode]+den[mode]/2u)/den[mode]);
@@ -986,7 +995,7 @@ bool apply_enhanced(Machine& m, int widen) {
     // Widescreen pickup rotation. SEND_ICON (ICONS.ASM:79) rolls 0..20 into a
     // per-room byte table; entry zero (and any zero) is an empty roll. Boss
     // tables are the only retail ones carrying GRENX. Every other room gives
-    // two slots to the grenade gun: from shoes while more than one remains,
+    // one slot (29 November 2026; was two) to the grenade gun: from shoes while more than one remains,
     // otherwise from the most numerous of blades, helper, ring and smart bomb.
     // Short retail tables overlap their successor, so only a table's own
     // non-zero entries are edited and each table is visited once.
@@ -1011,7 +1020,7 @@ bool apply_enhanced(Machine& m, int widen) {
                 ++count[type]; boss=boss||type==Grenade;
             }
             if (boss) continue;
-            for (unsigned n=0; n<2; ++n) {
+            for (unsigned n=0; n<1; ++n) {
                 unsigned donor=Shoes;
                 if (count[Shoes]<=1) {
                     donor=0;
@@ -1213,12 +1222,264 @@ u32 bcd_sub_clamped(u32 score, u32 amount) {
     return out;
 }
 
+u32 bcd_to_u32(u32 bcd) {
+    u32 v = 0;
+    for (int d = 28; d >= 0; d -= 4) v = v * 10 + std::min((bcd >> d) & 0xfu, 9u);
+    return v;
+}
+
+u32 u32_to_bcd(u32 value) {
+    u32 out = 0;
+    for (int d = 0; d < 32 && value; d += 4, value /= 10) out |= (value % 10) << d;
+    return out;
+}
+
+u32 bcd_half(u32 bcd) { return u32_to_bcd(bcd_to_u32(bcd) / 2); }
+
+u32 bcd_add_clamped(u32 a, u32 b) { return u32_to_bcd(std::min<u32>(bcd_to_u32(a) + bcd_to_u32(b), 99999999u)); }
+
+u32 enhanced_continue_penalty_amount(u32 score_bcd, unsigned nth) {
+    const u32 pct = nth <= 1 ? 15 : nth == 2 ? 25 : 35;
+    const u64 cut = u64(bcd_to_u32(score_bcd)) * pct / 100 / 10000 * 10000;
+    return u32_to_bcd(std::clamp<u32>(u32(cut), bcd_to_u32(ENHANCED_CONTINUE_PENALTY_BCD), 1500000u));
+}
+
 void enhanced_continue_penalty(Machine& m, u32 player_data) {
     const u32 i = (player_data + 0x40u - 0x01000000u) >> 4;
     const u32 score = u32(m.ram[i]) | (u32(m.ram[i + 1]) << 16);
-    const u32 next = bcd_sub_clamped(score, ENHANCED_CONTINUE_PENALTY_BCD);
+    auto& taken = m.skill.continues[player_data == 0x010863e0u ? 1 : 0];
+    if (!score) { taken = 0; return; }   // fresh join: retail cleared the score
+    if (taken < 255) ++taken;
+    const u32 next = bcd_sub_clamped(score, enhanced_continue_penalty_amount(score, taken));
     m.ram[i] = u16(next);
     m.ram[i + 1] = u16(next >> 16);
+}
+
+bool enhanced_kill_points_halved(Machine& m) {
+    return m.enhanced && enhanced_scene(m) && rb(m, 0x010de430u) == 0;   // BOSSON clear
+}
+
+namespace {
+constexpr u32 kP1Data = 0x01086220u, kP2Data = 0x010863e0u, kStatus = 0x010ee600u;
+constexpr u32 kWaveRam = 0x010ddef0u, kCircuitWord = 0x010eb610u;
+constexpr u32 kPScore = 0x40u, kPLives = 0x140u;
+constexpr u64 kChainWindow = 90;
+u32 player_data_of(int p) { return p ? kP2Data : kP1Data; }
+void add_score(Machine& m, int p, u32 bcd) {
+    if (!bcd) return;
+    const u32 i = (player_data_of(p) + kPScore - 0x01000000u) >> 4;
+    const u32 next = bcd_add_clamped(u32(m.ram[i]) | (u32(m.ram[i + 1]) << 16), bcd);
+    m.ram[i] = u16(next); m.ram[i + 1] = u16(next >> 16);
+}
+void settle_chain(Machine& m, int p) {
+    auto& k = m.skill;
+    const std::size_t i = std::size_t(p);
+    const u32 bonus = enhanced_chain_bonus(k.chain[i]);
+    if (bonus) {
+        add_score(m, p, bonus);
+        auto& r = m.score_report;
+        r.chain_frame[i] = m.frame_number ? m.frame_number : 1;
+        r.chain_kills[i] = k.chain[i];
+        r.chain_bonus[i] = bcd_to_u32(bonus);
+        r.chain_room[i] += r.chain_bonus[i];
+    }
+    k.chain[i] = 0;
+}
+constexpr u32 kWaveWord = 0x010eb630u;
+constexpr u32 kMoneyActive = 1u << 6, kEncorePending = 1u << 20;
+constexpr u32 kMoneySeenMask = 0x0fu;            // bits 0-3: eligible rooms visited this floor
+constexpr u32 kMoneyTargetMask = 0x30u;          // bits 4-5: money-room rank (1-3)
+constexpr u32 kMoneyLastWaveMask = 0x1fu << 21;  // bits 21-25: last eligible wave (0 = none)
+constexpr u32 kMoneyTargets = 3;                 // 1st-3rd eligible room of the floor
+bool boss_room(u32 c, u32 w) { return (c == 0 && w == 10) || (c == 1 && w == 7) || (c == 2 && (w == 7 || w == 21)); }
+bool prize_room(u32 c, u32 w) { return (c == 0 && w == 5) || (c > 0 && (w == 12 || w == 14)); }   // ROBO.ASM O_ITEMS rooms
+// Per-floor money-room rank. The floor's first-room frame, the floor, the
+// season and both live scores seed a splitmix-style hash: replays re-run the
+// same frames so the choice reproduces, while separate runs and later floors
+// land in different rooms. A later floor's scores also make it differ when its
+// entry frame happens to repeat.
+u32 money_target(Machine& m, u32 circuit, u32 season) {
+    auto score = [&](u32 data) {
+        const u32 a = data + kPScore;
+        return u64(bcd_to_u32(u32(m.rw(a)) | (u32(m.rw(a + 2)) << 16)));
+    };
+    u64 x = m.frame_number * 0x9e3779b97f4a7c15ull;
+    x ^= (u64(circuit) + 1) * 0xbf58476d1ce4e5b9ull;
+    x ^= (u64(season) + 1) * 0x94d049bb133111ebull;
+    x ^= score(kP1Data) * 0xd6e8feb86659fd93ull;
+    x ^= score(kP2Data) * 0xa0761d6478bd642full;
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull;
+    x ^= x >> 27; x *= 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return 1 + u32(x % kMoneyTargets);
+}
+}  // namespace
+
+u32 enhanced_chain_bonus(unsigned kills) {
+    return kills < 10 ? 0 : u32_to_bcd(std::min(5000u, 100u * (kills - 9)));
+}
+
+u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data) {
+    if (!m.enhanced || !enhanced_scene(m)) return amount_bcd;
+    if (player_data == kP1Data || player_data == kP2Data) {
+        const std::size_t p = player_data == kP2Data;
+        auto& k = m.skill;
+        if (k.chain[p] && m.frame_number - k.last_kill[p] > kChainWindow) settle_chain(m, int(p));
+        if (k.chain[p] < 0xffff) ++k.chain[p];
+        k.last_kill[p] = m.frame_number;
+    }
+    if (rb(m, 0x010de430u)) return amount_bcd;   // boss active: retail award
+    const u32 v = bcd_to_u32(amount_bcd);
+    const u32 paid = m.rw(kStatus) == 3 ? v / 3 : v * 2 / 5;
+    return u32_to_bcd(enhanced_money_room(m) ? paid * 2 : paid);
+}
+
+unsigned enhanced_season(const Machine& m) { return (m.skill.meta >> 16) & 15u; }
+bool enhanced_money_room(const Machine& m) { return m.enhanced && (m.skill.meta & kMoneyActive); }
+
+void enhanced_encore(Machine& m) {
+    if (!m.enhanced) return;
+    auto& meta = m.skill.meta;
+    const u32 season = std::min(enhanced_season(m) + 1, 9u);
+    meta = (meta & ~(0xfu << 16)) | (season << 16) | kEncorePending;
+    m.ww(kCircuitWord, 0);
+    m.score_report.season_frame = m.frame_number ? m.frame_number : 1;
+}
+
+void enhanced_wave_start(Machine& m) {
+    if (!m.enhanced || !enhanced_scene(m)) return;
+    const bool coop = m.rw(kStatus) == 3;
+    auto& meta = m.skill.meta;
+    const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u), wave = m.rw(kWaveWord);
+    if (circuit == 0 && wave == 1) {   // a new game, or the first room of an encore season
+        if (!(meta & kEncorePending)) meta &= ~(0xfu << 16);
+        meta &= ~kEncorePending;
+        // A new game reuses floor marker 1. Clear it (and the room count) so
+        // the first floor is re-rolled like every other floor instead of
+        // keeping the previous game's room.
+        meta &= ~0xff00u;
+        meta &= ~(kMoneySeenMask | kMoneyLastWaveMask);
+    }
+    const u32 season = enhanced_season(m);
+    // One DOUBLE MONEY room per floor: a random 1st-3rd eligible room (never a
+    // boss, prize or secret room), so every route meets it before the boss.
+    const u32 marker = season * 3 + circuit + 1;
+    if (((meta >> 8) & 0xffu) != marker) {
+        const u32 target = money_target(m, circuit, season);
+        meta = (meta & ~0xff7fu) | (marker << 8) | ((target << 4) & kMoneyTargetMask);
+        meta &= ~kMoneyLastWaveMask;
+    }
+    meta &= ~kMoneyActive;
+    if (!boss_room(circuit, wave) && !prize_room(circuit, wave) && !(circuit == 2 && wave == 22)) {
+        const u32 last = (meta & kMoneyLastWaveMask) >> 21;
+        if (wave == last) {
+            // A death/continue reloads the same room: it keeps its rank, and a
+            // money room stays a money room when it is replayed.
+            if ((meta & kMoneySeenMask) == ((meta >> 4) & 3u)) meta |= kMoneyActive;
+        } else {
+            const u32 seen = std::min<u32>((meta & kMoneySeenMask) + 1, 15u);
+            meta = (meta & ~kMoneySeenMask) | seen;
+            meta = (meta & ~kMoneyLastWaveMask) | (std::min<u32>(wave, 0x1fu) << 21);
+            if (seen == ((meta >> 4) & 3u)) meta |= kMoneyActive;
+        }
+    }
+    m.score_report.chain_room = {};
+    u32 budget = 0;
+    for (u32 r = 0; r < 8; ++r) {
+        const u32 rec = kWaveRam + r * 96;
+        const u16 type = m.rw(rec);
+        if (!type) break;
+        if (type != 6 && type != 10 && type != 2) continue;   // grunts, robots, orbs
+        u32 n = m.rw(rec + 16);
+        if (coop || season) {   // co-op x1.3, each encore season +20%
+            n = n * (coop ? 13u : 10u) / 10 * (10 + 2 * season) / 10;
+            n = std::min<u32>(n, type == 10 ? 1023u : 0x7fffu);
+            m.ww(rec + 16, u16(n));
+        }
+        budget += n;
+    }
+    auto& k = m.skill;
+    k.room_budget = budget;
+    k.room_start = m.frame_number ? m.frame_number : 1;
+    for (int p = 0; p < 2; ++p) {
+        const u16 lives = m.rw(player_data_of(p) + kPLives);
+        k.room_lives[std::size_t(p)] = u8(lives ? std::min<u16>(lives, 254) + 1 : 0);
+    }
+}
+
+void enhanced_room_clear(Machine& m) {
+    auto& k = m.skill;
+    if (!m.enhanced || !k.room_start) return;
+    const u64 elapsed = m.frame_number - k.room_start, par = 1800 + u64(k.room_budget) * 12;
+    const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u) + 1;
+    auto& r = m.score_report;
+    for (int p = 0; p < 2; ++p) {
+        const std::size_t i = std::size_t(p);
+        settle_chain(m, p);
+        r.nodeath[i] = r.fast[i] = 0;
+        const unsigned start = k.room_lives[i];
+        const u16 lives = m.rw(player_data_of(p) + kPLives);
+        if (!start || !lives) continue;
+        if (std::min<u16>(lives, 254) + 1u >= start) r.nodeath[i] = 5000 * circuit;
+        if (elapsed * 4 <= par * 3) r.fast[i] = 10000 * circuit;
+        else if (elapsed <= par) r.fast[i] = 5000 * circuit;
+        add_score(m, p, u32_to_bcd(r.nodeath[i] + r.fast[i]));
+    }
+    r.clear_frame = m.frame_number ? m.frame_number : 1;
+    k.room_start = 0; k.room_lives = {};
+    k.meta &= ~kMoneyActive;
+}
+
+// Widescreen fair contact for KILL_PLYR (COLL2.ASM SHORT_PLYR / SHORT2).
+// Retail intersects the killer's whole OSIZE rectangle with inclusive edges.
+// OSIZEX is the image width rounded up to four (ISIZEX is the drawn width) and
+// many cels end in dithered shadow rows, so a kill lands through 3-4 pixels of
+// transparent padding. Here the killer keeps only its drawn rectangle, inset
+// by max(1,size/8) per side (PIXSCAN killers were already pixel-tested by
+// ColLists and are not inset); the player keeps the retail per-type Y band
+// and a centred X band (retail trims only the left four columns, so its box
+// moved with facing). All reads use the same fields and extension as retail.
+namespace {
+struct ContactSpan { s32 lo, hi; };  // half-open
+ContactSpan contact_visible_x(Machine& m, u32 obj, s32 x, s32 w) {
+    const u32 img = u32(m.rw(obj + 0x130u)) | (u32(m.rw(obj + 0x140u)) << 16);
+    s32 drawn = img ? s32(m.rw(img)) : w;           // ISIZEX
+    if (drawn <= 0 || drawn > w) drawn = w;
+    // FLIPH draws from x+w-1 leftwards, moving the alignment pad to the left.
+    return (m.rw(obj + 0xb0u) & 0x10u) ? ContactSpan{x + w - drawn, x + w} : ContactSpan{x, x + drawn};
+}
+ContactSpan contact_inset(ContactSpan s, s32 k) {
+    const s32 size = s.hi - s.lo;
+    k = size > 2 ? std::min(k, (size - 2) / 2) : 0;  // keep at least two pixels
+    return {s.lo + k, s.hi - k};
+}
+}  // namespace
+
+bool enhanced_contact_hit(Machine& m, int kind) {
+    const u32 player = m.c.a[8], killer = m.c.a[0];
+    auto field = [&](u32 obj, u32 off) { return s32(rf(m, obj + off, 0)); };
+    const s32 py = field(player, 0x90u), ph = field(player, 0x100u);
+    s32 top, bottom;  // retail inclusive band rows
+    if (kind == 1) { top = py; bottom = py + ph - 5; }
+    else {
+        const u16 oid = m.rw(killer + 0x150u);
+        if (oid == 0x8400u) { top = py - 2; bottom = top + ph - 8; }        // CLSENMY|TYPORB
+        else if (oid == 0x1700u) { top = py + 15; bottom = top + ph - 21; } // CLSNEUT|TYPMINE
+        else { top = py + 3; bottom = top + ph - 13; }
+    }
+    const ContactSpan band_y{std::min(top, bottom), std::max(top, bottom) + 1};
+    const ContactSpan player_x = contact_visible_x(m, player, field(player, 0x70u), field(player, 0xf0u));
+    const ContactSpan band_x = contact_inset(player_x, (player_x.hi - player_x.lo) / 4);
+
+    const s32 ey = field(killer, 0x90u), eh = field(killer, 0x100u);
+    ContactSpan enemy_x = contact_visible_x(m, killer, field(killer, 0x70u), field(killer, 0xf0u));
+    ContactSpan enemy_y{ey, ey + eh};
+    if (!(m.rw(killer + 0xb0u) & 0x400u)) {  // M_PIXSCAN
+        enemy_x = contact_inset(enemy_x, std::max<s32>(1, (enemy_x.hi - enemy_x.lo) / 8));
+        enemy_y = contact_inset(enemy_y, std::max<s32>(1, eh / 8));
+    }
+    return enemy_x.lo < band_x.hi && band_x.lo < enemy_x.hi &&
+           enemy_y.lo < band_y.hi && band_y.lo < enemy_y.hi;
 }
 
 }  // namespace stv::gsp

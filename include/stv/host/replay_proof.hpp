@@ -22,10 +22,14 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // (about 2.25x enemies in larger gangs, 70% mines, more pickups); 4 is the
 // 27 November 2026 rule where Widescreen always plays weapon variants at the
 // balanced rate (stv::gsp::kWidescreenVariantMode); 5 is the 28 November 2026
-// pressure rebalance (172/172/192% budgets, 1.9x release, slower pickups). Bump it whenever
+// pressure rebalance (172/172/192% budgets, 1.9x release, slower pickups); 6 is the
+// 28 November 2026 equal drop rule (every pickup and variant at 1/30); 7 is the
+// 28 November 2026 final pressure pass (188/188/208% budgets); 8 is the
+// 29 November 2026 score rebalance (halved ordinary kill points, scaled
+// continue penalty); 9 spaces weapon/power-up pickups 25% further apart; 10 adds DOUBLE MONEY rooms, a later chaser and encore seasons (29 November 2026); 11 restores the retail extra-man drop chance and every extra-man form grants the life (29 November 2026); 12 re-rolls the DOUBLE MONEY room per floor and per game (30 November 2026); 13 adds the 280 crazy.md catalogue variants with tier-weighted drops (1 December 2026). Bump it whenever
 // Widescreen gameplay rules change so a verifier only replays proofs recorded
 // under its own rules.
-inline constexpr std::uint8_t kWidescreenRuleset = 5;
+inline constexpr std::uint8_t kWidescreenRuleset = 13;
 
 class ReplayProof {
 public:

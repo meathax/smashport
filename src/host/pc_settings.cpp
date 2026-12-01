@@ -65,7 +65,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
     error.clear();
     std::error_code ec;
     const bool exists = std::filesystem::exists(file, ec);
-    if (!exists && !ec) return SettingsLoad::Defaults;
+    if (!exists && !ec) { settings = first_run_settings(); return SettingsLoad::Defaults; }
     const auto size = std::filesystem::file_size(file, ec);
     if (ec || size > 4096) { error = "PC settings could not be read (maximum 4096 bytes)"; return SettingsLoad::Invalid; }
     std::ifstream input(file, std::ios::binary);
@@ -93,7 +93,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         if (key == "name") { candidate.player_name = pc_player_name(value); continue; }
         int n = 0;
         if (!number(value, n)) return invalid();
-        if (key == "version") { if (n != 1 && n != 2 && n != 3) return invalid(); version = true; versionNumber = n; }
+        if (key == "version") { if (n == 0 || n > 4) return invalid(); version = true; versionNumber = n; }
         else if (key == "window_scale") candidate.window_scale = n;
         else if (key == "scaling") candidate.scaling = n;
         else if (key == "filter") candidate.filter = n;
@@ -146,26 +146,38 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "reverb") candidate.reverb = n;
         else if (key == "weapon_variants") { if (n < 0 || n > 2) return invalid(); } // retired: Widescreen always plays variants
         else if (key == "variant_notify") { if (n != 0 && n != 1) return invalid(); candidate.variant_notify = n != 0; }
+        else if (key == "update_check") { if (n != 0 && n != 1) return invalid(); candidate.update_check = n != 0; }
+        else if (key == "score_popups" || key == "room_clear_show" || key == "prize_bursts" || key == "instant_replay") {
+            if (n != 0 && n != 1) return invalid();
+            (key == "score_popups" ? candidate.score_popups : key == "room_clear_show" ? candidate.room_clear_show :
+             key == "prize_bursts" ? candidate.prize_bursts : candidate.instant_replay) = n != 0;
+        }
+        else if (key == "announcer") { if (n < 0 || n > 3) return invalid(); candidate.announcer = n; }
+        else if (key == "item_names") { if (n != 0 && n != 1) return invalid(); candidate.item_names = n != 0; }
+        else if (key == "outfit_p1" || key == "outfit_p2") { if (n < 0 || n > 15) return invalid(); candidate.outfit[key == "outfit_p2"] = n; }
         else if (key == "reduce_shake" || key == "reduce_flashing" || key == "reduce_motion") {
             if (n != 0 && n != 1) return invalid();
             if (key == "reduce_shake") candidate.reduce_shake = n != 0;
             if (key == "reduce_flashing") candidate.reduce_flashing = n != 0;
             if (key == "reduce_motion") candidate.reduce_motion = n != 0;
         }
+        else if (key == "soundtrack") { if (n < 0 || n > 2) return invalid(); }   // retired preference
         else if (key == "dash_enabled") {
             // Accept the retired setting from existing player profiles.
             if (n != 0 && n != 1) return invalid();
         }
-        else if (key == "extended_sound" || key == "audio_wide" || key == "audio_hifi") {
+        else if (key == "extended_sound" || key == "audio_wide" || key == "audio_hifi" || key == "kill_tick" || key == "remaster_music") {
             if (n != 0 && n != 1) return invalid();
             if (key == "extended_sound") candidate.extended_sound = n != 0;
             if (key == "audio_wide") candidate.audio_wide = n != 0;
             if (key == "audio_hifi") candidate.audio_hifi = n != 0;
+            if (key == "kill_tick") candidate.kill_tick = n != 0;
         }
-        else if (key == "smooth_motion" || key == "unlocked_fps" || key == "fullscreen" || key == "vsync" || key == "fps" || key == "muted" || key == "swap_pads") {
+        else if (key == "smooth_motion" || key == "unlocked_fps" || key == "fullscreen" || key == "exclusive_fullscreen" || key == "vsync" || key == "fps" || key == "muted" || key == "swap_pads") {
             if (n != 0 && n != 1) return invalid();
-            if (key == "smooth_motion") candidate.smooth_motion = n != 0;
+            // smooth_motion is retired; old values are accepted and ignored.
             if (key == "fullscreen") candidate.fullscreen = n != 0;
+            if (key == "exclusive_fullscreen") candidate.exclusive_fullscreen = n != 0;
             if (key == "vsync") candidate.vsync = n != 0;
             if (key == "unlocked_fps") candidate.unlocked_fps = n != 0;
             if (key == "fps") candidate.show_fps = n != 0;
@@ -182,10 +194,17 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         has("edge_effects") && has("weapon_signatures") &&
         has("reduce_shake") && has("reduce_flashing") && has("reduce_motion");
     if (!version || (versionNumber >= 2 && !hasRoomCinema) ||
-        (versionNumber == 3 && !hasIntegratedSettings) || !valid(candidate)) {
+        (versionNumber >= 3 && !hasIntegratedSettings) || !valid(candidate)) {
         error = "PC settings version or range is invalid"; return SettingsLoad::Invalid;
     }
     if (versionNumber == 1 && !hasRoomCinema) candidate.room_cinema = 0;
+    if (versionNumber < 4) {
+        // Older files always stored the old frame-rate and run-ahead defaults,
+        // so a stored 0 cannot be told apart from an untouched default. Start
+        // those profiles on the new defaults; a later change is saved as 4.
+        candidate.unlocked_fps = true;
+        if (!candidate.run_ahead) candidate.run_ahead = 1;
+    }
     // A file from before the visual options, saved with every effect on, turns the later effects on too.
     if (!hasVisualOptions && candidate.enhance && candidate.shockwaves && legacyOn.count("tracers") && candidate.brass && candidate.voxels && legacyOn.count("ray_tracing") && legacyOn.count("lighting") && candidate.particles && candidate.blood && candidate.smoke && candidate.fire && candidate.debris && legacyOn.count("room_lights") && candidate.muzzle_flash)
         candidate.persistent_gore = candidate.destruction = candidate.weapon_impacts = candidate.fluid_smoke = true;
@@ -199,7 +218,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
     const std::filesystem::path temporary = file.wstring() + L".tmp";
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output) { error = "PC settings could not be saved"; return false; }
-    output << "version=3\nwindow_scale=" << settings.window_scale << "\nscaling=" << settings.scaling
+    output << "version=4\nwindow_scale=" << settings.window_scale << "\nscaling=" << settings.scaling
            << "\nglow=" << settings.glow << "\nsharpen=" << settings.sharpen << "\ncurvature=" << settings.curvature
            << "\nenhance=" << int(settings.enhance)
            << "\nparticles=" << int(settings.particles)
@@ -235,12 +254,21 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nreduce_flashing=" << int(settings.reduce_flashing)
            << "\nreduce_motion=" << int(settings.reduce_motion)
            << "\nfilter=" << settings.filter << "\nfullscreen=" << int(settings.fullscreen)
-           << "\nsmooth_motion=" << int(settings.smooth_motion) << "\nrun_ahead=" << settings.run_ahead
+           << "\nexclusive_fullscreen=" << int(settings.exclusive_fullscreen)
+           << "\nsmooth_motion=0\nrun_ahead=" << settings.run_ahead
            << "\nvsync=" << int(settings.vsync) << "\nunlocked_fps=" << int(settings.unlocked_fps) << "\nfps=" << int(settings.show_fps)
            << "\nvolume=" << settings.volume << "\nmuted=" << int(settings.muted)
            << "\nextended_sound=" << int(settings.extended_sound) << "\nreverb=" << settings.reverb
-           << "\naudio_wide=" << int(settings.audio_wide) << "\naudio_hifi=" << int(settings.audio_hifi)
+           << "\naudio_wide=" << int(settings.audio_wide) << "\naudio_hifi=" << int(settings.audio_hifi) << "\nkill_tick=" << int(settings.kill_tick)
            << "\nvariant_notify=" << int(settings.variant_notify)
+           << "\nupdate_check=" << int(settings.update_check)
+           << "\nscore_popups=" << int(settings.score_popups)
+           << "\nroom_clear_show=" << int(settings.room_clear_show)
+           << "\nprize_bursts=" << int(settings.prize_bursts)
+           << "\ninstant_replay=" << int(settings.instant_replay)
+           << "\nannouncer=" << settings.announcer
+           << "\nitem_names=" << int(settings.item_names)
+           << "\noutfit_p1=" << settings.outfit[0] << "\noutfit_p2=" << settings.outfit[1]
            << "\nswap_pads=" << int(settings.swap_pads)<< "\nname=" << settings.player_name << '\n';
     output.flush();
     bool ok = bool(output);

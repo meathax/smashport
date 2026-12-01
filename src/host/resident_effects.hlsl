@@ -8,7 +8,9 @@ cbuffer Params : register(b0) {
  float4 foreground[96];float4 fixtures[12];float4 casters[840];float4 hud[420];float4 bounds,gates,solids[420];uint tick,flowCount;uint visualLevels,roomMood;float4 vent,flowEvents[64];float4 floorRect;int4 hudBanks[105];
  float4 cinemaFloor,cinemaGrade,cinemaBoss,cinemaDeath;float cinemaPulse;uint cinemaQuality,cinemaMood,cinemaPad;
  float4 oldFloor,oldGrade,oldBoss,oldDeath;float oldPulse;uint oldQuality,oldMood,oldPad;
- uint floorPan;uint3 floorPanPadding;
+ // particleLag: seconds a re-composite between game frames draws moving
+ // particles behind their simulated position (uncapped smooth motion).
+ uint floorPan;float particleLag;uint2 floorPanPadding;
  float4 recesses[32];uint recessCount;uint3 recessPadding;
 };
 cbuffer CombatParams : register(b2) { uint combatCount,combatTileWidth,combatTileCapacity,combatPadding; };
@@ -20,6 +22,17 @@ Texture2D<uint> restingBodies : register(t14);
 Texture2D<uint> source : register(t0);
 StructuredBuffer<uint> tiles : register(t2);
 struct State {float4 pos;float4 vel;float4 color;float4 misc;};
+// Where a particle is drawn: between game frames, airborne particles that the
+// integrator moves by their velocity are drawn where they were particleLag
+// seconds ago, so they glide at the display rate. Kinds with their own
+// motion data, resting pieces and every game-frame composite are unchanged.
+float3 drawnPosition(State s){
+ uint k=(uint)s.misc.x;
+ if(particleLag<=0 || s.pos.z<0 || k==6 || k==7 || k==10 || k==15 || k==18 || k==19 || k==20)return s.pos.xyz;
+ float3 p=s.pos.xyz-s.vel.xyz*particleLag;
+ p.z=max(p.z,0);
+ return p;
+}
 StructuredBuffer<State> states : register(t3);
 StructuredBuffer<float4> lights : register(t4);
 RWTexture2D<float4> lighting : register(u0);
@@ -147,6 +160,66 @@ float hash(float2 p) { return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453); 
 float noise(float2 p) {
  float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
  return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
+}
+// Explosion styles: 0 high explosive, 1 thermobaric, 2 plasma, 3 thermite,
+// 4 annihilation, 5 toroidal. Colour comes from temperature, not a palette ramp.
+float3 blackbody(float t){
+ t=saturate(t);
+ return float3(saturate(t*2.6),pow(saturate(t*2.6-.8),1.3),pow(saturate(t*2.6-1.6),1.1));
+}
+float3 explosionRamp(uint style,float t){
+ if(style==2 || style==4){
+  // Ionised gas: violet recombination fringe, cyan shell, white core.
+  float3 c=lerp(float3(.30,.08,.65),float3(.25,.75,1),saturate(t*2));
+  return lerp(c,float3(1,1,1),saturate(t*2-1))*saturate(t*3);
+ }
+ float3 c=blackbody(t);
+ return style==3?lerp(c,float3(1,1,.92)*saturate(t*2),.5):c; // magnesium-white thermite
+}
+float fbm3(float2 q){return noise(q)*.5+noise(q*2.03+17.1)*.3+noise(q*4.1+41.7)*.2;}
+// One procedural fireball. extent bounds the drawn area; age runs 0..1.
+float3 fireball(float3 rgb,float2 delta,float extent,float age,uint style,float seed,float energy,bool sprite,float3 tint){
+ float R=extent/1.7;
+ float grow=style==1?3.5:style==4?14:style==2?10:style==3?9:7;
+ float r=R*(.25+.75*(1-exp(-age*grow)));          // drag-limited expansion
+ float2 q=delta/max(r,.5);
+ q.y+=age*(style==1?.5:.35);                       // buoyant rise of the hot gas
+ float d=length(q);
+ if(d>1.75)return rgb;
+ float flashLen=style==4?.14:style==2?.1:.06;
+ float flash=saturate(1-age/flashLen);flash*=flash;
+ float3 flashC=(style==2 || style==4)?float3(.8,.9,1):float3(1,.97,.9);
+ float flashDisk=saturate(1.6-d*.9)*flash;
+ // Rolling turbulence: domain-warped noise advected outward with age.
+ float2 polar=q*2.2+seed*13.7;
+ float warp=noise(polar*1.3-age*1.5);
+ float billow=fbm3(polar+warp*1.4-q*age*2.5);
+ float shell=d-(billow-.5)*(style==1?.75:.55);
+ float density=smoothstep(1.02,.62,shell);
+ if(style==5)density*=lerp(1,smoothstep(.18,.55,d+(billow-.5)*.3),saturate(age*3));
+ if(style==4)density*=lerp(1,smoothstep(.35,.75,d),saturate(age*4));
+ // Hot core cooling from the outside in (radiation and mixing with air).
+ float cool=style==1?1.1:style==2?2.2:style==3?1.8:style==4?3.:1.5;
+ float T=saturate(1.15-shell*.9)*exp(-age*cool*2)*(.85+.3*billow)*energy;
+ float fade=1-smoothstep(.62,1,age);
+ // Fade every term to zero inside the binned footprint (extent+1 pixels) so
+ // the buoyant, billow-distorted ball never reaches a 16-pixel tile edge.
+ float window=smoothstep(extent,extent*.7,length(delta));
+ float3 base=rgb;
+ if(sprite){
+  // Re-grade the retail flame pixels to the same blackbody temperatures.
+  float lum=dot(rgb,float3(.299,.587,.114));
+  bool fiery=(rgb.r>.4 && rgb.r>=rgb.g && rgb.g>=rgb.b*.85 && rgb.r-rgb.b>.2) || lum>.88;
+  if(!fiery)return rgb+flashC*flashDisk*window*.6;
+  float Ts=saturate(lum*1.1*exp(-age*cool*.8)*(.8+.4*billow)*energy);
+  base=lerp(rgb,explosionRamp(style,Ts)*1.25+float3(.06,.045,.04)*(1-Ts),.75);
+ }
+ float3 emission=explosionRamp(style,T)*density*(1.5+energy*.4);
+ if(style==2 || style==4)emission+=float3(.35,.55,1)*saturate(1-abs(d-1.15-age*.6)*6)*(1-age)*.6;
+ float2 cell=floor(q*7+seed*31);
+ emission+=explosionRamp(style,1)*step(.94,hash(cell+floor(age*12)))*density*saturate(T*3)*(1-age)*.6;
+ emission*=fade*window;
+ return lerp(rgb,base,window)+emission/(1+emission*.35)+flashC*flashDisk*window*2.2;
 }
 float3 roomTint(uint mood) {
  switch(mood&255){
@@ -375,8 +448,8 @@ void applyCombatGlyphs(inout float3 rgb,float2 p){
  }
 }
 // Ray-traced bounce light (phase 1): world-locked 2D radiance cascades over the
-// light-map plane. giScene writes an emitter field (bright unlit sprite pixels:
-// shots, blasts, flashes; translucent so light never piles up) and a bounce field
+// light-map plane. giScene writes an emitter field (identified blast pixels only;
+// translucent so light never piles up) and a bounce field
 // (art albedo times the DXR direct irradiance, plus lit actors). giCascade marches
 // each cascade's ray interval top-down and merges the parent cascade; level 0 is
 // read here as indirect irradiance. Probe grids are anchored to world multiples of
@@ -386,14 +459,21 @@ cbuffer GiParams : register(b1) {
  float giGain,giEmit,giFlatten,giFalloff;
  float giOcclude,giSpriteBounce,giBounceScale,giFogGain;
  int2 giCamera; float giPadA; uint giPadB;
- // Light-emitting sprite boxes (x0,y0,x1,y1): player projectiles (OIDs
- // 4201..4206) and the explosion lights already submitted to DXR.
+ // Light-emitting sprite boxes (x0,y0,x1,y1): the explosion lights already
+ // submitted to DXR, then giPadB non-emitting projectile boxes.
  uint giEmitterCount,giFogOn; float giFogHaze,giFogSmoke;
  float4 giEmitters[64];
 };
 bool giEmitterAt(uint2 p){
  float2 q=float2(p)+.5;
  for(uint i=0;i<giEmitterCount;++i)
+  if(all(q>=giEmitters[i].xy) && all(q<giEmitters[i].zw))return true;
+ return false;
+}
+// Projectile boxes (giPadB of them, after the emitters) never emit light.
+bool giProjectileAt(uint2 p){
+ float2 q=float2(p)+.5;
+ for(uint i=giEmitterCount;i<min(giEmitterCount+giPadB,64u);++i)
   if(all(q>=giEmitters[i].xy) && all(q<giEmitters[i].zw))return true;
  return false;
 }
@@ -507,8 +587,10 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
     body.rgb=bodySum/max(weight,1e-4);shine/=max(weight,1e-4);
     lit=inkColor*(body.rgb+giIrradiance(id.xy)*giSpriteBounce)*giKeep(giSpriteBounce)+shine*((tag&128)?.55:.16);
    }else{
-    float k=.55*(1-smoothstep(.55,.95,max(inkColor.r,max(inkColor.g,inkColor.b))));
-    lit=inkColor*lerp(float3(1,1,1),groundLight,k);
+    // Projectiles are not emissive (user, 2026-11-28): they take the room light
+    // like any surface instead of keeping their bright pixels at full strength.
+    float k=giProjectileAt(id.xy)?1:.55*(1-smoothstep(.55,.95,max(inkColor.r,max(inkColor.g,inkColor.b))));
+    lit=inkColor*lerp(float3(1,1,1),min(groundLight,1),k);
    }
    uint3 c8=(uint3)(saturate(lightShoulder(lit))*255+.5);
    original=(c8.x<<16)|(c8.y<<8)|c8.z;
@@ -522,7 +604,7 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
  float3 sceneTint=dxrOn?min((groundLight+giIrradiance(id.xy))*giKeep(1),1.6):1;
  uint tile=(id.y/16)*tileWidth+id.x/16;
  uint overlays=tiles[tile*55+54];
- bool spriteEffect=((overlays&1) && (mask&(1u<<20))) || ((overlays&2) && (mask&1024));
+ bool spriteEffect=((overlays&1) && (mask&(1u<<20))) || ((overlays&2) && (mask&1024)) || ((overlays&4) && (mask&16));
  bool protectedSprite=visibleSprite && !scorePanel && !spriteEffect;
  bool combatProtected=protectedHud || (visibleSprite && !scorePanel);
  if(protectedSprite || protectedHud || mask==0 ||
@@ -684,11 +766,13 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
   slots&=slots-1;
   State state=states[slot];
   if(state.pos.w<=0)continue;
+  state.pos.xyz=drawnPosition(state);
   Particle p;p.shape=float4(state.pos.x,state.pos.y-state.pos.z,state.color.w,state.misc.x);
   uint kind=(uint)state.misc.x;
   // The life/score HUD sits above all gore, spray and debris.
   if(scorePanel)continue;
-  if(visibleSprite && kind!=10 && (kind==20 ? (ink&0xfc0)!=uint(state.misc.w) : !scorePanel))continue;
+  bool blastBall=kind==4 && state.misc.w>0;
+  if(visibleSprite && kind!=10 && !blastBall && (kind==20 ? (ink&0xfc0)!=uint(state.misc.w) : !scorePanel))continue;
   float fadeTime=(kind==3 || kind==4 || kind==16)?.8:.4;
   p.color=float4(state.color.rgb,saturate(state.pos.w/fadeTime));p.phase=float4(state.pos.w/state.vel.w,state.pos.z,state.pos.y,0);
   float2 delta=float2(id.xy)+.5-p.shape.xy;
@@ -700,15 +784,16 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
   // Airborne pieces project above the floor, including in front of wall faces.
   if(kind==18 || (kind==19 && state.misc.y<1.5)){
    if(kind==18 && !(mask&2))continue;
+   const float landedFade=state.pos.z<-.005?saturate(state.pos.w/.14):1;
    if(state.misc.y>.5){
     float face=tissueFace(delta,state.misc.w,size,state.misc.z);
-    if(face>=0)rgb=(boneShard(state.misc.z)?boneColor(face):fleshColor(face))*sceneTint;
+    if(face>=0)rgb=lerp(rgb,(boneShard(state.misc.z)?boneColor(face):fleshColor(face))*sceneTint,landedFade);
    }else{
     float2 axis=normalize(float2(state.vel.x,state.vel.y-state.vel.z)+.0001);
     float2 uv=float2(dot(delta,axis),dot(delta,float2(-axis.y,axis.x)));
     float coverage=saturate(1.3-length(uv/float2(size,max(.75,size*.42))));
     if(oilDrop(color))color+=float3(.30,.33,.38)*saturate(1.6-length(uv/size+float2(.2,.45))*2.2);
-    rgb=lerp(rgb,color*sceneTint,coverage);
+    rgb=lerp(rgb,color*sceneTint,coverage*landedFade);
    }
    continue;
   }
@@ -756,7 +841,7 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
     float arc=abs(uv.y-.28*sin(uv.x*8+floor(tick*.4)));
     if(arc<.15 && abs(uv.x)<.6)c=float3(.26,.68,.76);
    }
-   rgb=lerp(rgb,c*sceneTint,p.color.a);continue;
+   rgb=lerp(rgb,c*sceneTint,state.pos.z<-.005?saturate(state.pos.w/.14):p.color.a);continue;
   }
   if(kind==15){
    float age=1-p.phase.x;float variant=state.misc.w,fade=p.phase.x;if(variant==4)continue;
@@ -779,12 +864,20 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
    float2 radial=delta*float2(1,1.35);
    float dist=length(radial);
    float crest=saturate(1-abs(dist-(size-2))*.65)*p.phase.x;
+   uint ring=uint(state.misc.z);
+   // Rarefaction behind the front: the over-pressured shell leaves thinner, darker air.
+   float wake=saturate(1-dist/max(size-2,1))*saturate((size-2-dist)*.5)*p.phase.x;
+   rgb*=1-wake*.10;
    if(crest>0){
-    int2 shift=int2(round(radial/max(dist,.1)*2));
+    int2 shift=int2(round(radial/max(dist,.1)*(2+p.phase.x*1.5)));
     int2 samplePos=clamp(int2(id.xy)-shift,int2(4,25),int2(width-5,height-5));
     uint texel=originalPixel(samplePos);
     float3 behind=float3((texel>>16)&255,(texel>>8)&255,texel&255)/255.*sceneTint;
-    rgb=lerp(rgb,behind,crest*.55)+float3(.39,.16,.035)*crest;
+    float edge=saturate(1-abs(dist-(size-1.4))*1.6)*p.phase.x;   // thin compressed leading edge
+    float3 front=ring==1?float3(.25,.5,1):ring==2?float3(.55,.55,.58):ring==3?float3(.45,.32,.18):float3(.39,.16,.035);
+    rgb=lerp(rgb,behind,crest*.55)+front*crest+float3(1,.95,.85)*edge*edge*(ring==1?.25:.18);
+    if(ring==2)rgb=lerp(rgb,float3(.86,.88,.9),crest*.22*noise(radial*.4+size)); // condensation veil
+    if(ring==3)rgb=lerp(rgb,float3(.5,.4,.28),crest*.35*noise(radial*.3+size*.2)); // kicked-up dust
    }
    continue;
   }
@@ -836,11 +929,35 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
    rgb=lerp(rgb,brass*sceneTint,coverage*p.color.a);
    continue;
   }
+  if(kind==0 && state.misc.y>.5){
+   // Blast spark: motion-blurred streak cooling white -> orange -> red as it flies.
+   float2 v=float2(state.vel.x,state.vel.y-state.vel.z);
+   float2 tail=-v*.024;
+   float h=saturate(dot(delta,tail)/max(dot(tail,tail),.01));
+   float cov=saturate(1.1-length(delta-tail*h)*1.6)*(1-h*.7);
+   if(cov<=0)continue;
+   uint style=uint(state.misc.y)-1;
+   float heat=p.phase.x*state.misc.z;
+   float flick=.7+.3*hash(float2(slot,tick));
+   if(state.color.x>1.5){flick=.35+.65*hash(float2(slot,tick>>2));heat=.25+.6*heat;}
+   rgb+=explosionRamp(style,.35+.75*heat)*cov*flick*(.5+heat);
+   continue;
+  }
   if(kind==0) { // one native pixel, no streak or halo
    if(any(int2(id.xy)!=int2(floor(p.shape.xy))))continue;
    rgb+=color*alpha;continue;
   }
   if(kind==3 && (mask&65536))continue; // dense smoke is composed from the flow field
+  if(blastBall){
+   if(heatLevel && !visibleSprite){
+    float heat=saturate(1-length(delta)/max(size,.1))*p.phase.x;
+    float2 warp=float2(sin((delta.y+tick*.7)*.9),cos((delta.x-tick*.5)*.85))*heatLevel*heat*.6;
+    uint displaced=originalPixel(uint2(clamp(float2(id.xy)+warp,float2(4,25),float2(width-5,height-5))));
+    rgb=lerp(rgb,decoded(displaced)*sceneTint,heat*(.1+.06*heatLevel));
+   }
+   rgb=fireball(rgb,delta,size,1-p.phase.x,uint(state.misc.y),state.misc.z,state.misc.w,visibleSprite,sceneTint);
+   continue;
+  }
   if(kind==3||kind==4) {
    if(kind==4 && heatLevel) {
     float heat=saturate(1-length(delta)/max(heatRange,.1))*p.phase.x;
@@ -881,14 +998,8 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
  // An overlay tile only selects particles to visit. Outside their actual
  // silhouettes, a sprite must match the protected-sprite fast path exactly.
  if(atmosphereLevel && !combatProtected) {
-  float2 span=max(floorRect.zw,float2(1,1));
-  float2 uv=(float2(id.xy)+.5-floorRect.xy)/span;
-  float2 drift=float2(sin(tick*.0017+float(roomMood&255)),cos(tick*.0011+float(roomMood>>8)))*.025;
-  float coneA=exp(-abs(uv.x-(.24+uv.y*.18+drift.x))*18)*saturate(1.2-uv.y)*smoothstep(-.15,.05,uv.y);
-  float coneB=exp(-abs(uv.x-(.82-uv.y*.12+drift.y))*24)*saturate(1.15-uv.y)*smoothstep(-.12,.08,uv.y);
-  float beam=saturate(coneA+coneB*.72);
-  float haze=(.008+.014*beam)*atmosphereLevel;
-  rgb=lerp(rgb,roomTint(pixelMood),haze);
+  // The room-wide haze veil was removed (it washed the whole arena milky);
+  // only the sparse lit dust motes remain.
   float2 moteSpace=(float2(id.xy)-float2(float(tick)*.055,-float(tick)*.018))/float(11-atmosphereLevel);
   float2 cell=floor(moteSpace),local=frac(moteSpace)-float2(hash(cell+3.7),hash(cell+19.1))*.55-.225;
   float mote=smoothstep(.94,1,hash(cell+47.3))*(1-smoothstep(0,.11,length(local)));
@@ -915,13 +1026,17 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
   // Light scattered by thin room haze and by the live smoke field in front of
   // the scene; the same air slightly dims what lies behind it.
   float plume=(mask&65536)?smokeField.SampleLevel(smokeSampler,(float2(id.xy)+.5)/(ceil(float2(width,height)/4)*4),0).z:0;
-  float density=giFogHaze+giFogSmoke*saturate(plume*3);
-  // Soft shoulder: dense smoke in a hot beam glows without clipping to white.
+  // Smoke thins out exponentially at its edges instead of a hard 3x clip.
+  float smoke=1-exp(-plume*4.5);
+  float density=giFogHaze+giFogSmoke*smoke;
   float3 scatter=giVolumetric(id.xy)*density*giFogGain;
   // Thin haze over dark painted floors reads as a milky veil, not as air: keep
   // the beams where they cross lit art and smoke, fade them over the darkest art.
-  scatter*=lerp(.4,1,saturate(dot(rgb,float3(.2126,.7152,.0722))*3+saturate(plume*3)));
-  rgb=rgb*(1-density*.12)+scatter/(1+scatter*1.6);
+  float lum=dot(rgb,float3(.2126,.7152,.0722));
+  scatter*=lerp(.4,1,smoothstep(0,1,saturate(lum*3+smoke)));
+  // Beer-Lambert extinction of what lies behind the air, and an exponential
+  // shoulder so dense smoke in a hot beam glows and rolls off without clipping.
+  rgb=rgb*exp(-density*.13)+(1-exp(-scatter*1.6))*.625;
  }
  if(!combatProtected)applyCombatGlyphs(rgb,float2(id.xy)+.5);
  uint3 c=(uint3)(saturate(rgb)*255+.5);outputImage[id.xy]=(c.x<<16)|(c.y<<8)|c.z;
@@ -1081,6 +1196,17 @@ void collideFloor(inout State p,float2 old){
  p.pos.xy=clamped;
 }
 RWTexture2D<uint> bodyWrite : register(u0);
+// Every landed blood drop (kinds 1, 2 and 5) leaves a mark that lasts the
+// whole room; gibs, meat and steel chunks (13, 18, 19) stay on the floor one
+// time in four (the rest fade out in 0.14 s where they come to rest).
+bool keepsFloorMark(State p,uint id){
+ uint kind=(uint)p.misc.x;
+ // By pool slot: bursts fill consecutive slots, so every burst keeps exactly
+ // its share, and the slots rotate so the kept pieces fall anywhere.
+ if(kind==1 || kind==2 || kind==5)return true;
+ if(kind==13 || kind==18 || kind==19)return id%4u==3;
+ return true;
+}
 void settlePlayerGore(State p){
  uint kind=(uint)p.misc.x;
  bool tissue=(kind==18 || kind==19)?p.misc.y>.5:kind==13;
@@ -1126,6 +1252,10 @@ void settlePlayerGore(State p){
  if((kind==18 || kind==19 || ((mask&2048) && (kind==1 || kind==2 || kind==5 || kind==13))) && p.pos.w>0){
   if(clearBrass || !(mask&(1u<<kind))){p.pos.w=0;pool[id]=p;return;}
   p.pos.xy+=cameraShift;
+  // A landed piece that leaves no floor mark fades out where it rests. A camera
+  // move ends the fade at once: live particles are not pixel-locked to the
+  // floor atlas, and settled floor content must pan exactly.
+  if(p.pos.z<-.005){p.pos.w=any(cameraShift!=0)?0.:max(0.,p.pos.w-brassDt);pool[id]=p;return;}
   float remaining=brassDt;
   while(remaining>.00001){
    float step=min(remaining,.01827925);
@@ -1142,7 +1272,7 @@ void settlePlayerGore(State p){
    if(bleeds && (mask&2048) && p.pos.z>1){
     // Torn pieces shed a dotted blood trail beneath their flight.
     uint drip=asuint(p.misc.w*977.)^id*0x9e3779b9u^tick;
-    if(random(drip)<.32)storeStain(int2(p.pos.xy+float2(random(drip)-.5,random(drip)-.5)*1.6),0,.42+.4*random(drip));
+    if(random(drip)<.12)storeStain(int2(p.pos.xy+float2(random(drip)-.5,random(drip)-.5)*1.6),0,.42+.4*random(drip));
    }
    if(p.pos.z<=0){
     if(chunk){
@@ -1159,7 +1289,8 @@ void settlePlayerGore(State p){
       remaining-=step;continue;
      }
     }
-    if(mask&2048){p.pos.xy=placeOnFloor(p.pos.xy,p.color.w+1);settlePlayerGore(p);}
+    if((mask&2048) && keepsFloorMark(p,id)){p.pos.xy=placeOnFloor(p.pos.xy,p.color.w+1);settlePlayerGore(p);}
+    else if((mask&2048) && chunk){p.pos.z=-.01;p.vel.xyz=0;p.pos.w=.14;break;}
     p.pos.w=0;break;
    }
    remaining-=step;
@@ -1184,14 +1315,18 @@ void settlePlayerGore(State p){
  }
  if(p.pos.w<=0||dt==0)return;
  p.pos.w-=dt;
- if(kind==7)p.color.w=4+28*(1-saturate(p.pos.w/p.vel.w));
+ // Sedov-Taylor blast front: radius grows as t^(2/5), fast then stalling.
+ if(kind==7)p.color.w=4+28*max(p.misc.y,.01)*pow(saturate(1-p.pos.w/p.vel.w),.4);
  if(kind==13 && p.pos.z>.1)p.misc.w+=dt*(6+p.color.w*2);
  if(kind==20){
   if(p.misc.z<.5 && (mask&2048)){
    float age=saturate(1-p.pos.w/p.vel.w);
    float reach=21*(1-age)+2;
    float2 end=p.pos.xy+float2(p.misc.y*reach,.24*reach+.012*reach*reach+age*reach*.35);
-   if(age<.43 || frac(age*8)>.45){
+   // One leaking stream in four leaves its oil on the floor (floor gore and
+   // oil per enemy about a quarter of 1.0.x); every stream still sprays.
+   uint streamMark=id*0x9e3779b9u;streamMark^=streamMark>>15;streamMark*=0x2c1b3c6du;streamMark^=streamMark>>12;
+   if((streamMark&3)==0 && (age<.43 || frac(age*8)>.45)){
     storeStain(int2(end),13,.85);
     storeStain(int2(end)+int2(0,1),13,.47);
    }
@@ -1209,8 +1344,18 @@ void settlePlayerGore(State p){
   p.color.w+=dt*5;
  }
  else if(kind==3){p.color.w+=dt*1.5;p.vel.xy*=exp(-dt*2);}
- else if(kind==4){p.color.w+=dt*.4;p.vel.x+=sin(p.pos.w*17+p.pos.y)*dt*5;}
- else {p.vel.z-=180*dt;if(p.pos.z<0){p.pos.z=0;p.vel.z=-p.vel.z*.28;p.vel.xy*=.6;
+ else if(kind==4){if(p.misc.w>0)p.vel.xy*=exp(-dt*3);else{p.color.w+=dt*.4;p.vel.x+=sin(p.pos.w*17+p.pos.y)*dt*5;}}
+ else {
+  bool hotSpark=kind==0 && p.misc.y>.5;
+  if(hotSpark && p.color.x>1.5){
+   // Ember: buoyant in the blast's hot air, heavy drag, lazy side-to-side flutter.
+   p.vel.xy*=exp(-dt*1.4);p.vel.z=p.vel.z*exp(-dt*1.1)-14*dt;
+   p.vel.x+=sin(p.pos.w*11+p.misc.z*37)*dt*22;
+   if(p.pos.z<0){p.pos.z=0;p.vel.xyz=0;}
+   collideArena(p,before);pool[id]=p;return;
+  }
+  if(hotSpark)p.vel.xy*=exp(-dt*1.6); // air drag on small incandescent fragments
+  p.vel.z-=180*dt;if(p.pos.z<0){p.pos.z=0;p.vel.z=-p.vel.z*(hotSpark?.45:.28);p.vel.xy*=hotSpark?.7:.6;
   if(kind==1||abs(p.vel.z)<3)p.vel.xyz=0;}}
  collideArena(p,before);
  pool[id]=p;
@@ -1248,7 +1393,7 @@ cbuffer BodyBatch : register(b2){BodyStamp bodies[256];};
  BodyStamp b=bodies[group.x];
  uint family=(b.oid>>8)&31,component=b.oid&255;
  bool metal=(b.flags&1)!=0,boss=(b.flags&2)!=0,blast=(b.flags&4)!=0;
- if(group.y && (!boss || metal))return;
+ if(group.y)return; // one stamp row per body (bosses had three)
  uint seed=(b.seed|1)^(0x9e3779b9*(part+1))^(group.y*0x45d9f3b);
  float angle=random(seed)*6.2831853;
  float2 dir=float2(cos(angle),sin(angle));
@@ -1256,13 +1401,16 @@ cbuffer BodyBatch : register(b2){BodyStamp bodies[256];};
  float2 center=placeOnFloor(b.pos-floorOrigin+dir*random(seed)*spread,4)+floorOrigin;
  float size=(part<12?.8+random(seed)*1.5:1.2+random(seed)*2)*(boss?1.2:1);
  if(part>=12){
-  // Four overlapping lobes form the main pool under the kill; the rest spatter.
+  // Two pool lobes and four spatter marks per kill; explosive deaths keep
+  // all four lobes and all sixteen spatter marks.
+  if(!blast && part!=12 && part!=13 && (part<16 || part>19))return;
   bool pool=part<16 && !metal;
+  if(blast && !pool)size*=1.35;
   if(pool){
    center=placeOnFloor(b.pos-floorOrigin+dir*random(seed)*(boss?9:5),4)+floorOrigin;
-   size=(boss?4.4:3.4)+random(seed)*1.8;
+   size=(boss?4.4:blast?4.2:3.4)+random(seed)*1.8;
   }
-  int reach=pool?7:4;
+  int reach=pool?8:5;
   float2 lobe=float2(.8,1.2)*(pool?float2(.9,1.):1);
   for(int y=-reach;y<=reach;y++)for(int x=-reach;x<=reach;x++){
    int2 cell=int2(center)+int2(x,y);
@@ -1272,8 +1420,10 @@ cbuffer BodyBatch : register(b2){BodyStamp bodies[256];};
   }
   return;
  }
- // Ordinary organic kills stamp five resting chunks; the flying gibs add the rest.
- if(!metal && !boss && part>=5)return;
+ // Ordinary organic kills stamp three resting chunks (flesh, bone, flesh);
+ // explosive deaths stamp six. Machines and bosses keep a quarter of twelve.
+ if(!metal && !boss && (blast?part%2!=0:(part!=0 && part!=4 && part!=8)))return;
+ if((metal || boss) && part%4!=0)return;
  uint w,h;bodyWrite.GetDimensions(w,h);
  for(int y=-4;y<=4;y++)for(int x=-4;x<=4;x++){
   int2 cell=int2(center)+int2(x,y);
@@ -1302,9 +1452,9 @@ cbuffer BodyBatch : register(b2){BodyStamp bodies[256];};
   InterlockedMax(bodyWrite[cell],((metal?170u:220u)<<24)|(rgb.r<<16)|(rgb.g<<8)|rgb.b);
  }
 }
-void stampStain(float2 pos,float4 b,inout uint seed){
+// Bloody tracks: serial (each lane's boot load carries from step to step).
+void stampTrack(float2 pos,float4 b){
  uint type=uint(b.z);float2 axis=b.xy/max(.01,length(b.xy));
- if(type==2){
   // Bloody tracks. Stepping in fresh blood, flesh smears or gore chunks loads
   // the sole; each later step prints a fading boot (or tread) until it is dry.
   uint lane=4+uint(b.w);if(lane<5 || lane>8)return;
@@ -1352,73 +1502,42 @@ void stampStain(float2 pos,float4 b,inout uint seed){
    storeStain(int2(pos)+int2(x,y),2,.3+.68*ink);
   }
   cursors[lane]=remaining-1;return;
- }
+}
+uint mixSeed(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x|1;}
+// Splat drops per stain (main pool plus satellites) and the main pool scale.
+// Five drops (1.0.x had twelve) and a three-quarter-size main pool.
+static const uint SplatDrops=5;
+static const float SplatPool=.75;
+// One splat stamped by a 64-thread group: every lane derives the same drop
+// shapes from the stain seed and stripes over the cells of each drop.
+void stampSplat(float2 pos,float4 b,uint seed,uint lane){
+ uint type=uint(b.z);float2 axis=b.xy/max(.01,length(b.xy));
  if(length(axis)<.1){float a=random(seed)*6.283;axis=float2(cos(a),sin(a));}
  float2 perp=float2(-axis.y,axis.x);
- for(int drop=0;drop<12;drop++){
-  float scatter=random(seed),along=drop?scatter*scatter*b.w*3.4:0;
-  float2 center=pos+axis*along+perp*(random(seed)-.5)*(.6+along*.70);
-  float radius=drop?1+random(seed)*1.9:b.w*.73;
-  int reach=min(8,int(ceil(radius*1.2)));
-  for(int y=-reach;y<=reach;y++)for(int x=-reach;x<=reach;x++){
+ for(uint drop=0;drop<SplatDrops;drop++){
+  uint ds=mixSeed(seed^(drop*0x9e3779b9u));
+  float scatter=random(ds),along=drop?scatter*scatter*b.w*3.4:0;
+  float2 center=pos+axis*along+perp*(random(ds)-.5)*(.6+along*.70);
+  float radius=drop?1+random(ds)*1.9:b.w*.73*SplatPool;
+  int reach=min(8,int(ceil(radius*1.2))),side=2*reach+1;
+  for(uint c=lane;c<uint(side*side);c+=64){
+   int x=int(c%uint(side))-reach,y=int(c/uint(side))-reach;
    float2 uv=(float2(int2(center)+int2(x,y))+.5-center)/max(.5,radius);
    float edge=saturate((1.0-length(uv*float2(.85,1.14)))*3.5);
-   storeStain(int2(center)+int2(x,y),type,edge*(.68+.27*random(seed)));
+   uint cs=mixSeed(ds^(c*0x27d4eb2du));
+   storeStain(int2(center)+int2(x,y),type,edge*(.68+.27*random(cs)));
   }
  }
-
 }
-[numthreads(1,1,1)] void spawn(uint id:SV_DispatchThreadID) {
- if(clearBrass)cursors[4]=0;
- if(clearBrass || resetPool || !(mask&2048)){for(uint lane=5;lane<=8;lane++)cursors[lane]=0;}
- if(resetPool){cursors[0]=0;cursors[1]=0;cursors[2]=0;cursors[3]=0x51a7b10d;}
- uint seed=cursors[3];if(!seed)seed=0x51a7b10d;
- for(uint e=0;e<spawnCount;e++) {
-  float4 a=spawnData[e*2],b=spawnData[e*2+1];uint kind=(uint)a.z;if(!(mask&(1<<kind)))continue;
-  // Billow commands are field injections, not muzzle-flash pool particles.
-  if(kind==15 && b.z>=5)continue;
-  if(kind==15 && b.z==2)stampStain(a.xy,float4(0,0,4,8),seed);
-  if(kind==11){stampStain(a.xy,b,seed);continue;}
-  if(kind==18){
-   float rotation=random(seed)*6.2831853;
-   if(mask&2048){
-    for(uint jet=0;jet<7;jet++){
-     float angle=rotation+jet*.8976;
-     float2 dir=float2(cos(angle),sin(angle));
-     stampStain(a.xy+dir*5,float4(dir,0,8+random(seed)*4),seed);
-    }
-   }
-   // Each player owns a full burst. Gunfire and simultaneous deaths cannot evict it.
-   for(uint n=0;n<(uint)a.w;n++){
-    bool tissue=n<32;
-    float angle=rotation+(n%11)*.5712+(random(seed)-.5)*.58;
-    float2 dir=float2(cos(angle),sin(angle));
-    float speed=18+random(seed)*(tissue?69:112);
-    State piece=(State)0;
-    piece.pos=float4(a.xy+dir*(random(seed)*4),max(5,b.x),1);
-    piece.vel=float4(dir*speed,28+random(seed)*(tissue?88:108),1);
-    piece.misc=float4(18,tissue?1:0,random(seed),angle);
-    piece.color=float4(lerp(float3(.46,.007,.031),float3(1,.075,.095),random(seed)),
-                       tissue?3.+random(seed)*4.:1.1+random(seed)*1.6);
-    pool[1184+uint(b.y)*256+n]=piece;
-   }
-   continue;
-  }
-  for(uint i=0;i<(uint)a.w;i++) {
-   uint group=kind==6?2:kind==5?1:0,base=group==2?1024:group==1?960:0,capacity=group==2?32:group==1?64:960;
-   // Dedicated airborne slots keep bursts of tracers and blood from evicting brass.
-   if(kind==9){group=4;base=1056;capacity=128;}
-   uint slot=base+cursors[group]%capacity;
-   bool refresh=false;
-   if(kind==6 && b.z!=0){
-    // The observer sees the same explosion on consecutive arcade frames.
-    // Refresh its one emitter rather than stacking copies in the light pool.
-    for(uint j=base;j<base+capacity;j++){
-     State prior=pool[j];
-     if(prior.pos.w>0 && prior.misc.y==b.z){slot=j;refresh=true;break;}
-    }
-   }
-   if(!refresh)cursors[group]++;
+// Particle-pool group of a pooled spawn kind (kind 6 lights and the kind 18
+// burst slots are handled separately).
+uint spawnGroup(uint kind){return kind==9?4:kind==6?2:kind==5?1:0;}
+bool pooledSpawn(uint kind,float4 a,float4 b){
+ if(!(mask&(1u<<kind)))return false;
+ if(kind==15 && b.z>=5)return false;
+ return kind!=6 && kind!=11 && kind!=18;
+}
+void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
    if(kind==9){
     State old=pool[slot];
     if(old.pos.w>0 && old.misc.x==9){
@@ -1434,7 +1553,7 @@ void stampStain(float2 pos,float4 b,inout uint seed){
     oldPiece.pos.xy+=oldPiece.vel.xy*flight;
     if(oldKind!=19 || !stickToWall(oldPiece,old)){
      oldPiece.pos.xy=placeOnFloor(oldPiece.pos.xy,4);
-     settlePlayerGore(oldPiece);
+     if(keepsFloorMark(oldPiece,slot))settlePlayerGore(oldPiece);
     }
    }
    State p=(State)0;p.pos=float4(a.xy,2,1);p.misc.x=kind;
@@ -1455,7 +1574,7 @@ void stampStain(float2 pos,float4 b,inout uint seed){
    }else if(kind==19){
     // A few heavy pieces lead a fan of faster droplets or steel splinters.
     // A centred detonation uses the same distribution around the full circle.
-    bool steel=b.z>.5,heavy=i%4==0,oil=steel && !heavy && i%3==1;
+    bool steel=b.z>.5,heavy=i%8==0,oil=steel && !heavy && i%3==1; // one heavy gib in eight, the rest blood spray / splinters
     float jitter=random(seed),angle=6.2831853*random(seed);
     if(dot(b.xy,b.xy)>.5 && i%8!=0)
      angle=atan2(b.y,b.x)+(jitter-.5)*(heavy?1.6:2.4);
@@ -1480,7 +1599,32 @@ void stampStain(float2 pos,float4 b,inout uint seed){
     p.color.w=(5.5+random(seed)*2.5)*muzzleScale[fam];p.color.y=fam?fam-1:0;
     p.misc.yz=dot(b.xy,b.xy)>.0001?normalize(b.xy):float2(1,0);p.misc.w=random(seed)*97.;
    }else if(kind==7){
-    p.pos.z=0;p.pos.w=.32;p.color.w=4;p.misc.yz=b.xy;
+    // b.x yield scale (0 = standard), b.y ring style.
+    float yield=b.x>0?b.x:1;
+    p.pos.z=0;p.pos.w=.32*sqrt(yield);p.color.w=4;p.misc.y=yield;p.misc.z=b.y;
+   }else if(kind==4 && b.w>0){
+    // Blast fireball: b=(style,energy,0,seed). color.w is its full drawn extent.
+    float energy=max(b.y,.3);
+    uint style=uint(b.x);
+    p.pos.z=3;p.vel=float4(0,0,style==1?9:6,0);
+    p.pos.w=(style==1?1.25:style==4?.7:style==2?.8:style==3?.75:.95)*(.85+.25*energy);
+    p.color=float4(1,1,1,(style==1?26:style==3?17:21)*energy*(.9+.2*random(seed)));
+    p.misc.y=style;p.misc.z=b.w+random(seed);p.misc.w=energy;
+   }else if(kind==0 && b.w>0){
+    // Blast spark: fast incandescent fragment thrown up and out.
+    float angle=random(seed)*6.2831853,energy=max(b.y,.3);
+    float speed=(55+random(seed)*150)*energy*(b.x==2 || b.x==4?1.3:1);
+    p.vel=float4(cos(angle)*speed,sin(angle)*speed*.8,20+random(seed)*85*energy,0);
+    p.pos.z=3+random(seed)*4;p.pos.w=.35+random(seed)*.7;
+    p.color=float4(1,1,1,7);p.misc.y=1+b.x;p.misc.z=.6+.4*random(seed);
+    if(b.z>.5){
+     // Fire ember (b.z=1): slow glowing fleck lofted by the blast heat, drifting
+     // and twinkling as it cools. color.x=2 marks it for update and draw.
+     float lift=(12+random(seed)*45)*energy;
+     p.vel=float4(cos(angle)*lift,sin(angle)*lift*.8,30+random(seed)*55,0);
+     p.pos.z=4+random(seed)*6;p.pos.w=1.1+random(seed)*1.6;
+     p.color.x=2;p.misc.z=.75+.25*random(seed);
+    }
    }else{
     float angle=random(seed)*6.2831853,speed=12+random(seed)*48;
     p.vel=float4(cos(angle)*speed+b.x*12,sin(angle)*speed+b.y*12,25+random(seed)*60,0);
@@ -1526,15 +1670,100 @@ void stampStain(float2 pos,float4 b,inout uint seed){
     if(kind!=0)p.pos.y=min(p.pos.y,bounds.w);
    }
    p.vel.w=p.pos.w;pool[slot]=p;
+}
+// Serial part of the spawn pass: resets, the lane state of bloody tracks, the
+// explosion-light refresh (kind 6) and the pool cursors. The particles and
+// stains themselves are written in parallel by emitSpawns.
+[numthreads(1,1,1)] void spawn(uint id:SV_DispatchThreadID) {
+ if(clearBrass)cursors[4]=0;
+ if(clearBrass || resetPool || !(mask&2048)){for(uint lane=5;lane<=8;lane++)cursors[lane]=0;}
+ if(resetPool){cursors[0]=0;cursors[1]=0;cursors[2]=0;cursors[3]=0x51a7b10d;}
+ uint seed=cursors[3];if(!seed)seed=0x51a7b10d;
+ uint totals[5]={0,0,0,0,0};
+ for(uint e=0;e<spawnCount;e++) {
+  float4 a=spawnData[e*2],b=spawnData[e*2+1];uint kind=(uint)a.z;if(!(mask&(1<<kind)))continue;
+  if(kind==11 && uint(b.z)==2){stampTrack(a.xy,b);continue;}
+  if(pooledSpawn(kind,a,b)){totals[spawnGroup(kind)]+=(uint)a.w;continue;}
+  if(kind!=6)continue;
+  for(uint i=0;i<(uint)a.w;i++) {
+   uint base=1024,capacity=32,slot=base+cursors[2]%capacity;
+   bool refresh=false;
+   if(b.z!=0){
+    // The observer sees the same explosion on consecutive arcade frames.
+    // Refresh its one emitter rather than stacking copies in the light pool.
+    for(uint j=base;j<base+capacity;j++){
+     State prior=pool[j];
+     if(prior.pos.w>0 && prior.misc.y==b.z){slot=j;refresh=true;break;}
+    }
+   }
+   if(!refresh)cursors[2]++;
+   emitParticle(kind,a,b,i,slot,seed);
   }
  }
- cursors[3]=seed;
+ // emitSpawns places this frame's particles just behind the advanced cursors.
+ cursors[0]+=totals[0];cursors[1]+=totals[1];cursors[4]+=totals[4];
+ cursors[3]=mixSeed(rng(seed)^tick);
+}
+// Parallel part: group (e, 0) writes command e's particles, groups (e, 1..7)
+// its blood stains (hit splats, billow scorch and the seven blast jets).
+[numthreads(64,1,1)] void emitSpawns(uint3 g:SV_GroupID,uint lane:SV_GroupIndex){
+ uint e=g.x;if(e>=spawnCount)return;
+ float4 a=spawnData[e*2],b=spawnData[e*2+1];uint kind=(uint)a.z;if(!(mask&(1u<<kind)))return;
+ uint cmdSeed=mixSeed(cursors[3]^(e*0x9e3779b9u));
+ if(g.y){
+  uint jet=g.y-1;
+  if(kind==11 && uint(b.z)!=2 && jet==0)stampSplat(a.xy,b,cmdSeed,lane);
+  else if(kind==15 && b.z==2 && jet==0)stampSplat(a.xy,float4(0,0,4,8),cmdSeed,lane);
+  else if(kind==18 && (mask&2048) && jet<7){
+   uint rs=cmdSeed;float rotation=random(rs)*6.2831853;
+   float angle=rotation+jet*.8976;
+   float2 dir=float2(cos(angle),sin(angle));
+   uint js=mixSeed(cmdSeed^(jet*0x85ebca6bu));
+   stampSplat(a.xy+dir*5,float4(dir,0,8+random(js)*4),js,lane);
+  }
+  return;
+ }
+ if(kind==18){
+  // Each player owns a full burst. Gunfire and simultaneous deaths cannot evict it.
+  uint rs=cmdSeed;float rotation=random(rs)*6.2831853;
+  for(uint n=lane;n<(uint)a.w;n+=64){
+   uint seed=mixSeed(cmdSeed^(n*0x27d4eb2du));
+    bool tissue=n<32;
+    float angle=rotation+(n%11)*.5712+(random(seed)-.5)*.58;
+    float2 dir=float2(cos(angle),sin(angle));
+    float speed=18+random(seed)*(tissue?69:112);
+    State piece=(State)0;
+    piece.pos=float4(a.xy+dir*(random(seed)*4),max(5,b.x),1);
+    piece.vel=float4(dir*speed,28+random(seed)*(tissue?88:108),1);
+    piece.misc=float4(18,tissue?1:0,random(seed),angle);
+    piece.color=float4(lerp(float3(.46,.007,.031),float3(1,.075,.095),random(seed)),
+                       tissue?3.+random(seed)*4.:1.1+random(seed)*1.6);
+    pool[1184+uint(b.y)*256+n]=piece;
+  }
+  return;
+ }
+ if(!pooledSpawn(kind,a,b))return;
+ uint group=spawnGroup(kind);
+ uint base=group==4?1056:group==1?960:0,capacity=group==4?128:group==1?64:960;
+ uint before=0,total=0;
+ for(uint k=0;k<spawnCount;k++){
+  float4 ka=spawnData[k*2],kb=spawnData[k*2+1];uint kk=(uint)ka.z;
+  if(!pooledSpawn(kk,ka,kb) || spawnGroup(kk)!=group)continue;
+  if(k<e)before+=(uint)ka.w;
+  total+=(uint)ka.w;
+ }
+ uint first=cursors[group]-total+before;
+ for(uint i=lane;i<(uint)a.w;i+=64){
+  uint seed=mixSeed(cmdSeed^(i*0x27d4eb2du));
+  emitParticle(kind,a,b,i,base+(first+i)%capacity,seed);
+ }
 }
 [numthreads(64,1,1)] void binParticles(uint index:SV_DispatchThreadID) {
  bool brass=index>=1024;
  uint slot=brass?index+32:index;
  State p=pool[slot];
  if(p.pos.w>0){
+  p.pos.xyz=drawnPosition(p);
   float2 centre=float2(p.pos.x,p.pos.y-p.pos.z);
   float radius=p.misc.x==1?p.color.w*2.6+1:p.color.w+1;
   int2 lo=max(int2(0,0),int2(ceil((centre-radius)/16.))-1);
@@ -1544,6 +1773,7 @@ void stampStain(float2 pos,float4 b,inout uint seed){
    uint base=(y*tileWidth+x)*55+(brass?33:0);
    if(p.misc.x==20)InterlockedOr(bins[base+54],1u);
    if(p.misc.x==10)InterlockedOr(bins[base+54],2u);
+   if(p.misc.x==4 && p.misc.w>0)InterlockedOr(bins[base+54],4u);
    InterlockedOr(bins[base],1u<<group);
    InterlockedOr(bins[base+1+group],1u<<(slot%32));
   }
@@ -1618,6 +1848,7 @@ bool smokeSolid(float2 p){
    continue;
   }
   bool blast=v.x==15 && v.y==2;bool jet=v.x==15 && !blast && v.y!=4;
+  if(blast)continue; // no expanding volumetric smoke cloud from explosions
   float2 axis=e.zw/max(.01,length(e.zw));float along=dot(delta,axis);
   if(jet)delta-=axis*clamp(along,0.,18.);
   float r=blast?32:jet?9:15;float weight=saturate(1-dot(delta,delta)/(r*r));weight*=weight;
@@ -1656,16 +1887,15 @@ RWTexture2D<float2> giLumaWrite : register(u2);
     // A shot or blast: its visible pixels are the light source.
     float density=smoothstep(.35,.8,luminance)*.9;
     emit=float4(c*c*giEmit*6*density,density);
+   }else if(giProjectileAt(p)){
+    // Shots are not light sources; leave them transparent to bounce light.
    }else if(tag && (tag&127)==1+((ink&4032)>>6)){
     // A lit actor blocks light and re-radiates its own lit colour.
     bounce=c*body.rgb*giSpriteBounce;
     emit.a=giOcclude;
-   }else{
-    // Unmatched bright sprite pixels (shots, blasts, flashes) are light sources.
-    // Gate on luminance, not the brightest channel: saturated blood red is not a lamp.
-    float density=smoothstep(.64,.9,dot(c,float3(.3,.59,.11)))*.9;
-    emit=float4(c*c*giEmit*6*density,density);
    }
+   // Unmatched sprite pixels are not lamps (user, 2026-11-28): only identified
+   // blasts emit, so unclassified rockets, shots and flashes never light the arena.
   }else{
    luma=float2(dot(c,float3(.3,.59,.11)),1);
    float3 direct=dxrLight.Load(int3(p,0)).rgb;
@@ -1742,4 +1972,50 @@ float2 giCameraPhase(uint level){
   rad+=T*acc*.25;
  }
  giCascadeWrite[id.xy]=float4(rad,T);
+}
+
+
+// ---- Uncapped smooth motion: moving sprites near each output pixel.
+// motionTags holds 1 + the object slot of the world sprite shown at each output
+// pixel (0 = background art); motionVectors[tag] is that object's step from
+// its previous picture {dx, dy, frames, age} (Machine::presentation_motion).
+// The display pass re-places each
+// sprite at its sub-frame position, so it needs the moving sprites that can
+// reach a pixel: its own tag first, then the nearest moving ones (8 at most,
+// within the 16-pixel step the machine allows).
+Texture2D<uint> motionTags : register(t22);
+Texture2D<uint4> motionRows : register(t23);
+StructuredBuffer<float4> motionVectors : register(t24);
+RWTexture2D<uint4> motionCandidates : register(u0);
+static const int MotionReach=16;
+void addMotionCandidate(inout uint c[8],uint t,bool own){
+ if(t==0 || (!own && all(motionVectors[t].xy==0)))return;
+ [unroll]for(int i=0;i<8;i++){if(c[i]==t)return;if(c[i]==0){c[i]=t;return;}}
+}
+void addPackedCandidates(inout uint c[8],uint4 k){
+ [unroll]for(int i=0;i<4;i++){addMotionCandidate(c,k[i]&65535,false);addMotionCandidate(c,k[i]>>16,false);}
+}
+uint4 packCandidates(uint c[8]){return uint4(c[0]|(c[1]<<16),c[2]|(c[3]<<16),c[4]|(c[5]<<16),c[6]|(c[7]<<16));}
+[numthreads(8,8,1)] void dilateTagsH(uint3 id:SV_DispatchThreadID){
+ if(id.x>=width || id.y>=height)return;
+ uint c[8]={0,0,0,0,0,0,0,0};
+ addMotionCandidate(c,motionTags[id.xy],true);
+ for(int d=1;d<=MotionReach;d++){
+  int l=int(id.x)-d,r=int(id.x)+d;
+  if(l>=0)addMotionCandidate(c,motionTags[uint2(l,id.y)],false);
+  if(r<int(width))addMotionCandidate(c,motionTags[uint2(r,id.y)],false);
+ }
+ motionCandidates[id.xy]=packCandidates(c);
+}
+[numthreads(8,8,1)] void dilateTagsV(uint3 id:SV_DispatchThreadID){
+ if(id.x>=width || id.y>=height)return;
+ uint c[8]={0,0,0,0,0,0,0,0};
+ addMotionCandidate(c,motionTags[id.xy],true);
+ addPackedCandidates(c,motionRows[id.xy]);
+ for(int d=1;d<=MotionReach;d++){
+  int u=int(id.y)-d,v=int(id.y)+d;
+  if(u>=0)addPackedCandidates(c,motionRows[uint2(id.x,u)]);
+  if(v<int(height))addPackedCandidates(c,motionRows[uint2(id.x,v)]);
+ }
+ motionCandidates[id.xy]=packCandidates(c);
 }

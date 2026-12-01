@@ -38,25 +38,26 @@
 
 namespace stv::host {
 
-enum class PcMenuPage : std::uint8_t { Main, Video, Audio, Controls, Multiplayer, Enhance, Options, Connections };
+enum class PcMenuPage : std::uint8_t { Main, Video, Audio, Controls, Multiplayer, Enhance, Options, Connections, Game };
 enum class PcMenuAction : std::uint8_t { Up, Down, Left, Right, Accept, Back };
 enum class PcMenuRowKind : std::uint8_t { Submenu, Command, Adjustment, Back };
 
 enum class PcMenuItem : std::uint8_t {
     None,
     Resume, LocalCoop, MainMenu, RestartGame, Video, Audio, Controls, Multiplayer, OperatorMenu, Quit,
-    WindowScale, Fullscreen, Scaling, PixelFilter, Vsync, ShowFps, PlayfieldProfile,
+    WindowScale, Fullscreen, FullscreenMode, Scaling, PixelFilter, Vsync, ShowFps, PlayfieldProfile,
     Glow, Sharpen, Curvature,
     MasterVolume, Mute, SoundTest,
     KeyboardBindings, PadBindings, SwapPads, StickDeadzone, ResetControls,
     PlayerName, HostGame, DirectHost, FindRooms, DirectJoin, Disconnect,
-    Enhance, EnhanceAll, EnableAllEffects, Particles, Blood, Debris, Smoke, Fire, Voxels, Shockwaves, Brass, MuzzleFlash, PersistentGore, Destruction, WeaponImpacts, FluidSmoke, ExplosiveDebris, RoomCinema,
+    Enhance, VisualPreset, EnhanceAll, EnableAllEffects, Particles, Blood, Debris, Smoke, Fire, Voxels, Shockwaves, Brass, MuzzleFlash, PersistentGore, Destruction, WeaponImpacts, FluidSmoke, ExplosiveDebris, RoomCinema,
     Back, Options,
-    RoomScores, PublicHost, PublicBrowser, Connections, HostMode, Motion, RunAhead, HardwareRT, RtBounce, VolumetricLight,
+    RoomScores, PublicHost, PublicBrowser, Connections, HostMode, RunAhead, HardwareRT, RtBounce, VolumetricLight,
     Atmosphere, SpriteRim, ContactShadows, WetMaterials, HeatDistortion, EmissiveSpill, CinematicGrade,
-    SoundChannels, Reverb, StereoWidth, HiFiAudio,
+    SoundChannels, Reverb, StereoWidth, HiFiAudio, KillTick,
     CombatFeedback, CameraShake, ZoomPunch, HitFlash, EdgeEffects, WeaponSignatures,
-    ReduceShake, ReduceFlashing, ReduceMotion, FrameRate, WeaponVariants, VariantNotify, Count
+    ReduceShake, ReduceFlashing, ReduceMotion, FrameRate, WeaponVariants, VariantNotify, Crosshair,
+    ScorePopups, RoomClearShow, PrizeBursts, InstantReplay, UpdateCheck, Announcer, ItemNames, OutfitP1, OutfitP2, Game, Count
 };
 
 constexpr std::size_t PcMenuItemCount = static_cast<std::size_t>(PcMenuItem::Count);

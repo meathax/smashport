@@ -567,11 +567,14 @@ void Board::pia_cb2_w(bool state) {
 void Board::ym_update(const Atto& t) {
     if (t.sec == 0 && t.as == 0) return;
     const uint64_t last = sample_index(t, kYmRate);
-    ymfm::ym2151::output_data o;
+    if (ym_samples > last) return;
+    if (!ym_output) { ym_samples = last + 1; return; }
+    ymfm::ym2151::output_data o[64];
     while (ym_samples <= last) {
-        ym->generate(&o, 1);
-        if (mixer) mixer->ym_sample(o.data[0], o.data[1]);
-        ++ym_samples;
+        const uint32_t n = uint32_t(std::min<uint64_t>(last - ym_samples + 1, std::size(o)));
+        ym->generate(o, n);
+        if (mixer) for (uint32_t i = 0; i < n; ++i) mixer->ym_sample(o[i].data[0], o[i].data[1]);
+        ym_samples += n;
     }
 }
 

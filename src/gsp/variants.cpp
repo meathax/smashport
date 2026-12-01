@@ -8,6 +8,7 @@
 #include "stv/gsp/machine.hpp"
 #include "stv/gsp/ops.hpp"
 #include "stv/gsp/scene.hpp"
+#include "stv/gsp/variant_emblems.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -40,7 +41,7 @@ constexpr u32 KILL_BULL = 0xffe322d0, KILL_CBALL = 0xffee8210, KILL_PLYR = 0xffe
 constexpr u16 BULPID = 0x11e, LSRPID = 0xe7;
 
 enum : u32 {
-    H_TICK = 0xffe0a440, H_GETPRC = 0xffe0ac50, H_ICON = 0xffed6990,
+    H_TICK = 0xffe0a440, H_GETPRC = 0xffe0ac50, H_PICK = 0xffed6690, H_ICON = 0xffed6990,
     H_POW1ON = 0xffed25d0, H_POW2ON = 0xffed3ba0, H_SPRAYON = 0xffe31a80, H_PODON = 0xffe31cc0, H_EXTRA = 0xffe27880,
     H_GRENON = 0xffe31700, H_RINGON = 0xffe2fd40, H_NSTPON = 0xffe314c0, H_SHOEON = 0xffe30230, H_SMRTON = 0xffe30450,
     H_EXTRA_DO = 0xffe27920, H_FILL = 0xffe28150, H_FIRE = 0xffe337a0, H_SPRAY_LOOP = 0xffe33c10,
@@ -51,13 +52,14 @@ enum : u32 {
     H_KILLPLYR = 0xffe19560, H_RINGS = 0xffe10af0, H_SHOECNT = 0xffe30360, H_STUFFVEL = 0xffe1ff50,
     H_SAWS = 0xffed2890, H_ORBIT1 = 0xffed2b90, H_ORBIT2 = 0xffed2c20, H_CHAINHIT = 0xffed3920,
     H_ENCIRCLE = 0xffed2cf0, H_HELPER = 0xffed4090, H_SBVICTIM = 1,
+    H_VANISH1 = 0xffed6e10, H_VANISH2 = 0xffed7d30,   // SEND_ICON HH / prize HHZ: MOVE A8,A0 before DELOBJ
 };
 // redirect targets
 constexpr u32 R_RETS = 0xffe33980, R_SPRAY_CREATE = 0xffe33b90, R_GREN_CREATE = 0xffe342a0, R_ROCKET_CREATE = 0xffe343d0,
               R_REGEXPNO = 0xffe37c30, R_C1 = 0xffe37660, R_GAMOK = 0xffe1a080, R_EXTRA_SKIP = 0xffe27940;
 
 using V = Variant;
-inline u8 vid(V v) { return u8(v); }
+inline u16 vid(V v) { return u16(v); }
 
 int proc_slot(u32 p) {
     const u32 o = p - kProcPool;
@@ -88,27 +90,188 @@ void rotate(s32& x, s32& y, Rot r) {
     const s64 nx = (s64(x) * r.c - s64(y) * r.s) / 32768, ny = (s64(x) * r.s + s64(y) * r.c) / 32768;
     x = s32(nx); y = s32(ny);
 }
+// Integer trigonometry (generated Q15 table): replays and netplay never touch libm.
+s32 sin_q15(int deg) {
+    deg %= 360;
+    if (deg < 0) deg += 360;
+    if (deg <= 90) return kSinQ15[deg];
+    if (deg <= 180) return kSinQ15[180 - deg];
+    if (deg <= 270) return -kSinQ15[deg - 180];
+    return -kSinQ15[360 - deg];
+}
+s32 cos_q15(int deg) { return sin_q15(deg + 90); }
+void rotate_deg(s32& x, s32& y, int deg) { if (deg % 360) rotate(x, y, Rot{cos_q15(deg), sin_q15(deg)}); }
+u64 isqrt(u64 n) {
+    u64 r = 0, b = 1ull << 62;
+    while (b > n) b >>= 2;
+    while (b) {
+        if (n >= r + b) { n -= r + b; r = (r >> 1) + b; } else r >>= 1;
+        b >>= 2;
+    }
+    return r;
+}
+// Scale (x, y) to length `speed` (both in the same fixed-point unit).
+void set_length(s32& x, s32& y, s32 speed) {
+    const u64 len = isqrt(u64(s64(x) * x + s64(y) * y));
+    if (!len) { x = speed; y = 0; return; }
+    x = s32(s64(x) * speed / s64(len)); y = s32(s64(y) * speed / s64(len));
+}
+// Recipe of a catalogue variant (ids 21..300); the original 20 stay hand-coded.
+const VariantRecipe* recipe_of(u16 v) { return v > kLegacyVariants && v < kVariantCount ? &kVariantRecipe[v] : nullptr; }
+bool burst_empty(const VariantBurst& b) { return !b.blasts && !b.frags && !b.patch && !b.cash && !b.stun && !b.shake; }
+using F = VariantFamily;
+bool fam(const VariantRecipe* r, F f) { return r && r->family == u8(f); }
+bool is_clone(u16 v) { const VariantRecipe* r = recipe_of(v); return v == u16(Variant::Clone) || (r && r->clone); }
+bool is_thrown(u16 v) { const VariantRecipe* r = recipe_of(v); return v == u16(Variant::ThrownBlades) || (r && r->thrown); }
 } // namespace
 
-Variant variant_roll(unsigned sub, std::uint8_t mode, bool boss, std::uint64_t h) {
-    if (mode == 0) return V::None;
-    Variant a, b;
-    variant_pair(sub, a, b);
-    // Each variant owns its own band, so every variant of a tier rolls at the
-    // same rate whatever its pickup's partner is (a pickup whose partner is
-    // very rare, or absent outside a boss room, does not double the other).
-    // Balanced (Rare): normal 1/16 each (1/8 per two-normal pickup), very rare
-    // 1/50 each (1/25 per very-rare pair). Frequent: 1/8 and 1/20 each.
-    const unsigned rare_each = mode == 2 ? 50 : 20, normal_each = mode == 2 ? 125 : 62;
-    const unsigned u = unsigned(h % 1000);
-    unsigned base = 0;
-    for (Variant v : {a, b}) {
-        if (v == V::None || (v == V::QuakeShell && !boss)) continue;
-        const unsigned band = variant_info(v).very_rare ? rare_each : normal_each;
-        if (u >= base && u < base + band) return v;
-        base += band;
+// Exactly uniform 0..n-1 from a guest-derived hash: reject the top partial
+// block of the 64-bit range so no outcome gets an extra share.
+static unsigned uniform(std::uint64_t h, unsigned n) {
+    const std::uint64_t limit = ~0ull - (~0ull % n);
+    while (h >= limit) h = mix64(h);
+    return unsigned(h % n);
+}
+
+// crazy.md families carried by each pickup subtype (ICINIT index - 1). The helper
+// pickup carries the rifle modifications and the companions, the spray pickup the
+// spread shots and the shotguns; every other pickup carries one family.
+static unsigned families_of(unsigned sub, F out[2]) {
+    switch (sub) {
+    case 0: out[0] = F::Saws; return 1;
+    case 1: out[0] = F::Rifle; out[1] = F::Helper; return 2;
+    case 2: out[0] = F::Spread; out[1] = F::Shotgun; return 2;
+    case 3: out[0] = F::Pod; return 1;
+    case 4: out[0] = F::ExtraMan; return 1;
+    case 5: out[0] = F::Lobber; return 1;
+    case 6: out[0] = F::Shield; return 1;
+    case 7: out[0] = F::Rocket; return 1;
+    case 9: out[0] = F::Boots; return 1;
+    case 10: out[0] = F::Smart; return 1;
+    default: return 0;
     }
-    return V::None;
+}
+
+std::size_t variant_pool(unsigned sub, const Variant** out) {
+    struct Pools { Variant v[12][60]; std::size_t n[12]; };
+    static const Pools pools = [] {
+        Pools p{};
+        for (unsigned s = 0; s < 12; ++s) {
+            F f[2];
+            const unsigned nf = families_of(s, f);
+            for (std::size_t i = 1; i < kVariantCount; ++i)
+                for (unsigned j = 0; j < nf; ++j)
+                    if (kVariantRecipe[i].family == u8(f[j]) && p.n[s] < 60) p.v[s][p.n[s]++] = Variant(i);
+        }
+        return p;
+    }();
+    if (sub >= 12) { *out = nullptr; return 0; }
+    *out = pools.v[sub];
+    return pools.n[sub];
+}
+
+// Every pickup is its retail item or one of its families' variants. The retail
+// item keeps 1/3 of a one-family pickup and 1/6 of a two-family pickup (those
+// pickups come up twice as often, so every retail item keeps one share); the
+// variants split the rest by tier weight (stage 0: Normal 12, Strong 8, Powerful 4,
+// Ultra 2 per variant; kStageTierWeight escalates later circuits and boss rooms). With
+// the game's drop memory (`run`), variants not yet offered this game weigh kNovelWeight
+// times more within their tier (the tier odds stay the stage's), and a dry spell of
+// kPowerfulPity pickups (kUltraPity for Ultras) makes the next pickup a Powerful+
+// (Ultra) variant of its families instead. Boss rooms never offer a
+// kVariantBossOk == false variant. The key pickup (subtype 8) has no variants.
+// docs/DROP_RATES.md has the model and numbers. Both modes share it.
+static_assert(sizeof(kVariantBossOk) / sizeof(kVariantBossOk[0]) == kVariantCount);
+Variant variant_roll(unsigned sub, std::uint8_t mode, bool boss, std::uint64_t h, VariantRun* run, unsigned stage) {
+    if (mode == 0) return V::None;
+    const Variant* pool = nullptr;
+    const std::size_t n = variant_pool(sub, &pool);
+    if (!n) return V::None;
+    const unsigned* tw = kStageTierWeight[stage < 4 ? stage : 3];
+    auto ok = [&](Variant v, int floor) { return variant_tier(v) >= floor && (!boss || kVariantBossOk[std::size_t(v)]); };
+    // Tier first: tier t weighs (stage tier weight) x (eligible variants of tier t in this
+    // pickup), so novelty never shifts the tier odds; then a variant of that tier, unseen ones
+    // weighing kNovelWeight. A pity floor this pickup cannot meet falls back (Ultra -> Powerful -> any).
+    int floor = run && run->dry_ultra >= kUltraPity ? 4 : run && run->dry >= kPowerfulPity ? 3 : 1;
+    u64 tier_total[5]{}, total = 0;
+    for (;;) {
+        total = 0;
+        for (int t = 1; t <= 4; ++t) tier_total[t] = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            if (ok(pool[i], floor)) tier_total[variant_tier(pool[i])] += tw[variant_tier(pool[i])];
+        for (int t = 1; t <= 4; ++t) total += tier_total[t];
+        if (total || floor == 1) break;
+        floor = floor == 4 ? 3 : 1;
+    }
+    Variant out = V::None;
+    if (total) {
+        u64 w;
+        bool retail = false;
+        if (floor == 1) {
+            F f[2];
+            const unsigned den = families_of(sub, f) == 2 ? 6u : 3u;
+            const u64 u = uniform(h, unsigned(total * den));
+            retail = u < total;
+            w = retail ? 0 : (u - total) / (den - 1);
+        } else {
+            w = uniform(h, unsigned(total));
+        }
+        if (!retail) {
+            int tier = 4;
+            for (int t = 1; t <= 4; ++t) {
+                if (w < tier_total[t]) { tier = t; break; }
+                w -= tier_total[t];
+            }
+            auto vw = [&](Variant v) -> unsigned {
+                if (variant_tier(v) != tier || !ok(v, floor)) return 0;
+                const bool seen = run && ((run->seen[std::size_t(v) >> 3] >> (std::size_t(v) & 7)) & 1) != 0;
+                return run && !seen ? kNovelWeight : 1u;
+            };
+            unsigned sum = 0;
+            for (std::size_t i = 0; i < n; ++i) sum += vw(pool[i]);
+            unsigned x = uniform(mix64(h ^ 0x6a09e667f3bcc909ull), sum);
+            for (std::size_t i = 0; i < n; ++i) {
+                const unsigned k = vw(pool[i]);
+                if (x < k) { out = pool[i]; break; }
+                x -= k;
+            }
+        }
+    }
+    if (run) {
+        const int t = variant_tier(out);
+        if (run->offers < 0xffff) ++run->offers;
+        if (out != V::None) run->seen[std::size_t(out) >> 3] |= u8(1u << (std::size_t(out) & 7));
+        run->dry = t >= 3 ? 0 : u8(std::min(255, run->dry + 1));
+        run->dry_ultra = t == 4 ? 0 : u8(std::min(255, run->dry_ultra + 1));
+        if (t == 4 && run->ultras < 255) ++run->ultras;
+    }
+    return out;
+}
+
+// Pickup subtype (ICINIT index - 1) that carries variant v, or -1.
+int variant_subtype(Variant v) {
+    switch (variant_family(v)) {
+    case F::Saws: return 0;
+    case F::Rifle: case F::Helper: return 1;
+    case F::Spread: case F::Shotgun: return 2;
+    case F::Pod: return 3;
+    case F::ExtraMan: return 4;
+    case F::Lobber: return 5;
+    case F::Shield: return 6;
+    case F::Rocket: return 7;
+    case F::Boots: return 9;
+    case F::Smart: return 10;
+    default: return -1;
+    }
+}
+
+unsigned pickup_type_roll(std::uint64_t h) {
+    // ICINIT types: BLD HLPR SPRY POD GREN RING NSTP SHOE SMART. XTRAX 5 and
+    // KEYX 7 are never produced or replaced, so the extra man and the key keep
+    // the exact retail per-room table chance (and the retail FREETOT cap).
+    // HLPR and SPRY carry two crazy.md families each, so they have two shares.
+    constexpr unsigned kTypes[11] = {1, 2, 2, 3, 3, 4, 6, 8, 9, 10, 11};
+    return kTypes[uniform(h, 11)];
 }
 
 void variant_pair(unsigned sub, Variant& a, Variant& b) {
@@ -128,6 +291,10 @@ void variant_pair(unsigned sub, Variant& a, Variant& b) {
 }
 
 namespace {
+constexpr u16 kItemGrace = 20;   // dispatch passes an item emitter waits for its retail process
+// Steering (curve, homing) stops after this many steps when a recipe sets no life,
+// so a circling or orbiting rocket always straightens out and reaches a wall.
+constexpr u16 kSteerCap = 120;
 struct Ctx {
     Machine& m;
     Cpu& c;
@@ -162,10 +329,238 @@ struct Ctx {
     }
     s32 cx(u32 o) { return s16(w(o + OXPOS)) + s32(w(o + OSIZEX)) / 2; }
     s32 cy(u32 o) { return s16(w(o + OYPOS)) + s32(w(o + OSIZEY)) / 2; }
-    bool queue(VariantSpawnKind kind, Variant v, int owner, s32 x, s32 y, u16 age = 1, s32 vx = 0, s32 vy = 0) {
+    bool queue(VariantSpawnKind kind, Variant v, int owner, s32 x, s32 y, u16 age = 1, s32 vx = 0, s32 vy = 0, u8 flags = 0) {
         if (s.spawn_count >= s.spawn.size()) return false;
-        s.spawn[s.spawn_count++] = {u8(kind), vid(v), u8(owner + 1), 0, age, 0, x, y, vx, vy};
+        s.spawn[s.spawn_count++] = {u8(kind), u8(owner + 1), flags, 0, vid(v), age, x, y, vx, vy};
         return true;
+    }
+    // ---- recipe engine helpers
+    void arena(s32& x0, s32& y0, s32& x1, s32& y1) {
+        const u32 tl = l(kWorldTL);
+        const bool e = enhanced_scene(m);
+        x0 = s16(tl) + (e ? 0x24 : 0x20); x1 = s16(tl) + (e ? 0x200 : 0x173);
+        y0 = s16(tl >> 16) + 0x21; y1 = s16(tl >> 16) + 0xfc;
+    }
+    template <class Fn> void each_enemy(Fn&& f) {
+        for (int e = 0; e < int(object_slots); ++e) {
+            const u32 n = object_pool_base + u32(e) * object_stride;
+            const u16 id = w(n + OID);
+            if ((id & 0xe000) != 0x8000 || !(w(n + OFLAGS) & 0x8000) || (w(n + OFLAGS) & 0x0800)) continue;
+            const unsigned type = (id >> 8) & 0x1f;
+            if (type == 0x15 || type == 0x16 || type == 0x05) continue;
+            f(n, e, type);
+        }
+    }
+    bool nearest_enemy(s32 x, s32 y, s32 range, s32& ex, s32& ey) {
+        s64 best = s64(range) * range;
+        bool found = false;
+        each_enemy([&](u32 n, int, unsigned) {
+            const s32 dx = cx(n) - x, dy = cy(n) - y;
+            const s64 d = s64(dx) * dx + s64(dy) * dy;
+            if (d < best) { best = d; ex = cx(n); ey = cy(n); found = true; }
+        });
+        return found;
+    }
+    bool random_enemy(u64 h, s32& ex, s32& ey) {
+        unsigned count = 0;
+        each_enemy([&](u32, int, unsigned) { ++count; });
+        if (!count) return false;
+        unsigned pick = unsigned(h % count), i = 0;
+        bool found = false;
+        each_enemy([&](u32 n, int, unsigned) { if (i++ == pick) { ex = cx(n); ey = cy(n); found = true; } });
+        return found;
+    }
+    // Aim of the last trigger (SHOTS B_DIR) as a compass unit vector (x100).
+    void aim(s32& ax, s32& ay) {
+        const u16 bdir = w(kBDir);
+        const unsigned dir = bdir >= 1 && bdir <= 9 ? kConvert[bdir - 1] : 1;
+        ax = kDirX[(dir - 1) & 7]; ay = kDirY[(dir - 1) & 7];
+    }
+    // Spawn a burst at world (x, y). (rx, ry) is the reference direction (forward,
+    // backward, sides); parts: 1 = everything but pellets, 2 = pellets, 3 = all.
+    // Every child is secondary: it never bursts again, so nothing chains forever.
+    void burst(const VariantBurst& b, u16 v, int p, s32 x, s32 y, s32 rx, s32 ry, u16 phase, unsigned parts = 3) {
+        const Variant var = Variant(v);
+        if ((parts & 1) && b.blasts) {
+            const s32 radius = b.blasts > 1 ? (b.radius ? b.radius : 12) : 0;
+            if (!radius) queue(VariantSpawnKind::Blast, var, p, x, y, 1, 0, 0, kVarSecondary);
+            else for (int i = 0; i < b.blasts; ++i) {
+                const int a = int(phase) * 29 + i * 360 / b.blasts;
+                queue(VariantSpawnKind::Blast, var, p, x + cos_q15(a) * radius / 32768, y + sin_q15(a) * radius / 32768, 1, 0, 0, kVarSecondary);
+            }
+        }
+        if ((parts & 2) && b.frags) {
+            const s32 speed = s32(b.fspeed ? b.fspeed : 20) << 14;   // quarter pixels -> 16.16
+            const u16 life = b.flife ? b.flife : 16;
+            s32 bx = rx, by = ry;
+            if (b.dir == 4) { s32 ex, ey; if (nearest_enemy(x, y, 260, ex, ey)) { bx = ex - x; by = ey - y; } }
+            if (b.dir == 5) { s32 x0, y0, x1, y1; arena(x0, y0, x1, y1); bx = (x0 + x1) / 2 - x; by = (y0 + y1) / 2 - y; }
+            if (b.dir == 2) { bx = -bx; by = -by; }
+            const bool radial = b.dir == 0 || (bx == 0 && by == 0);
+            for (int i = 0; i < b.frags; ++i) {
+                s32 vx, vy;
+                if (radial) {
+                    vx = speed; vy = 0;
+                    rotate_deg(vx, vy, int(phase) * 23 + i * 360 / b.frags);
+                } else {
+                    vx = bx; vy = by;
+                    set_length(vx, vy, speed);
+                    int off = 0;
+                    if (b.dir == 3) {   // both sides: alternate +90 / -90, spread within each side
+                        const int side = (i & 1) ? -90 : 90, per = (b.frags + 1) / 2, j = i / 2;
+                        off = side + (b.cone && per > 1 ? -b.cone / 2 + b.cone * j / (per - 1) : 0);
+                    } else if (b.cone && b.frags > 1) off = -b.cone / 2 + b.cone * i / (b.frags - 1);
+                    rotate_deg(vx, vy, off);
+                }
+                queue(VariantSpawnKind::Fragment, var, p, x, y, life, vx, vy, kVarSecondary);
+            }
+        }
+        if (!(parts & 1)) return;
+        if (b.patch && live_children(VariantChild::Patch, p) < kPatchCap) queue(VariantSpawnKind::Patch, var, p, x, y, u16(b.patch * 2), 0, 0, kVarSecondary);
+        if (b.cash) {
+            const u64 h = mix64(m.frame_number * 0x9e3779b97f4a7c15ull ^ (u64(u32(x)) << 20) ^ (u64(u32(y)) << 40) ^ phase);
+            if (b.cash == 1 || h % b.cash == 0) queue(VariantSpawnKind::Cash, var, p, x, y);
+        }
+        if (b.stun) stun(p, b.stun);
+        if (b.shake) shake(var, p, b.shake);
+    }
+    // Hit point and reference direction both known: non-pellet parts at the target,
+    // pellets from `from` toward it.
+    void strike(const VariantBurst& b, u16 v, int p, s32 fx, s32 fy, s32 tx, s32 ty, u16 phase) {
+        burst(b, v, p, tx, ty, tx - fx, ty - fy, phase, 1);
+        VariantBurst aimed = b;
+        if (aimed.dir == 0 || aimed.dir == 4) aimed.dir = 1;
+        burst(aimed, v, p, fx, fy, tx - fx, ty - fy, phase, 2);
+    }
+    // Extra projectiles of a recipe volley: angle offset (degrees) and lane offset (px) of shot i.
+    static void volley_slot(const VariantRecipe& r, int i, u64 h, int& angle, int& lane, bool& mirror) {
+        const int k = i / 2 + 1, sign = (i & 1) ? -1 : 1;
+        angle = 0; lane = 0; mirror = (i & 1) != 0;
+        switch (r.pattern) {
+        case 1: angle = 180 + (i ? sign * k * r.fan / 2 : 0); break;                 // rear
+        case 2: angle = sign * 90 + (i >= 2 ? sign * (k - 1) * r.fan : 0); break;  // sides
+        case 3: angle = (i + 1) * 360 / (r.extra + 1); break;                       // ring
+        case 4: lane = sign * k * std::max<int>(r.fan, 6); break;                   // parallel lanes
+        case 5: angle = int(h % (2u * r.fan + 1)) - r.fan; break;                   // jitter
+        default: angle = sign * k * r.fan; break;                                   // fan
+        }
+    }
+    // Recipe steering for one LP_TP / LPZ_TP step of object o (process slot k).
+    void steer(const VariantRecipe& r, int k, u32 o) {
+        if (obj_slot(o) < 0) return;
+        s32 vx = s32(l(o + OXVEL)), vy = s32(l(o + OYVEL));
+        const u16 step = ++s.proc_step[k];
+        bool changed = false;
+        const bool steering = step <= (r.life ? r.life : kSteerCap);
+        if (r.curve && steering) {
+            int deg = r.curve;
+            if (r.wave && ((step / r.wave) & 1)) deg = -deg;
+            if (s.proc_pad[k] & 1) deg = -deg;
+            rotate_deg(vx, vy, deg); changed = true;
+        }
+        if (r.home && steering) {
+            s32 ex, ey;
+            if (nearest_enemy(cx(o), cy(o), 220, ex, ey)) {
+                const s64 cross = s64(vx >> 8) * (ey - cy(o)) - s64(vy >> 8) * (ex - cx(o));
+                rotate_deg(vx, vy, cross < 0 ? -r.home : r.home); changed = true;
+            }
+        }
+        if (r.boomerang && step == r.boomerang) { vx = -vx; vy = -vy; s.proc_last[k] = 0; changed = true; }
+        if (changed) { wl(o + OXVEL, u32(vx)); wl(o + OYVEL, u32(vy)); }
+    }
+    // A recipe item's periodic emission from player p.
+    void emit(const VariantRecipe& r, u16 v, int p, VariantAura& a) {
+        const u32 t = torso_obj(p);
+        if (!t) return;
+        s32 ox = cx(t), oy = cy(t);
+        if (r.origin == 1) {   // the POW2 helper satellite, when one is out
+            const u32 tp = torso_proc(p);
+            const u32 hob = proc_slot(tp) >= 0 ? l(tp + LSRPTR) : 0;
+            if (obj_slot(hob) >= 0 && (w(hob + OID) & 0xff00) == 0x4f00) { ox = cx(hob); oy = cy(hob); }
+        } else if (r.origin == 2) {
+            s32 x0, y0, x1, y1; arena(x0, y0, x1, y1); ox = x0 + x1 - ox;
+        } else if (r.origin == 3) { ox = a.x; oy = a.y; }
+        s32 ax, ay; aim(ax, ay);
+        const u16 ph = a.phase;
+        const int n = std::max<int>(1, r.count);
+        s32 x0, y0, x1, y1; arena(x0, y0, x1, y1);
+        const u64 h0 = mix64(m.frame_number * 0x100000001b3ull ^ (u64(v) << 32) ^ (u64(p) << 48) ^ ph);
+        switch (r.target) {
+        case 1: case 2: {
+            for (int j = 0; j < n; ++j) {
+                s32 ex, ey;
+                const bool ok = r.target == 1 ? nearest_enemy(ox, oy, 260, ex, ey) : random_enemy(mix64(h0 + u64(j)), ex, ey);
+                if (ok) strike(r.emit, v, p, ox, oy, ex, ey, u16(ph + j));
+            }
+            break;
+        }
+        case 3: case 4: {
+            VariantBurst b = r.emit;
+            if (b.dir == 0) b.dir = 1;
+            const s32 s = r.target == 3 ? 1 : -1;
+            for (int j = 0; j < n; ++j) burst(b, v, p, ox, oy, ax * s, ay * s, u16(ph + j));
+            break;
+        }
+        case 5:
+            for (int j = 0; j < n; ++j) {
+                const u64 h = mix64(h0 + u64(j) * 977);
+                burst(r.emit, v, p, x0 + s32(h % u64(x1 - x0)), y0 + s32((h >> 24) % u64(y1 - y0)), ax, ay, u16(ph + j));
+            }
+            break;
+        case 6: case 11: {   // sweeping rows / columns of strikes across the arena
+            constexpr int kLanes = 6, kPoints = 5;
+            const int lane = ph % kLanes;
+            for (int j = 0; j < kPoints; ++j) {
+                const s32 x = r.target == 6 ? x0 + (x1 - x0) * (2 * j + 1) / (2 * kPoints) : x0 + (x1 - x0) * (2 * lane + 1) / (2 * kLanes);
+                const s32 y = r.target == 6 ? y0 + (y1 - y0) * (2 * lane + 1) / (2 * kLanes) : y0 + (y1 - y0) * (2 * j + 1) / (2 * kPoints);
+                burst(r.emit, v, p, x, y, r.target == 6 ? 0 : 100, r.target == 6 ? 100 : 0, u16(ph + j));
+            }
+            break;
+        }
+        case 7: {   // ring expanding over successive emissions
+            VariantBurst b = r.emit;
+            b.radius = u8(std::min(250, int(b.radius ? b.radius : 20) * (1 + ph % 3)));
+            burst(b, v, p, ox, oy, ax, ay, ph);
+            break;
+        }
+        case 9:   // from the arena walls toward its centre
+            for (int j = 0; j < n; ++j) {
+                const u64 h = mix64(h0 + u64(j) * 131);
+                const int side = int((ph + j) & 3);
+                const s32 along = s32(h % 1000);
+                const s32 x = side < 2 ? (side == 0 ? x0 + 4 : x1 - 4) : x0 + (x1 - x0) * along / 1000;
+                const s32 y = side < 2 ? y0 + (y1 - y0) * along / 1000 : (side == 2 ? y0 + 4 : y1 - 4);
+                VariantBurst b = r.emit;
+                if (b.dir == 0) b.dir = 5;
+                burst(b, v, p, x, y, 0, 0, u16(ph + j));
+            }
+            break;
+        case 10: {   // every enemy near the origin, nearest first up to `count`
+            int hits = 0;
+            each_enemy([&](u32 e, int, unsigned) {
+                const s32 dx = cx(e) - ox, dy = cy(e) - oy;
+                if (hits < n && dx * dx + dy * dy <= 110 * 110) { strike(r.emit, v, p, ox, oy, cx(e), cy(e), u16(ph + hits)); ++hits; }
+            });
+            break;
+        }
+        case 12: burst(r.emit, v, p, ox - 2, oy + 18, -ax, -ay, ph); break;   // footprints
+        default: burst(r.emit, v, p, ox, oy, ax, ay, ph); break;               // 0 origin, 8 spiral
+        }
+        ++a.phase;
+    }
+    bool saws_alive(int p, u16 v) {
+        bool any = false;
+        each_active([&](u32, int k) { if (s.proc_var[k] == v && s.proc_owner[k] == p + 1 && x_chainsaw(k)) any = true; });
+        return any;
+    }
+    bool x_chainsaw(int k) { return s.proc_kind[k] == u8(VariantChild::None) || s.proc_kind[k] == u8(VariantChild::Thrown); }
+    void arm_aura(int p, AuraSlot slot, u16 v, u16 timer) {
+        const VariantRecipe* r = recipe_of(v);
+        auto& a = s.player[p].aura[std::size_t(slot)];
+        if (!r || !r->every) { a = {}; return; }
+        a = {};
+        a.var = v; a.timer = timer;
+        if (const u32 t = torso_obj(p)) { a.x = cx(t); a.y = cy(t); }
     }
     template <class F> void each_active(F&& f) {
         u32 p = l(kActive);
@@ -187,12 +582,50 @@ struct Ctx {
         each_active([&](u32, int k) { if (s.proc_kind[k] == u8(kind) && s.proc_owner[k] == owner + 1) ++n; });
         return n;
     }
+    // Enemy freeze (soak 2026-12-01): a hit never extends a running freeze, and after a
+    // freeze starts the same player's hits cannot start another for max(frames, 90) more
+    // frames, so a freeze is at most frames / (frames + max(frames, 90)) of play (<= 50%).
+    // The old max() refresh kept the room frozen for as long as the player kept firing
+    // (Quake Shell measured 57% duty with a 1160-frame unbroken freeze).
+    void stun(int p, u16 frames) {
+        if (!frames || s.stun_timer) return;
+        if (p >= 0 && p < 2) {
+            auto& pl = s.player[p];
+            if (pl.stun_cool) return;
+            pl.stun_cool = u16(frames + std::max<u16>(frames, 90));
+        }
+        s.stun_timer = frames;
+    }
+    // Screen shake: one SHAKER per player at most every 2 * ticks + 30 frames, so
+    // per-hit and per-shell shakes stop shaking the screen half of the time (soak:
+    // up to 54% of frames for lobber/pod variants).
+    void shake(Variant v, int p, u16 ticks) {
+        if (p >= 0 && p < 2) {
+            auto& pl = s.player[p];
+            if (pl.shake_cool) return;
+            pl.shake_cool = u16(ticks * 2 + 30);
+        }
+        queue(VariantSpawnKind::Shake, v, p, 0, 0, ticks);
+    }
+    // Live fire patches per player (was 5: a fast patch emitter showed almost nothing).
+    static constexpr int kPatchCap = 12;
+    // Variant children (blasts, patches, trails, fragments, pod shots) stop at this many
+    // free processes. Retail explosions spawned by those children still draw from the
+    // pool, and the 24-process reserve alone let heavy pod/rocket variants push the
+    // free list down to 10 (soak 2026-12-01).
+    static constexpr int kChildReserve = 48;
     void clear_proc(int k) {
         s.proc_var[k] = s.proc_kind[k] = s.proc_owner[k] = s.proc_flags[k] = 0;
-        s.proc_aux[k] = s.proc_last[k] = 0;
+        s.proc_aux[k] = s.proc_last[k] = s.proc_step[k] = 0;
+        s.proc_count[k] = s.proc_bounce[k] = s.proc_pad[k] = 0;
         s.proc_x[k] = s.proc_y[k] = s.proc_vx[k] = s.proc_vy[k] = 0;
     }
-    void notify(int p, Variant v) { if (v != V::None && m.on_variant_pickup) m.on_variant_pickup(p, vid(v)); }
+    // A variant pickup names the variant; a retail pickup names its retail item.
+    void notify(int p, Variant v, BasePickup base, int slot) {
+        if (!m.on_variant_pickup) return;
+        m.pickup_icon_for_slot(slot);   // the exact icon that was on the floor (frame, emblem, pens)
+        m.on_variant_pickup(p, v != V::None ? vid(v) : u16(kBasePickupToast + u8(base)));
+    }
 };
 } // namespace
 
@@ -204,6 +637,7 @@ bool Machine::variant_state_empty() const {
 void Machine::variant_object_inserted(u32 node) {
     const int k = obj_slot(node);
     if (k >= 0) variants.icon[std::size_t(k)] = 0;
+    if (k >= 0 && std::size_t(k) < icon_capture_ok.size()) icon_capture_ok[std::size_t(k)] = 0;
 }
 
 u32 Machine::variant_spawn(u32 prev, u16 pid, u32 wake, u32 a8, u32 a9, u32 a10, u32 a11) {
@@ -230,14 +664,110 @@ u32 Machine::variant_draw_tint(u32 node) const {
     auto& self = const_cast<Machine&>(*this);
     const u16 id = self.rw(node + OID);
     if ((id & 0x1f00) == 0x0c00) {
-        const u8 v = variants.icon[std::size_t(k)];
+        const u16 v = variants.icon[std::size_t(k)];
         if (!v) return 0;
-        const u32 t = variant_info(Variant(v)).tint;
-        return ((frame_number >> 3) & 1) ? (t | 0x1000000u) : t;   // flashing pickup
+        return variant_info(Variant(v)).tint;   // steady: the emblem draw decides any animation
     }
     const int pk = proc_slot(rlong(self, node + OPLINK));
     if (pk < 0 || !variants.proc_var[std::size_t(pk)]) return 0;
     return variant_info(Variant(variants.proc_var[std::size_t(pk)])).tint;
+}
+
+int Machine::variant_icon_slot(u32 node) {
+    const int k = obj_slot(node);
+    if (k < 0 || (rw(node + OID) & 0x1f00) != 0x0c00) return -1;
+    if (icon_capture.empty()) {
+        icon_capture.assign(variants.icon.size() * kEmblemIcon * kEmblemIcon, 0);
+        icon_capture_ok.assign(variants.icon.size(), 0);
+        icon_page_x.assign(variants.icon.size(), 0);
+        icon_page_y.assign(variants.icon.size(), 0);
+    }
+    icon_capture_ok[std::size_t(k)] = 0;   // set again once the whole icon has been drawn
+    return k;
+}
+
+bool Machine::pickup_icon_for_slot(int k) {
+    pickup_icon_valid = false;
+    if (k < 0 || std::size_t(k) >= icon_capture_ok.size() || !icon_capture_ok[std::size_t(k)]) return false;
+    const u16* w = &icon_capture[std::size_t(k) * kEmblemIcon * kEmblemIcon];
+    for (std::size_t i = 0; i < pickup_icon.size(); ++i)
+        pickup_icon[i] = w[i] ? 0xff000000u | (pens[(((w[i] & 0xc000) >> 8) | (w[i] & 0x0f3f)) & 0x0fff] & 0xffffff) : 0;
+    pickup_icon_valid = true;
+    return true;
+}
+
+void Machine::variant_icon_vanished(u32 node) {
+    const int k = obj_slot(node);
+    if (k < 0 || std::size_t(k) >= icon_capture_ok.size() || !icon_capture_ok[std::size_t(k)]) return;
+    icon_capture_ok[std::size_t(k)] = 0;
+    VanishFx fx;
+    fx.page_x = icon_page_x[std::size_t(k)];
+    fx.page_y = icon_page_y[std::size_t(k)];
+    fx.start = frame_number;
+    fx.grade = u8(variant_grade(Variant(variants.icon[std::size_t(k)])));
+    const u16* w = &icon_capture[std::size_t(k) * kEmblemIcon * kEmblemIcon];
+    for (std::size_t i = 0; i < fx.pen.size(); ++i)
+        fx.pen[i] = w[i] ? u16(0x8000 | (((w[i] & 0xc000) >> 8) | (w[i] & 0x0f3f))) : 0;
+    const auto nearest = [&](u32 t) {   // any displayed pen: the retail palette is fixed during play
+        u16 best = 1;
+        long best_d = 0x7fffffff;
+        for (u16 q = 1; q < 4096; ++q) {
+            const u32 c2 = pens[q];
+            const long dr = long((c2 >> 16) & 255) - long((t >> 16) & 255), dg = long((c2 >> 8) & 255) - long((t >> 8) & 255),
+                       db = long(c2 & 255) - long(t & 255);
+            const long d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+            if (d < best_d) { best_d = d; best = q; }
+        }
+        return best;
+    };
+    fx.white = nearest(0xffffff); fx.gold = nearest(0xffd040); fx.hot = nearest(0xff6a00); fx.red = nearest(0xc01818);
+    if (vanish_fx.size() >= 8) vanish_fx.erase(vanish_fx.begin());
+    vanish_fx.push_back(fx);
+}
+
+int Machine::variant_emblem_begin(u32 node, u16 command, int width, int height, int dx, u32 off, s32 rowbytes,
+                                  u16 pal) {
+    dma_emblem = nullptr;
+    dma_emblem_grade = 0;
+    const int k = obj_slot(node);
+    if (k < 0 || (rw(node + OID) & 0x1f00) != 0x0c00 || !variants.icon[std::size_t(k)]) return 0;
+    const Variant v = Variant(variants.icon[std::size_t(k)]);
+    const EmblemRow* e = variant_emblem(v);
+    (void)dx;   // flipped icons mirror the emblem in dma_draw
+    if (!e || (command & 0x0f) != 0x02 || width != kEmblemIcon || height != kEmblemIcon || (pal & 0x3f)) return 1;
+    const std::size_t back = std::size_t(off) + std::size_t(kEmblemY) * std::size_t(rowbytes) + std::size_t(kEmblemX + 1);
+    const u8 bp = back < gfx.size() ? gfx[back] : 0;
+    if (!bp) return 1;   // not a framed icon image
+    const auto rgb = [&](u16 p) { const u16 w = u16(pal | p); return pens[(((w & 0xc000) >> 8) | (w & 0x0f3f)) & 0x0fff]; };
+    const auto nearest = [&](u32 t, u16 skip) {
+        u16 best = bp;
+        long best_d = 0x7fffffff;
+        for (u16 p = 1; p < 64; ++p) {   // the record's own palette bank (icon pens are 6-bit)
+            if (p == skip) continue;
+            const u32 c2 = rgb(p);
+            const long dr = long((c2 >> 16) & 255) - long((t >> 16) & 255), dg = long((c2 >> 8) & 255) - long((t >> 8) & 255),
+                       db = long(c2 & 255) - long(t & 255);
+            const long d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+            if (d < best_d) { best_d = d; best = p; }
+        }
+        return u16(pal | best);
+    };
+    for (std::size_t i = 0; i < kEmblemKeyCount; ++i) dma_emblem_pen[i] = nearest(kEmblemRgb[i], 0);
+    dma_emblem_back = u16(pal | bp);
+    dma_emblem = e->rows;
+    dma_emblem_grade = variant_grade(v);
+    if (dma_emblem_grade > 0) {
+        for (u16 p = 1; p < 64; ++p) {
+            const u32 c = rgb(p);
+            const u32 lift = (((c >> 16) & 255) + 2 * 255) / 3 << 16 | (((c >> 8) & 255) + 2 * 230) / 3 << 8 | ((c & 255) + 2 * 150) / 3;
+            dma_glow_bright[p] = nearest(lift, p);
+            dma_glow_red[p] = ((c >> 16) & 255) > 200 && ((c >> 8) & 255) < 60 && (c & 255) < 60;
+        }
+        dma_glow_hot = nearest(0xff4a00, 0);
+        dma_glow_gold = nearest(0xe7ad31, 0); dma_glow_peach = nearest(0xefad7b, 0);
+        dma_glow_white = nearest(0xffffff, 0); dma_glow_tint = nearest(variant_info(v).tint, 0);
+    }
+    return 2;
 }
 
 u16 Machine::variant_pen(u16 word, u32 tint) {
@@ -280,6 +810,7 @@ u32 Machine::variant_hook(u32 pc) {
             s.player = {};
             s.spawn_count = 0;
             s.stun_timer = 0;
+            s.stun_key = {}; s.stun_vx = {}; s.stun_vy = {};
             return 0;
         }
         for (int p = 0; p < 2; ++p) {
@@ -287,10 +818,52 @@ u32 Machine::variant_hook(u32 pc) {
             if (pl.gun_timer && !--pl.gun_timer) pl.gun = 0;
             if (pl.throw_cooldown) --pl.throw_cooldown;
             if (pl.grace) --pl.grace;
+            if (pl.stun_cool) --pl.stun_cool;
+            if (pl.shake_cool) --pl.shake_cool;
             if (pl.gold_timer) --pl.gold_timer;
             if (pl.double_tap_timer && !--pl.double_tap_timer) {
                 const u32 obj = pl.double_tap_obj;
                 if (obj_slot(obj) >= 0 && (x.w(obj + OID) == 0x4101 + p)) x.queue(VariantSpawnKind::SmartBomb, V::DoubleTap, p, 0, 0);
+            }
+            if (pl.bomb_left && pl.bomb_timer && !--pl.bomb_timer) {   // recipe smart bomb repeats
+                if (x.torso_obj(p)) x.queue(VariantSpawnKind::SmartBomb, Variant(pl.bomb_var), p, 0, 0);
+                if (--pl.bomb_left) if (const VariantRecipe* r = recipe_of(pl.bomb_var)) pl.bomb_timer = std::max<u16>(1, r->gap);
+            }
+            if (pl.ring_timer == 1) if (const VariantRecipe* r = recipe_of(pl.ring)) {   // recipe shield ends
+                if (const u32 o = x.torso_obj(p); o && !burst_empty(r->impact)) {
+                    s32 ax, ay; x.aim(ax, ay);
+                    x.burst(r->impact, pl.ring, p, x.cx(o), x.cy(o), ax, ay, 0);
+                }
+                pl.ring = 0; pl.ring_timer = 0;
+            }
+            // Recipe emitters (companions, traps, shield pulses, saw sprays, perks, map events).
+            for (std::size_t slot = 0; slot < pl.aura.size(); ++slot) {
+                auto& a = pl.aura[slot];
+                if (!a.var) continue;
+                const VariantRecipe* r = recipe_of(a.var);
+                bool alive = r != nullptr;
+                switch (AuraSlot(slot)) {
+                // Saws/Shield/Boots live while their retail item does. The retail
+                // DOSAWS/RINGS processes created by the pickup first run on a later
+                // dispatch pass, so `timer` is a start-up grace (kItemGrace passes)
+                // that keeps the emitter armed until the item reports in.
+                case AuraSlot::Saws: alive = alive && pl.blade == a.var && (x.saws_alive(p, a.var) || (a.timer && --a.timer)); break;
+                case AuraSlot::Shield: alive = alive && pl.ring == a.var && (pl.ring_timer || (a.timer && --a.timer)); break;
+                case AuraSlot::Boots: {
+                    const u32 tp = x.torso_proc(p);
+                    const u32 legs = proc_slot(tp) >= 0 ? x.l(tp + LEG_PRC) : 0;
+                    alive = alive && pl.shoe == a.var && ((proc_slot(legs) >= 0 && x.w(legs + SHOECNT)) || (a.timer && --a.timer));
+                    break;
+                }
+                default: alive = alive && a.timer && --a.timer; break;
+                }
+                if (!alive) { a = {}; continue; }
+                if (++a.tick >= r->every) { a.tick = 0; x.emit(*r, a.var, p, a); }
+            }
+            if (pl.shoe > kLegacyVariants) {   // recipe shoes end with the retail SHOECNT
+                const u32 tp = x.torso_proc(p);
+                const u32 legs = proc_slot(tp) >= 0 ? x.l(tp + LEG_PRC) : 0;
+                if (proc_slot(legs) < 0 || !x.w(legs + SHOECNT)) pl.shoe = 0;
             }
             if (pl.ring_timer && !--pl.ring_timer && pl.ring == vid(V::ShockwaveShield)) {
                 // Shockwave: a blast ring around the player plus one on each enemy within ~1/4 screen.
@@ -302,7 +875,7 @@ u32 Machine::variant_hook(u32 pc) {
                         const u16 id = x.w(e + OID);
                         if (!(x.w(e + OFLAGS) & 0x8000) || (id & 0xe000) != 0x8000 || ((id >> 8) & 0x1f) == 0x15) continue;
                         const s32 dx = x.cx(e) - px, dy = x.cy(e) - py;
-                        if (dx * dx + dy * dy <= 100 * 100) x.queue(VariantSpawnKind::Blast, V::ShockwaveShield, p, x.cx(e), x.cy(e));
+                        if (dx * dx + dy * dy <= 80 * 80) x.queue(VariantSpawnKind::Blast, V::ShockwaveShield, p, x.cx(e), x.cy(e));
                     }
                 }
                 pl.ring = 0;
@@ -310,7 +883,7 @@ u32 Machine::variant_hook(u32 pc) {
             if (pl.clone_timer && !--pl.clone_timer) {
                 // Clone time is up: the helper leaves as after a hit (POW2 LSHIT).
                 x.each_active([&](u32 proc, int k) {
-                    if (s.proc_var[k] != vid(V::Clone) || x.w(proc + PROCID) != LSRPID) return;
+                    if (!is_clone(s.proc_var[k]) || x.w(proc + PROCID) != LSRPID) return;
                     const u32 tp = x.torso_proc(p);
                     if (proc_slot(tp) >= 0) { const u32 hob = x.l(tp + LSRPTR); if (obj_slot(hob) >= 0) x.ww(hob + OID, 0); x.wl(tp + LSRPTR, 0); }
                     x.wl(proc + PWAKE, LASERDIE);
@@ -337,21 +910,42 @@ u32 Machine::variant_hook(u32 pc) {
             }
         }
         if (s.stun_timer) {
-            --s.stun_timer;
+            // Hold every enemy still, remembering its own velocity. ROBOTS/HULKS gang
+            // members still outside the player bounds only "continue current direction"
+            // (NOSPN -> BAD), so a zero they never replace would strand them behind the
+            // door, keep RBTA_CNT/HULK_CNT at MAXRBTA and stop the wave's spawns.
+            const bool release = --s.stun_timer == 0;
             for (int k = 0; k < int(object_slots); ++k) {
                 const u32 e = object_pool_base + u32(k) * object_stride;
                 const u16 id = x.w(e + OID);
-                if (!(x.w(e + OFLAGS) & 0x8000) || (id & 0xe000) != 0x8000) continue;
-                const unsigned type = (id >> 8) & 0x1f;
-                if (type == 0x15 || type == 0x16) continue;   // shots keep flying
-                x.wl(e + OXVEL, 0); x.wl(e + OYVEL, 0);
+                const u32 key = ((u32(id) << 16) ^ x.l(e + OPLINK)) | 1u;
+                const bool held = (x.w(e + OFLAGS) & 0x8000) && (id & 0xe000) == 0x8000 &&
+                                  ((id >> 8) & 0x1f) != 0x15 && ((id >> 8) & 0x1f) != 0x16 &&   // shots keep flying
+                                  !boss_type((id >> 8) & 0x1f);   // bosses are never frozen (their movement scripts own velocity)
+                if (!held || (s.stun_key[k] && s.stun_key[k] != key)) s.stun_key[k] = 0;   // gone or slot reused
+                if (!held) continue;
+                if (!s.stun_key[k]) { s.stun_key[k] = key; s.stun_vx[k] = s32(x.l(e + OXVEL)); s.stun_vy[k] = s32(x.l(e + OYVEL)); }
+                if (!release) { x.wl(e + OXVEL, 0); x.wl(e + OYVEL, 0); continue; }
+                // Restore only where the enemy's own logic has not chosen a new velocity.
+                if (!x.l(e + OXVEL) && !x.l(e + OYVEL)) { x.wl(e + OXVEL, u32(s.stun_vx[k])); x.wl(e + OYVEL, u32(s.stun_vy[k])); }
             }
+            if (release) { s.stun_key = {}; s.stun_vx = {}; s.stun_vy = {}; }
         }
         // Create queued children (linked at the head of the active list).
         const u16 n = s.spawn_count;
+        int child_free = x.free_procs(240);   // full count: decremented per child created below
         s.spawn_count = 0;
+        // SHAKER sets SHK_ON only when it runs, so two shakes queued in one pass would
+        // both start; their SHAKELPs share XSET/YSET and permanently drift WORLDTLX/Y.
+        bool shaking = rb(*this, kShkOn) != 0;
         for (u16 i = 0; i < n; ++i) {
             const VariantSpawn q = s.spawn[i];
+            const auto qk = VariantSpawnKind(q.kind);
+            if (qk == VariantSpawnKind::Blast || qk == VariantSpawnKind::Patch || qk == VariantSpawnKind::Trail ||
+                qk == VariantSpawnKind::Fragment || qk == VariantSpawnKind::PodShot) {
+                if (child_free < Ctx::kChildReserve) continue;   // dropped: keep the retail pool healthy
+                --child_free;
+            }
             const int owner = q.owner - 1;
             const u32 torso = owner >= 0 && owner < 2 ? x.torso_obj(owner) : 0;
             const u32 a8 = torso ? torso : object_pool_base;
@@ -362,8 +956,9 @@ u32 Machine::variant_hook(u32 pc) {
             case VariantSpawnKind::Patch: kind = VariantChild::Patch; proc = variant_spawn(kActive, BULPID, WPN3, a8, 0, 0, u32(q.owner)); break;
             case VariantSpawnKind::Trail: kind = VariantChild::Trail; proc = variant_spawn(kActive, BULPID, WPN3, a8, 0, 0, u32(q.owner)); break;
             case VariantSpawnKind::Fragment: kind = VariantChild::Fragment; proc = variant_spawn(kActive, BULPID, WPN2, a8, 0, 0, u32(q.owner)); break;
+            case VariantSpawnKind::PodShot: kind = VariantChild::PodShot; proc = variant_spawn(kActive, BULPID, WPN3, a8, 0, 0, u32(q.owner)); break;
             case VariantSpawnKind::Shake:
-                if (!rb(*this, kShkOn)) variant_spawn(kActive, 0, SHAKE_CALL, 0, 0, u32(q.age), 0);
+                if (!shaking) shaking = variant_spawn(kActive, 0, SHAKE_CALL, 0, 0, u32(q.age), 0) != 0;
                 break;
             case VariantSpawnKind::SmartBomb:
                 if (torso) { variant_spawn(kActive, 0, SBSND, 0, 0, 0, 0); variant_spawn(kActive, 0, SBOMB, 0, torso, 0, 0); }
@@ -384,6 +979,7 @@ u32 Machine::variant_hook(u32 pc) {
             }
             if (const int k = proc_slot(proc); k >= 0) {
                 s.proc_var[k] = q.variant; s.proc_kind[k] = u8(kind); s.proc_owner[k] = q.owner;
+                s.proc_flags[k] = q.flags; s.proc_pad[k] = q.pad;
                 s.proc_aux[k] = q.age; s.proc_x[k] = q.x; s.proc_y[k] = q.y; s.proc_vx[k] = q.vx; s.proc_vy[k] = q.vy;
             }
         }
@@ -417,7 +1013,7 @@ u32 Machine::variant_hook(u32 pc) {
             const int p = int(c.a[8] & 0xff) - 1;
             if (p >= 0 && p < 2 && s.player[p].blade) {
                 tag(Variant(s.player[p].blade), p);
-                if (s.player[p].blade == vid(V::ThrownBlades)) s.proc_kind[k] = u8(VariantChild::Thrown);
+                if (is_thrown(s.player[p].blade)) s.proc_kind[k] = u8(VariantChild::Thrown);
             }
             break;
         }
@@ -434,18 +1030,45 @@ u32 Machine::variant_hook(u32 pc) {
         return 0;
     }
     // ------------------------------------------------------------ icon spawn: roll
+    case H_PICK: {   // A14 = type read from the room table; 0 never reaches here
+        const unsigned t = c.a[14];
+        if (force_variant && t && t != 7 && t <= 11 && x.w(kGameState) != 0x30) {   // test hook: the forced variant's pickup
+            const int sub = variant_subtype(Variant(force_variant));
+            // ICINIT type of an icon subtype: RING/NSTP/KEY objects are subtypes 6/7/8 but types 8/9/7.
+            constexpr u8 kSubType[11] = {1, 2, 3, 4, 5, 6, 8, 9, 7, 10, 11};
+            if (sub >= 0 && sub < 11) { c.a[14] = kSubType[sub]; return 0; }
+        }
+        if (t == 0 || t == 5 || t == 7 || t > 11 || x.w(kGameState) == 0x30) return 0;   // extra man, keys and attract stay retail
+        const u64 h = mix64(frame_number * 0x100000001b3ull ^ (u64(c.a[0]) << 8) ^ (u64(c.a[10] & 0xffff) << 40) ^
+                            (u64(c.a[11] & 0xffff) << 52) ^ c.cyc);
+        c.a[14] = pickup_type_roll(h);
+        return 0;
+    }
     case H_ICON: {
         const u32 node = c.a[0];
         const int k = obj_slot(node);
         if (k < 0) return 0;
         s.icon[k] = 0;
         const u16 id = x.w(node + OID);
+        if (variant_mode && x.w(kGameState) == 0x30) s.run = {};   // attract demo: the next game starts a new drop memory
         if ((id & 0x1f00) != 0x0c00 || x.w(kGameState) == 0x30) return 0;   // no variants in the attract demo
         const u64 h = mix64(frame_number * 0x100000001b3ull ^ (u64(node) << 20) ^ (u64(x.w(node + OXPOS)) << 40) ^
                             (u64(x.w(node + OYPOS)) << 52) ^ c.cyc);
-        s.icon[k] = vid(variant_roll(id & 0x3f, variant_mode, rb(*this, kBossOn) != 0, h));
+        // Drop memory: a new game when the attract demo rolls an icon (above) or the
+        // season/circuit goes backwards; tier stage = circuit, +1 with a boss on, 3 in encores.
+        const bool boss = rb(*this, kBossOn) != 0;
+        const unsigned season = enhanced_season(*this), circuit = x.w(kCircuit);
+        const u16 progress = variant_run_progress(season, circuit);
+        if (variant_mode && s.run.progress && progress < s.run.progress) s.run = {};
+        if (variant_mode) s.run.progress = progress;
+        const unsigned stage = season ? 3u : std::min(3u, std::min(circuit, 2u) + (boss ? 1u : 0u));
+        s.icon[k] = vid(variant_roll(id & 0x3f, variant_mode, boss, h, variant_mode ? &s.run : nullptr, stage));
+        if (force_variant && variant_subtype(Variant(force_variant)) == int(id & 0x3f)) s.icon[k] = force_variant;   // test hook
         return 0;
     }
+    case H_VANISH1: case H_VANISH2:   // the icon timed out uncollected: presentation only
+        variant_icon_vanished(c.a[8]);
+        return 0;
     // ------------------------------------------------------------ pickups (COLL2 ICONTBL)
     case H_POW1ON: case H_POW2ON: case H_SPRAYON: case H_PODON: case H_EXTRA: case H_GRENON:
     case H_RINGON: case H_NSTPON: case H_SHOEON: case H_SMRTON: {
@@ -456,24 +1079,52 @@ u32 Machine::variant_hook(u32 pc) {
         if (p < 0) return 0;
         auto& pl = s.player[p];
         auto weapon = [&](unsigned type) { pl.weapon = vid(v); pl.weapon_type = u8(type); pl.fire_loop = 0; };
+        const VariantRecipe* r = recipe_of(vid(v));
         switch (pc) {
-        case H_POW1ON: pl.blade = vid(v); break;
-        case H_POW2ON: if (v != V::None) { pl.gun = vid(v); pl.gun_timer = v == V::HotLead ? 480 : 600; } break;
+        case H_POW1ON: pl.blade = vid(v); x.arm_aura(p, AuraSlot::Saws, vid(v), kItemGrace); break;
+        case H_POW2ON:   // the helper pickup: rifle modifications or a companion; the retail helper still comes
+            if (v == V::HotLead || v == V::RicochetRounds) { pl.gun = vid(v); pl.gun_timer = v == V::HotLead ? 360 : 480; }
+            else if (fam(r, F::Rifle)) { pl.gun = vid(v); pl.gun_timer = r->time; }
+            else if (fam(r, F::Helper)) x.arm_aura(p, AuraSlot::Helper, vid(v), r->time);
+            break;
         case H_SPRAYON: weapon(1); break;
         case H_PODON: weapon(2); break;
         case H_GRENON: weapon(3); break;
         case H_NSTPON: weapon(4); break;
-        case H_RINGON: pl.ring = vid(v); pl.ring_pending = v != V::None; break;
-        case H_SHOEON: pl.shoe = vid(v); break;
+        case H_RINGON: pl.ring = vid(v); pl.ring_pending = v != V::None; x.arm_aura(p, AuraSlot::Shield, vid(v), kItemGrace); break;
+        case H_SHOEON: pl.shoe = vid(v); x.arm_aura(p, AuraSlot::Boots, vid(v), kItemGrace); break;
         case H_EXTRA: pl.extra_pending = vid(v); break;
         case H_SMRTON:
+            pl.smart_var = vid(v);
             if (v == V::DoubleTap && pl.double_tap_circuit != x.w(kCircuit) + 1) {
                 pl.double_tap_timer = 120; pl.double_tap_obj = c.a[0]; pl.double_tap_circuit = u8(x.w(kCircuit) + 1);
-            } else if (v == V::GoldRushBomb) { pl.gold_timer = 90; pl.gold_drops = 0; }
+            } else if (v == V::GoldRushBomb) { pl.gold_timer = 90; pl.gold_drops = 0; pl.gold_max = 4; }
+            else if (r) {   // recipe map event: repeats, cash per victim, an opening burst and the event emitter
+                if (r->bombs) { pl.bomb_var = vid(v); pl.bomb_left = r->bombs; pl.bomb_timer = std::max<u16>(1, r->gap); }
+                if (r->gold) { pl.gold_timer = 90; pl.gold_drops = 0; pl.gold_max = r->gold; }
+                if (const u32 o = x.torso_obj(p); o && !burst_empty(r->impact)) {
+                    s32 ax, ay; x.aim(ax, ay);
+                    x.burst(r->impact, vid(v), p, x.cx(o), x.cy(o), ax, ay, 0);
+                }
+                x.arm_aura(p, AuraSlot::Smart, vid(v), r->time);
+            }
             break;
         default: break;
         }
-        x.notify(p, v);
+        BasePickup base = BasePickup::Blades;
+        switch (pc) {
+        case H_POW2ON: base = BasePickup::OrbitingLaser; break;
+        case H_SPRAYON: base = BasePickup::Spread; break;
+        case H_PODON: base = BasePickup::Pods; break;
+        case H_EXTRA: base = BasePickup::ExtraMan; break;
+        case H_GRENON: base = BasePickup::Lobber; break;
+        case H_RINGON: base = BasePickup::ForceField; break;
+        case H_NSTPON: base = BasePickup::Rockets; break;
+        case H_SHOEON: base = BasePickup::SpeedShoes; break;
+        case H_SMRTON: base = BasePickup::SmartBomb; break;
+        default: break;
+        }
+        x.notify(p, v, base, k);
         return 0;
     }
     case H_EXTRA_DO: {   // SCORE EXTRA: CALLR DO_EXTRA, A4 = PNUM
@@ -482,19 +1133,29 @@ u32 Machine::variant_hook(u32 pc) {
         auto& pl = s.player[p];
         const Variant v = Variant(pl.extra_pending);
         pl.extra_pending = 0;
-        if (v == V::LastStand) pl.last_stand = 1;
-        else if (v == V::Clone) {
-            pl.clone = 1; pl.clone_timer = 600;
+        if (v == V::LastStand) { pl.last_stand = std::max<u8>(pl.last_stand, 1); return 0; }   // banked on top of the retail extra life
+        const VariantRecipe* r = recipe_of(vid(v));
+        if (r) {   // every recipe extra man also keeps the retail life
+            if (r->rescue) { pl.last_stand = u8(std::min(3, pl.last_stand + r->rescue)); pl.rescue_var = vid(v); }
+            if (const u32 o = x.torso_obj(p); o && !burst_empty(r->impact)) {
+                s32 ax, ay; x.aim(ax, ay);
+                x.burst(r->impact, vid(v), p, x.cx(o), x.cy(o), ax, ay, 0);
+            }
+            if (r->every) x.arm_aura(p, AuraSlot::Extra, vid(v), r->time);
+            if (!r->clone) return 0;
+        }
+        if (is_clone(vid(v))) {
+            pl.clone = 1; pl.clone_timer = r ? r->time : 420;
             const u32 hob = proc_slot(x.torso_proc(p)) >= 0 ? x.l(x.torso_proc(p) + LSRPTR) : 0;
             if (obj_slot(hob) >= 0) {   // a helper is already out: it becomes the clone
                 const int hk = proc_slot(x.l(hob + OPLINK));
-                if (hk >= 0) { s.proc_var[hk] = vid(V::Clone); s.proc_owner[hk] = u8(p + 1); }
+                if (hk >= 0) { s.proc_var[hk] = vid(v); s.proc_owner[hk] = u8(p + 1); }
             } else {
-                x.queue(VariantSpawnKind::CloneHelper, V::Clone, p, 0, 0);
+                x.queue(VariantSpawnKind::CloneHelper, v, p, 0, 0);
             }
             return 0;   // the Clone comes with the retail extra life
         }
-        return R_EXTRA_SKIP;   // LastStand replaces the extra life
+        return 0;   // every extra-man drop grants the retail life (arcade free-life rate)
     }
     case H_FILL: {   // FILLUP after GETCNT: A10 = player process
         const int p = x.player_of_proc(c.a[10]);
@@ -503,13 +1164,15 @@ u32 Machine::variant_hook(u32 pc) {
         const Variant v = x.weapon(p, type);
         int pct = 100;
         switch (v) {
-        case V::WallOfLead: case V::NapalmGrenade: case V::TwinSeekers: pct = 40; break;
-        case V::ShrapnelSpread: pct = 50; break;
-        case V::ClusterGrenade: pct = 35; break;
-        case V::TunnelRocket: pct = 50; break;
-        case V::MortarBarrage: pct = 25; break;
-        case V::QuakeShell: x.ww(c.a[10] + SHOTCNT, 5); return 0;
-        default: return 0;
+        case V::WallOfLead: case V::NapalmGrenade: case V::TwinSeekers: pct = 30; break;
+        case V::ShrapnelSpread: pct = 40; break;
+        case V::ClusterGrenade: pct = 25; break;
+        case V::TunnelRocket: pct = 35; break;
+        case V::MortarBarrage: pct = 15; break;
+        case V::QuakeShell: x.ww(c.a[10] + SHOTCNT, 3); return 0;
+        default:
+            if (const VariantRecipe* r = recipe_of(vid(v)); r && r->pct) { pct = r->pct; break; }
+            return 0;
         }
         const u16 shots = x.w(c.a[10] + SHOTCNT);
         x.ww(c.a[10] + SHOTCNT, u16(std::max(1, shots * pct / 100)));
@@ -520,14 +1183,16 @@ u32 Machine::variant_hook(u32 pc) {
         const int p = x.player_of_proc(c.a[13]);
         if (p < 0) return 0;
         auto& pl = s.player[p];
-        if (pl.blade == vid(V::ThrownBlades) && !pl.throw_cooldown) {
+        if (is_thrown(pl.blade) && !pl.throw_cooldown) {
             u32 pick = 0;
             int pick_k = -1, index = 0, first_k = -1;
             u32 first = 0;
+            const VariantRecipe* br = recipe_of(pl.blade);
+            const int ring = br && br->saws ? br->saws : 3;
             x.each_active([&](u32 proc, int k) {
                 if (s.proc_kind[k] != u8(VariantChild::Thrown) || s.proc_owner[k] != p + 1 || (s.proc_flags[k] & 4)) return;
                 if (first_k < 0) { first = proc; first_k = k; }
-                if (index++ == pl.throw_rr % 3 && pick_k < 0) { pick = proc; pick_k = k; }
+                if (index++ == pl.throw_rr % ring && pick_k < 0) { pick = proc; pick_k = k; }
             });
             if (pick_k < 0) { pick = first; pick_k = first_k; }
             if (pick_k >= 0) {
@@ -550,19 +1215,18 @@ u32 Machine::variant_hook(u32 pc) {
         pl.fire_loop = 0;
         return 0;
     }
-    case H_ROCKET_LOOP: {
+    case H_ROCKET_LOOP: case H_GREN_LOOP: {
         const int p = x.player_of_proc(c.a[13]);
-        if (p < 0 || x.weapon(p, 4) != V::TwinSeekers) return 0;
+        const bool rocket = pc == H_ROCKET_LOOP;
+        if (p < 0) return 0;
+        const Variant v = x.weapon(p, rocket ? 4 : 3);
+        int extra = 0;
+        if (rocket && v == V::TwinSeekers) extra = 1;
+        else if (!rocket && v == V::MortarBarrage) extra = 2;
+        else if (const VariantRecipe* r = recipe_of(vid(v))) extra = r->extra;
+        if (!extra) return 0;
         auto& pl = s.player[p];
-        if (!pl.fire_loop && x.free_procs(x.kReserve) >= x.kReserve) { pl.fire_loop = 1; return R_ROCKET_CREATE; }
-        pl.fire_loop = 0;
-        return 0;
-    }
-    case H_GREN_LOOP: {
-        const int p = x.player_of_proc(c.a[13]);
-        if (p < 0 || x.weapon(p, 3) != V::MortarBarrage) return 0;
-        auto& pl = s.player[p];
-        if (pl.fire_loop < 2 && x.free_procs(x.kReserve) >= x.kReserve) { ++pl.fire_loop; return R_GREN_CREATE; }
+        if (pl.fire_loop < extra && x.free_procs(x.kReserve) >= x.kReserve) { ++pl.fire_loop; return rocket ? R_ROCKET_CREATE : R_GREN_CREATE; }
         pl.fire_loop = 0;
         return 0;
     }
@@ -577,34 +1241,131 @@ u32 Machine::variant_hook(u32 pc) {
     }
     case H_DOIT: {
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_kind[k] != u8(VariantChild::Fragment)) return 0;
-        c.a[0] = u32(s.proc_x[k]) << 16; c.a[1] = u32(s.proc_y[k]) << 16;
-        c.a[6] = u32(s.proc_vx[k]); c.a[7] = u32(s.proc_vy[k]);
+        if (k < 0) return 0;
+        if (s.proc_kind[k] == u8(VariantChild::Fragment)) {
+            c.a[0] = u32(s.proc_x[k]) << 16; c.a[1] = u32(s.proc_y[k]) << 16;
+            c.a[6] = u32(s.proc_vx[k]); c.a[7] = u32(s.proc_vy[k]);
+            return 0;
+        }
+        // A recipe rifle / spread / shotgun round: speed, then the extra volley once per trigger.
+        const VariantRecipe* r = recipe_of(s.proc_var[k]);
+        if (!r || s.proc_kind[k] || !(fam(r, F::Rifle) || fam(r, F::Spread) || fam(r, F::Shotgun))) return 0;
+        s32 vx = s32(c.a[6]), vy = s32(c.a[7]);
+        if (r->speed) { vx = s32(s64(vx) * r->speed / 100); vy = s32(s64(vy) * r->speed / 100); c.a[6] = u32(vx); c.a[7] = u32(vy); }
+        s.proc_flags[k] |= kVarShot;
+        const int p = s.proc_owner[k] - 1;
+        if (p < 0 || p > 1 || !r->extra) return 0;
+        auto& pl = s.player[p];
+        const u16 stamp = u16(frame_number | 1);
+        if (pl.extra_frame == stamp) return 0;
+        pl.extra_frame = stamp;
+        if (!fam(r, F::Rifle)) {   // spray pellets fan out themselves: the volley follows the trigger aim
+            s32 ax, ay; x.aim(ax, ay);
+            const u64 len = isqrt(u64(s64(vx) * vx + s64(vy) * vy));
+            vx = ax; vy = ay; set_length(vx, vy, s32(len));
+        }
+        const s32 px = s32(c.a[0]) >> 16, py = s32(c.a[1]) >> 16;
+        const u16 life = r->life ? r->life : 40;
+        for (int i = 0; i < r->extra; ++i) {
+            int angle, lane; bool mirror;
+            Ctx::volley_slot(*r, i, mix64(frame_number * 31 + u64(i) * 0x9e37 + u64(k)), angle, lane, mirror);
+            s32 ex = vx, ey = vy;
+            rotate_deg(ex, ey, angle);
+            s32 lx = -vy, ly = vx;
+            if (lane) set_length(lx, ly, lane); else lx = ly = 0;
+            if (x.queue(VariantSpawnKind::Fragment, Variant(s.proc_var[k]), p, px + lx, py + ly, life, ex, ey, kVarShot))
+                s.spawn[s.spawn_count - 1].pad = mirror ? 1 : 0;
+        }
         return 0;
     }
     case H_LPTP: {
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_kind[k] != u8(VariantChild::Fragment)) return 0;
+        if (k < 0) return 0;
+        const VariantRecipe* r = recipe_of(s.proc_var[k]);
+        if (r && (s.proc_flags[k] & kVarShot)) {
+            x.steer(*r, k, c.a[8]);
+            if (!s.proc_kind[k] && r->life && s.proc_step[k] >= r->life) { c.a[10] = 1; return R_REGEXPNO; }
+        }
+        if (s.proc_kind[k] != u8(VariantChild::Fragment)) return 0;
         if (s.proc_aux[k] && --s.proc_aux[k]) return 0;
         c.a[10] = 1;   // REGEXPNO selects BULL_EXP_LIST by wall
         return R_REGEXPNO;
     }
     case H_LP_WALL: {   // SCRTSTG reported wall A0 (1 left, 2 right, 3 up, 4 down)
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_var[k] != vid(V::RicochetRounds) || (s.proc_flags[k] & 1)) return 0;
+        if (k < 0) return 0;
         const u32 o = c.a[8];
-        s32 vx = s32(x.l(o + OXVEL)), vy = s32(x.l(o + OYVEL));
-        if (c.a[0] == 1 || c.a[0] == 2) vx = -vx; else vy = -vy;
-        x.wl(o + OXVEL, u32(vx)); x.wl(o + OYVEL, u32(vy));
-        x.wl(o + OXVAL, x.l(o + OXVAL) + u32(vx) * 2); x.wl(o + OYVAL, x.l(o + OYVAL) + u32(vy) * 2);
-        s.proc_flags[k] |= 1;
-        return R_C1;
+        auto reflect = [&] {
+            s32 vx = s32(x.l(o + OXVEL)), vy = s32(x.l(o + OYVEL));
+            if (c.a[0] == 1 || c.a[0] == 2) vx = -vx; else vy = -vy;
+            x.wl(o + OXVEL, u32(vx)); x.wl(o + OYVEL, u32(vy));
+            x.wl(o + OXVAL, x.l(o + OXVAL) + u32(vx) * 2); x.wl(o + OYVAL, x.l(o + OYVAL) + u32(vy) * 2);
+        };
+        if (s.proc_var[k] == vid(V::RicochetRounds)) {
+            if (s.proc_flags[k] & 1) return 0;
+            reflect();
+            s.proc_flags[k] |= 1;
+            return R_C1;
+        }
+        const VariantRecipe* r = recipe_of(s.proc_var[k]);
+        if (!r || !(s.proc_flags[k] & kVarShot) || obj_slot(o) < 0) return 0;
+        const int p = s.proc_owner[k] - 1;
+        const bool impact = !burst_empty(r->impact) && !(s.proc_flags[k] & kVarBurst);
+        if (impact) {   // first wall contact: the burst points back into the room
+            s.proc_flags[k] |= kVarBurst;
+            x.burst(r->impact, s.proc_var[k], p, x.cx(o), x.cy(o), -s32(x.l(o + OXVEL)), -s32(x.l(o + OYVEL)), u16(k));
+        }
+        if (s.proc_bounce[k] < r->bounce) {
+            ++s.proc_bounce[k];
+            s.proc_last[k] = 0;
+            s.proc_flags[k] &= u8(~kVarBurst);
+            reflect();
+            return R_C1;
+        }
+        return 0;
     }
     // ------------------------------------------------------------ pod bombs
     case H_POD_DOME: {
         const int k = proc_slot(c.a[13]);
         if (k < 0) return 0;
         const auto kind = VariantChild(s.proc_kind[k]);
+        if (kind == VariantChild::PodShot) {   // a recipe pod beside the retail one: own path, retail fuse
+            c.a[0] = u32(s.proc_x[k] - 8) << 16; c.a[1] = u32(s.proc_y[k] - 8) << 16;
+            c.a[6] = u32(s.proc_vx[k]); c.a[7] = u32(s.proc_vy[k]);
+            return 0;
+        }
+        if (kind == VariantChild::None) {
+            const VariantRecipe* r = recipe_of(s.proc_var[k]);
+            if (!fam(r, F::Pod)) return 0;
+            s32 vx = s32(c.a[6]), vy = s32(c.a[7]);
+            const s32 px = s32(c.a[0]) >> 16, py = s32(c.a[1]) >> 16;
+            if (r->home) {   // the pod launches straight at the nearest enemy
+                s32 ex, ey;
+                if (x.nearest_enemy(px, py, 220, ex, ey)) {
+                    const u64 len = isqrt(u64(s64(vx) * vx + s64(vy) * vy));
+                    vx = ex - px; vy = ey - py; set_length(vx, vy, s32(len));
+                }
+            }
+            if (r->speed) { vx = s32(s64(vx) * r->speed / 100); vy = s32(s64(vy) * r->speed / 100); }
+            c.a[6] = u32(vx); c.a[7] = u32(vy);
+            s.proc_flags[k] |= kVarShot; s.proc_vx[k] = vx; s.proc_vy[k] = vy;
+            const int p = s.proc_owner[k] - 1;
+            if (p < 0 || p > 1 || !r->extra) return 0;
+            auto& pl = s.player[p];
+            const u16 stamp = u16(frame_number | 1);
+            if (pl.extra_frame == stamp) return 0;
+            pl.extra_frame = stamp;
+            for (int i = 0; i < r->extra; ++i) {
+                int angle, lane; bool mirror;
+                Ctx::volley_slot(*r, i, mix64(frame_number * 37 + u64(i) * 0x7f4a + u64(k)), angle, lane, mirror);
+                s32 ex = vx, ey = vy;
+                rotate_deg(ex, ey, angle);
+                s32 lx = -vy, ly = vx;
+                if (lane) set_length(lx, ly, lane); else lx = ly = 0;
+                x.queue(VariantSpawnKind::PodShot, Variant(s.proc_var[k]), p, px + 8 + lx, py + 8 + ly, 1, ex, ey, kVarShot);
+            }
+            return 0;
+        }
         if (kind != VariantChild::Blast && kind != VariantChild::Patch && kind != VariantChild::Trail) return 0;
         c.a[0] = u32(s.proc_x[k] - 8) << 16; c.a[1] = u32(s.proc_y[k] - 8) << 16;
         c.a[6] = c.a[7] = 0;
@@ -618,25 +1379,42 @@ u32 Machine::variant_hook(u32 pc) {
     }
     case H_POD_BOOM: {
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_kind[k] || obj_slot(c.a[8]) < 0) return 0;
+        if (k < 0 || obj_slot(c.a[8]) < 0) return 0;
+        if (const VariantRecipe* r = recipe_of(s.proc_var[k]); fam(r, F::Pod) && (s.proc_flags[k] & kVarShot) &&
+            (s.proc_kind[k] == u8(VariantChild::None) || s.proc_kind[k] == u8(VariantChild::PodShot))) {
+            if (!burst_empty(r->impact))
+                x.burst(r->impact, s.proc_var[k], s.proc_owner[k] - 1, x.cx(c.a[8]), x.cy(c.a[8]), s.proc_vx[k], s.proc_vy[k], u16(k));
+            return 0;
+        }
+        if (s.proc_kind[k]) return 0;
         const int p = s.proc_owner[k] - 1;
         const s32 px = x.cx(c.a[8]), py = x.cy(c.a[8]);
         if (s.proc_var[k] == vid(V::ClusterGrenade)) {
             for (int d = 0; d < 8; d += 2) x.queue(VariantSpawnKind::Blast, V::ClusterGrenade, p, px + kDirX[d] / 5, py + kDirY[d] / 5);
-        } else if (s.proc_var[k] == vid(V::NapalmGrenade) && x.live_children(VariantChild::Patch, p) < 3) {
-            x.queue(VariantSpawnKind::Patch, V::NapalmGrenade, p, px, py, 180);
+        } else if (s.proc_var[k] == vid(V::NapalmGrenade) && x.live_children(VariantChild::Patch, p) < 2) {
+            x.queue(VariantSpawnKind::Patch, V::NapalmGrenade, p, px, py, 90);
         }
         return 0;
     }
     // ------------------------------------------------------------ grenade lobber
     case H_GREN_OBJ: {
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_var[k] != vid(V::MortarBarrage) || !s.proc_aux[k]) return 0;
+        if (k < 0 || !s.proc_aux[k]) return 0;
+        const VariantRecipe* r = recipe_of(s.proc_var[k]);
+        if (s.proc_var[k] != vid(V::MortarBarrage) && !fam(r, F::Lobber)) return 0;
         const unsigned dir = x.w(c.a[13] + BLTDIR);
         if (dir < 1 || dir > 8) return 0;
-        const s32 d = 30 * s.proc_aux[k];
-        c.a[0] += u32(kDirX[dir - 1] * d / 100) << 16;
-        c.a[1] += u32(kDirY[dir - 1] * d / 100) << 16;
+        s32 ox, oy;
+        if (r && r->pattern == 2) {   // a sideways line of shells
+            const int i = s.proc_aux[k] - 1, sign = (i & 1) ? -1 : 1, kk = i / 2 + 1;
+            const s32 d = sign * kk * std::max<int>(r->fan, 12);
+            ox = -kDirY[dir - 1] * d / 100; oy = kDirX[dir - 1] * d / 100;
+        } else {                      // shells walk further along the aim
+            const s32 d = (r ? std::max<int>(r->fan, 12) : 30) * s.proc_aux[k];
+            ox = kDirX[dir - 1] * d / 100; oy = kDirY[dir - 1] * d / 100;
+        }
+        c.a[0] += u32(ox) << 16;
+        c.a[1] += u32(oy) << 16;
         wlong(*this, c.sp, c.a[0]);   // WPN4 pops the saved X for the ground shadow
         return 0;
     }
@@ -645,13 +1423,19 @@ u32 Machine::variant_hook(u32 pc) {
         if (k < 0 || obj_slot(c.a[8]) < 0) return 0;
         const int p = s.proc_owner[k] - 1;
         const s32 px = x.cx(c.a[8]), py = x.cy(c.a[8]) + 6;
+        if (const VariantRecipe* r = recipe_of(s.proc_var[k]); fam(r, F::Lobber) && !s.proc_kind[k]) {
+            const unsigned dir = x.w(c.a[13] + BLTDIR);
+            const s32 rx = dir >= 1 && dir <= 8 ? kDirX[dir - 1] : 0, ry = dir >= 1 && dir <= 8 ? kDirY[dir - 1] : 0;
+            if (!burst_empty(r->impact)) x.burst(r->impact, s.proc_var[k], p, px, py, rx, ry, u16(k));
+            return 0;
+        }
         if (s.proc_var[k] == vid(V::MortarBarrage)) {
             x.queue(VariantSpawnKind::Blast, V::MortarBarrage, p, px, py);
-            for (int d = 0; d < 8; d += 2) x.queue(VariantSpawnKind::Blast, V::MortarBarrage, p, px + kDirX[d] / 5, py + kDirY[d] / 5);
+            for (int d = 2; d < 8; d += 4) x.queue(VariantSpawnKind::Blast, V::MortarBarrage, p, px + kDirX[d] / 5, py + kDirY[d] / 5);
         } else if (s.proc_var[k] == vid(V::QuakeShell)) {
-            x.queue(VariantSpawnKind::Shake, V::QuakeShell, p, 0, 0, 30);
-            for (int d = 0; d < 8; ++d) x.queue(VariantSpawnKind::Blast, V::QuakeShell, p, px + kDirX[d] / 4, py + kDirY[d] / 4);
-            s.stun_timer = 60;
+            x.shake(V::QuakeShell, p, 30);
+            for (int d = 0; d < 8; d += 2) x.queue(VariantSpawnKind::Blast, V::QuakeShell, p, px + kDirX[d] / 4, py + kDirY[d] / 4);
+            x.stun(p, 30);
         }
         return 0;
     }
@@ -662,13 +1446,38 @@ u32 Machine::variant_hook(u32 pc) {
         s32 vx = s32(c.a[6]), vy = s32(c.a[7]);
         if (s.proc_var[k] == vid(V::TunnelRocket)) { vx = vx * 3 / 2; vy = vy * 3 / 2; }
         else if (s.proc_var[k] == vid(V::TwinSeekers)) rotate(vx, vy, kSplay[s.proc_aux[k] & 1]);
-        else return 0;
+        else if (const VariantRecipe* r = recipe_of(s.proc_var[k]); fam(r, F::Rocket) && !s.proc_kind[k]) {
+            if (r->speed) { vx = s32(s64(vx) * r->speed / 100); vy = s32(s64(vy) * r->speed / 100); }
+            if (s.proc_aux[k]) {   // CREATE re-entry index: splay the extra rockets
+                int angle, lane; bool mirror;
+                Ctx::volley_slot(*r, s.proc_aux[k] - 1, mix64(frame_number + u64(k)), angle, lane, mirror);
+                rotate_deg(vx, vy, angle + lane / 3);
+                s.proc_pad[k] = mirror ? 1 : 0;
+            }
+            s.proc_flags[k] |= kVarShot;
+        } else return 0;
         c.a[6] = u32(vx); c.a[7] = u32(vy);
         return 0;
     }
     case H_MISS_LOOP: {
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_var[k] != vid(V::TwinSeekers) || obj_slot(c.a[8]) < 0) return 0;
+        if (k < 0) return 0;
+        if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && (s.proc_flags[k] & kVarShot)) {
+            x.steer(*r, k, c.a[8]);
+            // A recipe rocket with a life ends there like a rifle round (LPZ_TP shares
+            // REGEXPNO): its impact burst, then the retail wall explosion.
+            if (r->life && !s.proc_kind[k] && s.proc_step[k] >= r->life && obj_slot(c.a[8]) >= 0) {
+                if (!(s.proc_flags[k] & kVarBurst) && !burst_empty(r->impact)) {
+                    s.proc_flags[k] |= kVarBurst;
+                    const u32 o = c.a[8];
+                    x.burst(r->impact, s.proc_var[k], s.proc_owner[k] - 1, x.cx(o), x.cy(o), s32(x.l(o + OXVEL)), s32(x.l(o + OYVEL)), u16(k));
+                }
+                c.a[10] = 1;
+                return R_REGEXPNO;
+            }
+            return 0;
+        }
+        if (s.proc_var[k] != vid(V::TwinSeekers) || obj_slot(c.a[8]) < 0) return 0;
         const u32 o = c.a[8];
         const s32 ox = x.cx(o), oy = x.cy(o);
         s64 best = 180 * 180;
@@ -693,7 +1502,16 @@ u32 Machine::variant_hook(u32 pc) {
     }
     case H_MISS_WALL: {
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_var[k] != vid(V::TunnelRocket) || (s.proc_flags[k] & 2) || obj_slot(c.a[8]) < 0) return 0;
+        if (k < 0 || obj_slot(c.a[8]) < 0) return 0;
+        if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && (s.proc_flags[k] & kVarShot)) {
+            if (!(s.proc_flags[k] & kVarBurst) && !burst_empty(r->impact)) {
+                s.proc_flags[k] |= kVarBurst;
+                const u32 o = c.a[8];
+                x.burst(r->impact, s.proc_var[k], s.proc_owner[k] - 1, x.cx(o), x.cy(o), -s32(x.l(o + OXVEL)), -s32(x.l(o + OYVEL)), u16(k));
+            }
+            return 0;
+        }
+        if (s.proc_var[k] != vid(V::TunnelRocket) || (s.proc_flags[k] & 2)) return 0;
         s.proc_flags[k] |= 2;
         const u32 o = c.a[8];
         const s32 vx = s32(x.l(o + OXVEL)) >> 16, vy = s32(x.l(o + OYVEL)) >> 16;
@@ -707,12 +1525,37 @@ u32 Machine::variant_hook(u32 pc) {
     // ------------------------------------------------------------ collisions (COLL2 ColLists)
     case H_COLL: {
         u32 b1 = c.b[1], b2 = c.b[2];
+        // A recipe item touching a live non-boss enemy: knockback, then its kill burst
+        // (at most once per enemy every 6 frames, so overlapping shots cannot stack).
+        auto x_hit = [&](const VariantRecipe& r, u16 v, int p, u32 self, u32 other, int ko) {
+            s32 rx = s32(x.l(self + OXVEL)), ry = s32(x.l(self + OYVEL));
+            if (!rx && !ry) { rx = x.cx(other) - x.cx(self); ry = x.cy(other) - x.cy(self); }
+            if (r.knock && (rx || ry)) {
+                s32 kx = rx, ky = ry;
+                set_length(kx, ky, s32(r.knock) << 16);
+                x.wl(other + OXVAL, x.l(other + OXVAL) + u32(kx)); x.wl(other + OYVAL, x.l(other + OYVAL) + u32(ky));
+            }
+            if (burst_empty(r.kill)) return;
+            const u16 mark = u16(frame_number | 1);
+            if (s.obj_mark[ko] && u16(mark - s.obj_mark[ko]) <= 6) return;
+            s.obj_mark[ko] = mark;
+            x.burst(r.kill, v, p, x.cx(other), x.cy(other), rx, ry, u16(ko));
+        };
         auto apply = [&](u32 self, u32 other, u32& bself, u32& bother) {
             const int ks = obj_slot(self), ko = obj_slot(other);
             if (ks < 0 || ko < 0) return;
             const u16 sid = x.w(self + OID), so = x.w(other + OID);
             const bool enemy = (so & 0xe000) == 0x8000;
             const unsigned otype = (so >> 8) & 0x1f;
+            // Widescreen boss armour (29 November 2026): faster fire, longer weapons
+            // and variants out-damage retail, so every 4th player-shot contact on a
+            // boss (every 3rd in co-op, STATUS 3) is absorbed: about 1.33x / 1.5x
+            // boss endurance. The shot is still consumed.
+            if ((sid & 0xff00) == 0x4200 && enemy && bother && boss_type(otype) && enhanced) {
+                auto& n = s.player[0].boss_armor;
+                const bool coop = x.w(0x010ee600u) == 3, encore = enhanced_season(*this) != 0;
+                if (++n >= (coop ? (encore ? 2u : 3u) : (encore ? 3u : 4u))) { n = 0; bother = 0; }
+            }
             if ((sid & 0xff00) == 0x4200 && enemy) {
                 const int k = proc_slot(x.l(self + OPLINK));
                 if (k < 0) return;
@@ -720,6 +1563,20 @@ u32 Machine::variant_hook(u32 pc) {
                 const auto kind = VariantChild(s.proc_kind[k]);
                 const bool boss = boss_type(otype);
                 const int p = s.proc_owner[k] - 1;
+                if (const VariantRecipe* r = recipe_of(vid(v))) {
+                    const bool secondary = (s.proc_flags[k] & kVarSecondary) != 0;
+                    if (boss) {   // children hurt bosses only on the recipe cadence (main rounds stay retail)
+                        if (kind != VariantChild::None && (p < 0 || !r->boss || (++s.player[p].damage_count % r->boss) != 0)) bother = 0;
+                        return;
+                    }
+                    if (s.proc_last[k] != u16(ko + 1)) {
+                        s.proc_last[k] = u16(ko + 1);
+                        if (s.proc_count[k] < 255) ++s.proc_count[k];
+                        if (!secondary && p >= 0) x_hit(*r, vid(v), p, self, other, ko);
+                    }
+                    if (bself == KILL_BULL && s.proc_count[k] <= r->pierce) bself = 0;
+                    return;
+                }
                 if (v == V::HotLead && bself == KILL_BULL && !boss) {
                     if (s.proc_last[k] != ko + 1) { s.proc_last[k] = u16(ko + 1); ++s.proc_aux[k]; }
                     if (s.proc_aux[k] <= 2) bself = 0;   // pierce two enemies
@@ -734,18 +1591,27 @@ u32 Machine::variant_hook(u32 pc) {
                     }
                 }
                 if (kind == VariantChild::Fragment && boss) bother = 0;   // fragments do not hurt bosses
-                if (v == V::TwinSeekers && boss && p >= 0) { const unsigned n = ++s.player[p].damage_count % 5; if (n == 1 || n == 3) bother = 0; }
+                if (v == V::TwinSeekers && boss && p >= 0) { const unsigned n = ++s.player[p].damage_count % 5; if (n == 1 || n == 2 || n == 4) bother = 0; }
+                return;
+            }
+            // Recipe saws and shields: their kill burst on every enemy they touch.
+            if (enemy && !boss_type(otype) && otype != 0x15 && otype != 0x16 && ((sid & 0xff00) == 0x4d00 || sid == 0x4103 || sid == 0x4104)) {
+                const int k = proc_slot(x.l(self + OPLINK));
+                if (k >= 0) if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && s.proc_owner[k])
+                    x_hit(*r, s.proc_var[k], s.proc_owner[k] - 1, self, other, ko);
                 return;
             }
             // Reflector: an enemy shot that touches the ring flies back as a player shot.
             if ((sid & 0xe000) == 0x8000 && ((sid >> 8) & 0x1f) == 0x15 && bself == KILL_CBALL && (so & 0xff00) == 0x4100) {
                 const int rk = proc_slot(x.l(other + OPLINK));
-                if (rk < 0 || s.proc_var[rk] != vid(V::Reflector)) return;
+                if (rk < 0) return;
+                const VariantRecipe* rr = recipe_of(s.proc_var[rk]);
+                if (s.proc_var[rk] != vid(V::Reflector) && !(rr && rr->reflect)) return;
                 bself = 0;
                 x.wl(self + OXVEL, 0u - x.l(self + OXVEL)); x.wl(self + OYVEL, 0u - x.l(self + OYVEL));
                 x.ww(self + OID, 0x4201);
                 if (const int ck = proc_slot(x.l(self + OPLINK)); ck >= 0) {
-                    s.proc_var[ck] = vid(V::Reflector); s.proc_owner[ck] = s.proc_owner[rk];
+                    s.proc_var[ck] = rr ? u16(0) : vid(V::Reflector); s.proc_owner[ck] = s.proc_owner[rk];
                     shot_aim[std::size_t(ck)] = 0;   // drawn as an ordinary retail rifle shot
                 }
                 return;
@@ -753,13 +1619,20 @@ u32 Machine::variant_hook(u32 pc) {
             // Bulldozer boots: grunts and hulks the player runs into are flattened.
             if ((sid == 0x4101 || sid == 0x4102) && bself == KILL_PLYR && enemy && (otype == 0x03 || otype == 0x06)) {
                 const int p = sid - 0x4101;
-                if (s.player[p].shoe != vid(V::BulldozerBoots)) return;
+                const VariantRecipe* rr = recipe_of(s.player[p].shoe);
+                if (s.player[p].shoe != vid(V::BulldozerBoots) && !(rr && rr->ram)) return;
                 const u32 tp = x.torso_proc(p);
                 const u32 legs = proc_slot(tp) >= 0 ? x.l(tp + LEG_PRC) : 0;
                 if (proc_slot(legs) < 0 || !x.w(legs + SHOECNT)) return;
                 bself = 0; bother = 0;
                 const u16 mark = u16(frame_number | 1);
-                if (!s.obj_mark[ko] || u16(mark - s.obj_mark[ko]) > 12) { s.obj_mark[ko] = mark; x.queue(VariantSpawnKind::Blast, V::BulldozerBoots, p, x.cx(other), x.cy(other)); }
+                if (!s.obj_mark[ko] || u16(mark - s.obj_mark[ko]) > 12) {
+                    s.obj_mark[ko] = mark;
+                    x.queue(VariantSpawnKind::Blast, Variant(s.player[p].shoe), p, x.cx(other), x.cy(other), 1, 0, 0, rr ? kVarSecondary : u8(0));
+                    if (rr && !burst_empty(rr->kill)) {
+                        x.burst(rr->kill, s.player[p].shoe, p, x.cx(other), x.cy(other), x.cx(other) - x.cx(self), x.cy(other) - x.cy(self), u16(ko));
+                    }
+                }
             }
         };
         apply(c.a[1], c.a[2], b1, b2);
@@ -769,24 +1642,35 @@ u32 Machine::variant_hook(u32 pc) {
     }
     case H_RBTEXP: {   // ROBOTS RBT_EXP: A10 = killer process, A9 = killer OID
         const int k = proc_slot(c.a[10]);
-        if (k >= 0 && s.proc_var[k] == vid(V::HotLead)) c.a[9] = 0;   // explode (burn) instead of shattering
+        if (k < 0) return 0;
+        const VariantRecipe* r = recipe_of(s.proc_var[k]);
+        if (s.proc_var[k] == vid(V::HotLead) || (r && r->burn)) c.a[9] = 0;   // explode (burn) instead of shattering
         return 0;
     }
     case H_KILLPLYR: {   // KILL_PLYR "YES, KILL THIS PLYR": A7 = player process, A8 = player object
         const int p = x.player_of_proc(c.a[7]);
         if (p < 0) return 0;
-        if (s.player[p].grace) return R_GAMOK;   // the free smart bomb is on its way
-        if (!s.player[p].last_stand) return 0;
-        s.player[p].last_stand = 0;
-        s.player[p].grace = 45;
-        if (x.torso_obj(p)) x.queue(VariantSpawnKind::SmartBomb, V::LastStand, p, 0, 0);
+        auto& pl = s.player[p];
+        if (pl.grace) return R_GAMOK;   // the free smart bomb is on its way
+        if (!pl.last_stand) return 0;
+        --pl.last_stand;
+        pl.grace = 45;
+        if (const u32 o = x.torso_obj(p)) {
+            x.queue(VariantSpawnKind::SmartBomb, pl.rescue_var ? Variant(pl.rescue_var) : V::LastStand, p, 0, 0);
+            if (const VariantRecipe* r = recipe_of(pl.rescue_var); r && !burst_empty(r->impact)) {
+                s32 ax, ay; x.aim(ax, ay);
+                x.burst(r->impact, pl.rescue_var, p, x.cx(o), x.cy(o), ax, ay, 1);
+            }
+        }
+        if (!pl.last_stand) pl.rescue_var = 0;
         return R_GAMOK;
     }
     case H_RINGS: {   // RINGS entry: A10 = time, A9 = player
         const int k = proc_slot(c.a[13]);
         const int p = int(c.a[9] & 0xff) - 1;
         if (k < 0 || p < 0 || p > 1 || !s.proc_var[k]) return 0;
-        if (s.proc_var[k] == vid(V::Reflector)) c.a[10] = c.a[10] * 3 / 5;
+        if (s.proc_var[k] == vid(V::Reflector)) c.a[10] = c.a[10] / 2;
+        else if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && r->pct) c.a[10] = std::max<u32>(60, c.a[10] * r->pct / 100);
         s.player[p].ring_timer = u16(std::min<u32>(c.a[10], 0xffff));
         return 0;
     }
@@ -795,27 +1679,34 @@ u32 Machine::variant_hook(u32 pc) {
             const u32 tp = x.torso_proc(p);
             if (proc_slot(tp) < 0 || x.l(tp + LEG_PRC) != c.a[0]) continue;
             if (s.player[p].shoe == vid(V::Afterburner)) c.a[1] = c.a[1] * 3 / 5;
-            else if (s.player[p].shoe == vid(V::BulldozerBoots)) c.a[1] = 420;
+            else if (s.player[p].shoe == vid(V::BulldozerBoots)) c.a[1] = 300;
+            else if (const VariantRecipe* r = recipe_of(s.player[p].shoe); r && r->pct) c.a[1] = std::max<u32>(60, c.a[1] * r->pct / 100);
         }
         return 0;
     }
     case H_STUFFVEL: {   // STUFF_VEL: A13 = legs process, A0/A1 = velocity
         const int p = x.player_of_proc(c.a[13]);
-        if (p < 0 || s.player[p].shoe != vid(V::Afterburner) || !x.w(c.a[13] + SHOECNT)) return 0;
-        c.a[0] = u32(s32(c.a[0]) * 5 / 4); c.a[1] = u32(s32(c.a[1]) * 5 / 4);
+        if (p < 0 || !x.w(c.a[13] + SHOECNT)) return 0;
+        int pct = 0;
+        if (s.player[p].shoe == vid(V::Afterburner)) pct = 125;
+        else if (const VariantRecipe* r = recipe_of(s.player[p].shoe); r && r->move) pct = r->move;
+        if (!pct) return 0;
+        c.a[0] = u32(s32(c.a[0]) * pct / 100); c.a[1] = u32(s32(c.a[1]) * pct / 100);
         return 0;
     }
     // ------------------------------------------------------------ blades
     case H_SAWS: {   // DOSAWS: A8 = player number; A11 = saw count (set by the retail MOVK)
         const int p = int(c.a[8] & 0xff) - 1;
         if (p < 0 || p > 1) return 0;
-        if (s.player[p].blade == vid(V::BuzzStorm)) c.a[11] = 6;
+        if (s.player[p].blade == vid(V::BuzzStorm)) c.a[11] = 5;
         else if (s.player[p].blade == vid(V::ThrownBlades)) c.a[11] = 3;
+        else if (const VariantRecipe* r = recipe_of(s.player[p].blade); r && r->saws) c.a[11] = r->saws;
         return 0;
     }
     case H_ORBIT1: case H_ORBIT2: {   // after the retail orbit multiplier load (A0)
         const int k = proc_slot(c.a[13]);
         if (k >= 0 && s.proc_var[k] == vid(V::BuzzStorm)) c.a[0] += 3;
+        else if (const VariantRecipe* r = k >= 0 ? recipe_of(s.proc_var[k]) : nullptr; r && r->orbit) c.a[0] = u32(std::max<s32>(1, s32(c.a[0]) + r->orbit));
         return 0;
     }
     case H_CHAINHIT: {   // CHAINHIT: A1 = hits, before CMPI MAXHITS
@@ -823,6 +1714,7 @@ u32 Machine::variant_hook(u32 pc) {
         if (k < 0) return 0;
         if (s.proc_var[k] == vid(V::BuzzStorm)) c.a[1] *= 2;                         // half duration
         else if (s.proc_var[k] == vid(V::ThrownBlades)) c.a[1] = c.a[1] >= 10 ? 5u : 0u;   // breaks after 10 kills
+        else if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && r->wear) c.a[1] /= 2;   // lasts twice as long
         return 0;
     }
     case H_ENCIRCLE: {   // after ENCIRCLE stored the saw position: thrown saws fly out and back
@@ -844,7 +1736,7 @@ u32 Machine::variant_hook(u32 pc) {
     }
     case H_HELPER: {   // POW2 ENCIRCLE end: the Clone mirrors the player across the arena
         const int k = proc_slot(c.a[13]);
-        if (k < 0 || s.proc_var[k] != vid(V::Clone) || obj_slot(c.a[8]) < 0) return 0;
+        if (k < 0 || !is_clone(s.proc_var[k]) || obj_slot(c.a[8]) < 0) return 0;
         const int p = s.proc_owner[k] - 1;
         const u32 t = p >= 0 ? x.torso_obj(p) : 0;
         if (!t) return 0;
@@ -858,9 +1750,9 @@ u32 Machine::variant_hook(u32 pc) {
     case H_SBVICTIM: {   // SBOMB victim: A8 = victim, A9 = P1DATA/P2DATA of the bomber
         const int p = c.a[9] == kP1Data ? 0 : 1;
         auto& pl = s.player[p];
-        if (!pl.gold_timer || pl.gold_drops >= 8 || obj_slot(c.a[8]) < 0) return 0;
+        if (!pl.gold_timer || pl.gold_drops >= (pl.gold_max ? pl.gold_max : 4) || obj_slot(c.a[8]) < 0) return 0;
         ++pl.gold_drops;
-        x.queue(VariantSpawnKind::Cash, V::GoldRushBomb, p, x.cx(c.a[8]), x.cy(c.a[8]));
+        x.queue(VariantSpawnKind::Cash, pl.smart_var ? Variant(pl.smart_var) : V::GoldRushBomb, p, x.cx(c.a[8]), x.cy(c.a[8]));
         return 0;
     }
     default: return 0;

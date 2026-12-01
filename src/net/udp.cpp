@@ -1,6 +1,7 @@
 // UDP transport (PLAN P10). See include/stv/net/udp.hpp.
 #include "stv/net/udp.hpp"
 #include "stv/net/handshake.hpp"
+#include "stv/net/interfaces.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -27,6 +28,18 @@ UdpTransport::UdpTransport() {
     if (s == INVALID_SOCKET) return;
     u_long nb = 1;
     ioctlsocket(s, FIONBIO, &nb);
+    // An ICMP port-unreachable (peer not listening yet, or a brief route loss)
+    // otherwise surfaces as WSAECONNRESET from recvfrom and, repeated, starves the
+    // receive loop of genuine datagrams. Gameplay UDP is connectionless: ignore it.
+    BOOL no_reset = FALSE;
+    DWORD returned = 0;
+    WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &no_reset, sizeof no_reset, nullptr, 0,
+             &returned, nullptr, nullptr);
+    // Rollback re-simulation or a window drag can hold the loop for tens of ms;
+    // keep the burst (snapshot chunks, input bundles) in the kernel meanwhile.
+    int buffer = 256 * 1024;
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&buffer), sizeof buffer);
+    setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&buffer), sizeof buffer);
     sock_ = uintptr_t(s);
 }
 
@@ -76,7 +89,8 @@ std::vector<std::vector<u8>> UdpTransport::poll() {
         int len = sizeof from;
         const int n = recvfrom(S(sock_), buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &len);
         if (n == SOCKET_ERROR) {
-            if (WSAGetLastError() == WSAEMSGSIZE) continue;
+            const int code = WSAGetLastError();
+            if (code == WSAEMSGSIZE || code == WSAECONNRESET || code == WSAENETRESET || code == WSAEINTR) continue;
             break;
         }
         if (n == 0) continue;
@@ -112,7 +126,15 @@ std::string discover_lan_host(uint16_t port, int timeout_ms) {
     b.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     std::string found;
     for (int waited = 0; waited < timeout_ms && found.empty(); waited += 100) {
-        if (waited % 500 == 0) sendto(s, "STVDISC1", 8, 0, reinterpret_cast<const sockaddr*>(&b), sizeof b);
+        if (waited % 500 == 0) {
+            sendto(s, "STVDISC1", 8, 0, reinterpret_cast<const sockaddr*>(&b), sizeof b);
+            // also every attached network, not just the default-route adapter
+            for (const auto ip : local_broadcast_addresses()) {
+                sockaddr_in d = b;
+                d.sin_addr.s_addr = htonl(ip);
+                sendto(s, "STVDISC1", 8, 0, reinterpret_cast<const sockaddr*>(&d), sizeof d);
+            }
+        }
         char buf[16];
         sockaddr_in from{};
         int len = sizeof from;

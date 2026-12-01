@@ -386,7 +386,10 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
             unsigned pal=word(node+0x110);
             float bank=float((pal&0xf00)|((pal>>8)&0xc0));
             const unsigned material=body_flags(oid);
-            const unsigned response=type==26 ? 4 : player ? 1 : (type==12 || type==13) ? 3 :
+            // TYPICON (powerups, cash, keys, prizes) and TYPMINE lie on the floor:
+            // 6 = flat polished icon, 7 = flat matte mine. Lighting decodes them
+            // to a floor card instead of an upright billboard.
+            const unsigned response=type==26 ? 4 : player ? 1 : type==12 ? 6 : type==23 ? 7 : type==13 ? 3 :
                                     type==21 ? 2 :
                                     (material&MachinePart) ? 2 : (material&BossPart) ? 5 : 1;
             s.casters.push_back({x,y,w,h,y+h,bank,float(player),float(response)});
@@ -415,7 +418,7 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
 size_t EnhanceEffects::voxel_count() const { return size_t(std::count_if(particles_.begin(),particles_.end(),[](const auto& p){return p.kind==Kind::Voxel;})); }
 void EnhanceEffects::reset_weapon_fx() { packet_.weaponFx={}; }
 void EnhanceEffects::reset() {
-    bossSmokeDeath_=false;blastStart_={};blastSeen_={};
+    bossSmokeDeath_=false;blastStart_={};blastSeen_={};blastStyle_={};
     packet_.remains.clear();packet_.spawns.clear();packet_.reset=true;packet_.dt=0;
     packet_.boxes.clear();packet_.casters.clear();packet_.hud.clear();packet_.lamps={};packet_.cinema={};
     reset_weapon_fx();++packet_.serial;particles_.clear();contacts_.clear();
@@ -425,7 +428,7 @@ void EnhanceEffects::reset() {
 float EnhanceEffects::random() { random_^=random_<<13; random_^=random_>>17; random_^=random_<<5; return float(random_&65535)/65535.f; }
 bool EnhanceEffects::enabled(Kind k,const PcSettings& s) const {
     switch(k) { case Kind::Spark:return s.particles; case Kind::Blood:return s.blood;
-    case Kind::Debris:return s.debris; case Kind::Smoke:return s.smoke; case Kind::Fire:return s.fire; case Kind::Voxel:return s.voxels; } return false;
+    case Kind::Debris:return s.debris; case Kind::Smoke:return false; /* smoke plumes removed */ case Kind::Fire:return s.fire; case Kind::Voxel:return s.voxels; } return false;
 }
 void EnhanceEffects::emit(Kind kind,float x,float y,int count,bool inert) {
     if(kind==Kind::Blood) count *= 2;
@@ -542,8 +545,8 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
         const auto tint=boss_attack_tint(scene.room);
         for(const auto& obj:scene.objects){
             const bool blast=obj.kind==EffectKind::Explosion;
-            const bool shot=bossRoom && scene.in_arena && obj.kind==EffectKind::EnemyShot;
-            if(!blast && !shot)continue;
+            // Projectiles never emit light (user, 2026-11-28); only blasts do.
+            if(!blast)continue;
             // Smooth, frame-deterministic breathing; no accumulated light energy
             // or render-rate-dependent flashes on stationary laser objects.
             const float flick=.9f+.1f*std::sin(float(scene.frame%4096)*.12f+float(obj.slot%31));
@@ -559,7 +562,12 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                 age=float(std::min<std::uint64_t>(scene.frame-blastStart[k],60));
             }
             const float t1=std::min(age/8.f,1.f),t2=std::clamp((age-8.f)/22.f,0.f,1.f);
-            const std::array<float,3> hot{1,.86f,.55f},mid{1,.48f,.13f},ember{.85f,.2f,.05f};
+            // Plasma (2) and annihilation (4) blasts radiate blue-white, not flame orange.
+            const unsigned style=blastStyle_[obj.slot&255];
+            const bool ionised=style==2 || style==4;
+            const std::array<float,3> hot=ionised?std::array<float,3>{.86f,.93f,1}:std::array<float,3>{1,.86f,.55f};
+            const std::array<float,3> mid=ionised?std::array<float,3>{.38f,.66f,1}:std::array<float,3>{1,.48f,.13f};
+            const std::array<float,3> ember=ionised?std::array<float,3>{.32f,.16f,.75f}:std::array<float,3>{.85f,.2f,.05f};
             std::array<float,3> fire{};
             for(int c=0;c<3;++c)fire[c]=hot[c]+(mid[c]-hot[c])*t1+(ember[c]-mid[c])*t2;
             const auto color=bossRoom&&!blast?tint:fire;
@@ -628,9 +636,10 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             const float inv=distance>2.f?1.f/distance:0.f;
             const bool metal=body.flags&MachinePart;
             packet_.spawns.push_back({x,y,float(ArenaEffect::EnemyBlast),
-                std::round((metal?29.f:55.f)*force*std::clamp(body.scale,.85f,1.6f)),
+                std::round((metal?29.f:75.f)*force*std::clamp(body.scale,.85f,1.6f)),
                 body.blastDx*inv,body.blastDy*inv,float(metal),force});
-            return true; // the moving pieces own their deposits as they land
+            if(metal)return true; // the moving pieces own their deposits as they land
+            return false; // organic blast deaths also keep their (blast-sized) floor stamp
         });
         for(unsigned i=0;i<deathCount;++i){
             const auto& burst=deaths[i];
@@ -684,16 +693,9 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     // Reuse the fixed quarter-resolution flow field. Eight injections and 24
     // core particles per observation bound even a simultaneous boss barrage.
     // Key moments and explosions take priority over attack wisps.
-    unsigned smokeEvents=0,smokeCores=0;
-    const unsigned smokeStyle=scene.room==0x10007?6:scene.room==0x20007?7:scene.room==0x20015?8:5;
-    auto smokePuff=[&](float x,float y,float dx,float dy,float strength,unsigned cores){
-        if(!settings.fluid_smoke || smokeEvents>=8)return;
-        ++smokeEvents;
-        command(15,x,y,1,dx,dy,float(smokeStyle),strength);
-        const unsigned count=std::min(cores,24-smokeCores);
-        if(count)command(16,x,y,float(count),dx,dy,strength>=1?1.f:0.f,0);
-        smokeCores+=count;
-    };
+    unsigned smokeEvents=0;
+    // Explosion/shot smoke plumes removed (user request 2026-11-29).
+    auto smokePuff=[](float,float,float,float,float,unsigned){};
     if(cinema.death && !bossSmokeDeath_){
         for(float side:{-1.f,0.f,1.f})smokePuff(cinema.deathX+side*18,cinema.deathY,side*.35f,-.3f,1.65f,6);
     }
@@ -726,7 +728,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             if(settings.destruction)command(13,x,y,boss?4:2,hit.dx,hit.dy,1,0);
             if(settings.blood)command(1,x,y,boss?40:14,hit.dx,hit.dy,1,0); // oil/grease spray
         }else{
-            if(settings.blood)command(1,x,y,boss?72:24,hit.dx,hit.dy,0,0);
+            if(settings.blood)command(1,x,y,boss?72:32,hit.dx,hit.dy,0,0);
             if(settings.persistent_gore)command(11,x,y,1,hit.dx,hit.dy,0,boss?5:2);
         }
     }
@@ -734,7 +736,14 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
         float x=body.x-scene.camera_x,y=body.y-scene.camera_y;
         if(x<0 || x>=scene.width || y<24 || y>=scene.height)continue;
         bool metal=body.flags&MachinePart,boss=body.flags&BossPart,blast=body.flags&BlastDeath;
-        if(blast && settings.explosive_debris && resident_)continue;
+        if(blast && settings.explosive_debris && resident_){
+            // Organic blast deaths add a heavy spray along the blast push.
+            if(!metal && settings.blood){
+                const float len=std::hypot(body.blastDx,body.blastDy),k=len>2.f?6.f/len:0.f;
+                command(1,x,y-4,boss?96:64,body.blastDx*k,body.blastDy*k,0,0);
+            }
+            continue;
+        }
         if(!metal && resident_ && settings.explosive_debris && settings.persistent_gore && packet_.spawns.size()<250){
             // Every organic kill bursts: torn meat and bone fan out along the
             // killing shot (the nearest observed hit), with an exit-wound spray.
@@ -744,13 +753,13 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                 if(d2<best && len>.01f){best=d2;dx=hit.dx/len;dy=hit.dy/len;}
             }
             const float scale=std::clamp(body.scale,.85f,1.6f);
-            packet_.spawns.push_back({x,y-3,float(ArenaEffect::EnemyBlast),std::round((boss?32.f:16.f)*scale),dx,dy,0,.52f});
-            if(settings.blood)command(1,x,y-4,boss?48:30,dx*4,dy*4,0,0);
+            packet_.spawns.push_back({x,y-3,float(ArenaEffect::EnemyBlast),std::round((boss?40.f:20.f)*scale),dx,dy,0,.52f});
+            if(settings.blood)command(1,x,y-4,boss?64:44,dx*6,dy*6,0,0); // exit-wound spray
         }
         if(metal){
             if(settings.particles)emit(Kind::Spark,x,y-4,boss?64:blast?40:18);
             if(settings.blood)command(1,x,y-4,boss?64:blast?32:12,0,0,1,0);
-        }else if(settings.blood)emit(Kind::Blood,x,y-4,boss?96:blast?36:7);
+        }else if(settings.blood)emit(Kind::Blood,x,y-4,boss?96:blast?36:12);
         if(settings.destruction)command(13,x,y-4,boss?22:blast?12:4,0,0,metal?1:0,0);
     }
     if(settings.persistent_gore){
@@ -882,9 +891,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                     if(scene.studio.boss && obj.kind==EffectKind::EnemyShot)
                         smokePuff(x,y,dx/speed,dy/speed,.55f,2);
                     else{
-                        const unsigned count=std::min(3u,24-smokeCores);
-                        if(count)command(16,x,y,float(count),dx/speed,dy/speed,0,0);
-                        smokeCores+=count;
+                        // muzzle smoke cores removed
                     }
                 }
                 bool energy=obj.kind==EffectKind::EnemyShot || obj.weapon==0x4205;
@@ -912,7 +919,21 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             if(newly_visible && settings.combat_feedback)impact(ImpactTier::Large);
             // The pressure ring and scorch belong to Weapon impacts; Dynamic smoke adds its plume separately.
             if(newly_visible && settings.weapon_impacts)command(15,obj.x,obj.y,1,0,0,2,0);
-            if(newly_visible && settings.shockwaves) spawn_arena(ArenaEffect::Shockwave,obj.x,obj.y);
+            // Every blast rolls its own style and yield, so successive explosions differ:
+            // 0 high explosive, 1 thermobaric, 2 plasma, 3 thermite, 4 annihilation, 5 toroidal.
+            if(newly_visible){
+                const unsigned style=std::min(5u,unsigned(random()*6.f));
+                const float energy=(scene.studio.boss?1.3f:1.f)*(.78f+random()*.5f);
+                blastStyle_[obj.slot&255]=uint8_t(style);
+                // Fireball: b=(style,energy,0,seed>0) marks the procedural blast over the retail sprite.
+                if(settings.fire)command(4,obj.x,obj.y,1,float(style),energy,0,1+random());
+                // White-hot ballistic sparks with drag, gravity and floor bounce.
+                if(settings.particles)command(0,obj.x,obj.y,std::round((style==1?14.f:style==3?34.f:22.f)*energy+random()*10.f),float(style),energy,0,1);
+                // Pressure front: radius follows yield; style picks condensation, ion or dust ring.
+                const float ring=style==2||style==4?1.f:style==1?3.f:style==0?2.f:0.f;
+                if(settings.shockwaves)spawn_arena(ArenaEffect::Shockwave,obj.x,obj.y,
+                    energy*(style==1?1.35f:style==4?1.5f:style==3?.75f:1.f),ring);
+            }
             if(newly_visible && settings.voxels) emit(Kind::Voxel,obj.x,obj.y,8,true);
             if(newly_visible && settings.debris) emit(Kind::Debris,obj.x,obj.y,6,true);
             if(newly_visible && settings.particles) emit(Kind::Spark,obj.x,obj.y,12);
@@ -931,12 +952,11 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                     emit(Kind::Fire,obj.x-5,obj.y-5,1);emit(Kind::Fire,obj.x,obj.y,1);emit(Kind::Fire,obj.x+5,obj.y+4,1);break;
                 }
             }
-            if(settings.smoke && newly_visible) {
-                const float dx=variant==2?6.f:variant==3?4.f:2.f;
-                const float dy=variant==1?-6.f:variant==3?-4.f:-1.f;
-                emit(Kind::Smoke,obj.x-dx,obj.y+dy,3);
-                emit(Kind::Smoke,obj.x,obj.y-2,3);
-                emit(Kind::Smoke,obj.x+dx,obj.y-dy,3);
+            // Explosion smoke replaced by fire embers/sparks (user request 2026-11-29):
+            // slow buoyant flecks that twinkle and cool (resident shader kind 0, b.z=1).
+            if(newly_visible && (settings.fire || settings.smoke)) {
+                if(resident_)command(0,obj.x,obj.y-2,float(10+variant*4)+std::round(random()*6.f),float(variant&1?2:0),.9f,1,1);
+                else emit(Kind::Spark,obj.x,obj.y-2,10);
             }
 
         }

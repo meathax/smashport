@@ -61,8 +61,8 @@ target_include_directories(stv_pc_frontend PUBLIC include PRIVATE "${CMAKE_CURRE
 target_compile_definitions(stv_pc_frontend PRIVATE STV_PLAYER_RELEASE=$<BOOL:${STV_PLAYER_RELEASE}>)
 if(WIN32)
  # Global online leaderboards (shared recomp client; server: Cloudflare Worker + D1).
- # STV_LEADERBOARD_URL in the environment overrides the URL at run time.
- set(STV_LEADERBOARD_URL "https://recomp-leaderboard.meathax.workers.dev" CACHE STRING "Recomp leaderboard Worker URL")
+ # Empty URL = feature shows "not configured"; STV_LEADERBOARD_URL env overrides at run time.
+ set(STV_LEADERBOARD_URL "https://recomp-leaderboard.meathax.workers.dev" CACHE STRING "Recomp leaderboard Worker URL, e.g. https://recomp-leaderboard.NAME.workers.dev")
  add_subdirectory(third_party/recomp_leaderboard EXCLUDE_FROM_ALL)
  target_link_libraries(stv_pc_frontend PUBLIC rl_leaderboard)
  target_compile_definitions(stv_pc_frontend PUBLIC "STV_LEADERBOARD_URL=L\"${STV_LEADERBOARD_URL}\"")
@@ -109,7 +109,7 @@ if(WIN32)
  target_sources(stv_pc_frontend PRIVATE src/host/dxr_lighting.cpp src/host/gpu_resident.cpp src/host/gpu_filter.cpp third_party/graphics/runtime/post/post_chain.cpp)
  target_include_directories(stv_pc_frontend PRIVATE third_party/graphics/runtime/post third_party/graphics/third_party/librashader/include)
  target_compile_definitions(stv_pc_frontend PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
- target_link_libraries(stv_pc_frontend PRIVATE ws2_32 d3d11 d3d12 dxgi d3dcompiler)
+ target_link_libraries(stv_pc_frontend PRIVATE ws2_32 d3d11 d3d12 dxgi d3dcompiler ole32 windowscodecs)
  configure_file(third_party/graphics/librashader-d3d11/librashader_d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/librashader_d3d11.dll COPYONLY)
  configure_file(third_party/graphics/third_party/librashader/bin/librashader.dll ${CMAKE_CURRENT_BINARY_DIR}/librashader.dll COPYONLY)
  configure_file(third_party/graphics/third_party/librashader/dxc/dxcompiler.dll ${CMAKE_CURRENT_BINARY_DIR}/dxcompiler.dll COPYONLY)
@@ -157,7 +157,7 @@ if(STV_L8_GENERATED)
  if(WIN32 AND STV_PLAYER_INPUTS)
   # SmashTV.exe: the translated L8 game on the native Windows host
   enable_language(RC)
-  add_executable(SmashTV WIN32 src/host/win_main.cpp src/host/wasapi.cpp src/host/resources/smash.rc)
+  add_executable(SmashTV WIN32 src/host/win_main.cpp src/host/wasapi.cpp src/host/update_check.cpp src/host/resources/smash.rc)
   target_include_directories(SmashTV PRIVATE src/host/resources)
   target_compile_definitions(SmashTV PRIVATE UNICODE _UNICODE)
   target_compile_definitions(SmashTV PRIVATE STV_PLAYER_RELEASE=$<BOOL:${STV_PLAYER_RELEASE}>)
@@ -188,7 +188,7 @@ if(STV_L8_GENERATED)
   target_compile_definitions(SmashTV PRIVATE STV_RECOMP_ACHIEVEMENTS)
   # Unix archive linkers resolve left to right. The GSP run loop asks the
   # translated archive for the chunk to dispatch, so scan that archive next.
-  target_link_libraries(SmashTV PRIVATE stv_game stv_gsp stv_l8 stv_pc_frontend SDL3::SDL3 rl_achievements)
+  target_link_libraries(SmashTV PRIVATE stv_game stv_gsp stv_l8 SDL3::SDL3 rl_achievements)
   if(APPLE)
    set_target_properties(SmashTV PROPERTIES MACOSX_BUNDLE TRUE
     MACOSX_BUNDLE_BUNDLE_NAME "Smash T.V."

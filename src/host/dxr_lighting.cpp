@@ -76,6 +76,16 @@ struct DxrLighting::Impl {
     bool historyKeyValid{};
     D3D12_RAYTRACING_GEOMETRY_DESC geometry{}, quadGeometry{};
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom{}, quadBottom{}, top{};
+    // Development GPU timer (STV_PASS_TIMING): trace milliseconds per slot,
+    // read back when the slot is reused (its fence has then completed).
+    bool staticReady{};   // wall and billboard BLASes built (warmUp)
+    bool timing = GetEnvironmentVariableW(L"STV_PASS_TIMING", nullptr, 0) > 0;
+    ComPtr<ID3D12QueryHeap> timers;
+    ComPtr<ID3D12Resource> timerReadback;
+    UINT64 timerFrequency{};
+    std::array<bool, 3> timed{};
+    double traceSum{}, traceMax{}, traceLast{};
+    uint64_t traceCount{};
 
     ComPtr<ID3D12Resource> buffer(UINT64 bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state) {
         D3D12_HEAP_PROPERTIES props{};
@@ -121,7 +131,13 @@ struct DxrLighting::Impl {
                 "D3D11 fence context");
         D3D12_COMMAND_QUEUE_DESC q{};
         q.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        require(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)), "DXR queue");
+        // The compositor waits on this trace every arcade frame: ask the GPU
+        // scheduler to run it ahead of other work (falls back to normal).
+        q.Priority = D3D12_COMMAND_QUEUE_PRIORITY_HIGH;
+        if (FAILED(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)))) {
+            q.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+            require(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)), "DXR queue");
+        }
         auto fence = [&](ComPtr<ID3D12Fence> &f, ComPtr<ID3D11Fence> &peer) {
             require(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&f)), "DXR fence");
             Handle handle;
@@ -198,6 +214,61 @@ struct DxrLighting::Impl {
         device->CreateUnorderedAccessView(image.Get(), nullptr, nullptr,
                                           heap->GetCPUDescriptorHandleForHeapStart());
         createGeometry();
+        if (timing) {
+            D3D12_QUERY_HEAP_DESC qh{};
+            qh.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+            qh.Count = UINT(slots.size() * 2);
+            require(device->CreateQueryHeap(&qh, IID_PPV_ARGS(&timers)), "DXR timers");
+            timerReadback = buffer(slots.size() * 16, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+            require(queue->GetTimestampFrequency(&timerFrequency), "DXR timer frequency");
+        }
+        warmUp();
+    }
+    // Build the static wall/billboard BLASes and run the pipeline once on an
+    // empty scene (zero extent: every thread returns at once). The driver's
+    // first-use work then happens here, on the preparation thread, instead of
+    // stalling the first arena frame by ~11 ms.
+    void warmUp() {
+        auto &slot = slots[0];
+        require(slot.allocator->Reset(), "warm DXR allocator");
+        require(list->Reset(slot.allocator.Get(), pipeline.Get()), "warm DXR list");
+        build(bottom, blas.Get());
+        build(quadBottom, quadBlas.Get());
+        auto inputs = top;
+        inputs.NumDescs = 0;
+        inputs.InstanceDescs = slot.instances->GetGPUVirtualAddress();
+        build(inputs, tlas.Get());
+        void *out;
+        D3D12_RANGE empty{};
+        require(slot.constants->Map(0, &empty, &out), "map warm DXR scene");
+        memset(out, 0, sizeof(Constants));
+        slot.constants->Unmap(0, nullptr);
+        list->SetComputeRootSignature(root.Get());
+        auto *descriptorHeap = heap.Get();
+        list->SetDescriptorHeaps(1, &descriptorHeap);
+        list->SetComputeRootShaderResourceView(0, tlas->GetGPUVirtualAddress());
+        list->SetComputeRootDescriptorTable(1, heap->GetGPUDescriptorHandleForHeapStart());
+        list->SetComputeRootConstantBufferView(2, slot.constants->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(3, slot.coverage->GetGPUVirtualAddress());
+        list->SetComputeRootShaderResourceView(4, slot.actors->GetGPUVirtualAddress());
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = image.Get();
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        if (!simultaneous) list->ResourceBarrier(1, &b);
+        list->Dispatch(1, 1, 1);
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        if (!simultaneous) list->ResourceBarrier(1, &b);
+        require(list->Close(), "close warm DXR list");
+        ID3D12CommandList *commands[] = {list.Get()};
+        queue->ExecuteCommandLists(1, commands);
+        ComPtr<ID3D12Fence> done;
+        require(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&done)), "warm DXR fence");
+        require(queue->Signal(done.Get(), 1), "signal warm DXR");
+        require(done->SetEventOnCompletion(1, nullptr), "wait warm DXR");
+        staticReady = true;
     }
     void createGeometry() {
         constexpr int faces[6][4] = {{0, 1, 3, 2}, {4, 6, 7, 5}, {0, 2, 6, 4},
@@ -273,6 +344,21 @@ struct DxrLighting::Impl {
         // a frame during a camera move or on a slower DXR tier.
         if (produced->GetCompletedValue() < slot.serial)
             return view.Get();
+        const size_t slotIndex = size_t(submitted % slots.size());
+        if (timing && timed[slotIndex]) {
+            UINT64 *ticks = nullptr;
+            D3D12_RANGE range{slotIndex * 16, slotIndex * 16 + 16};
+            if (SUCCEEDED(timerReadback->Map(0, &range, reinterpret_cast<void **>(&ticks)))) {
+                const UINT64 a = ticks[slotIndex * 2], b = ticks[slotIndex * 2 + 1];
+                D3D12_RANGE none{};
+                timerReadback->Unmap(0, &none);
+                if (b > a && timerFrequency) {
+                    traceLast = 1000.0 * double(b - a) / double(timerFrequency);
+                    traceSum += traceLast; traceMax = std::max(traceMax, traceLast); ++traceCount;
+                }
+            }
+            timed[slotIndex] = false;
+        }
         const auto f = p.geometry.floor;
         if (f.w <= 0 || f.h <= 0 || width > 1024 || height > 512)
             return nullptr;
@@ -310,10 +396,31 @@ struct DxrLighting::Impl {
                 x + w < -160 || x > width + 160)
                 return;
             const float depth = std::clamp(w * .5f, 4.f, 48.f);
+            // Floor items (6 icon, 7 mine) are top-down art lying on the floor.
+            // An upright card would throw a tall shadow down-screen, below the
+            // item. Lay one card at a small lift: screen y = world y - z, so the
+            // card maps back to the same sprite pixels and its shadow sits under it.
+            const bool flat = material >= 6;
+            if (flat) material = material >= 7 ? 1.f : 3.f;
             actors[actorCount * 3] = {x, w, foot, h};
-            actors[actorCount * 3 + 1] = {tag, material, depth, bossPart?1.f:0.f};
+            actors[actorCount * 3 + 1] = {tag, material, flat ? -1.f : depth, bossPart?1.f:0.f};
             actors[actorCount * 3 + 2] = bossPart?Float4{bossLeft,bossRight-bossLeft,bossFoot,bossFoot-bossTop}:Float4{x,w,foot,h};
             if(bossPart && !firstBoss)firstBoss=actorCount+1;
+            if (flat) {
+                const float lift = material == 1.f ? 1.f : 2.f;
+                auto &card = instances[count++];
+                card.Transform[0][0] = w;
+                card.Transform[0][3] = x;
+                card.Transform[1][2] = -h;
+                card.Transform[1][3] = foot + lift;
+                card.Transform[2][1] = 1;
+                card.Transform[2][3] = lift;
+                card.InstanceID = actorCount;
+                card.InstanceMask = 1;
+                card.AccelerationStructure = quadBlas->GetGPUVirtualAddress();
+                ++actorCount;
+                return;
+            }
             auto &front = instances[count++];
             front.Transform[0][0] = w;
             front.Transform[1][1] = 1;
@@ -435,6 +542,10 @@ struct DxrLighting::Impl {
         if (lastFrame.volumetricSteps && width <= 560)
             c.fog = {1, 48, float(std::min(lastFrame.volumetricSteps, 12u)), 560};
         std::copy(lastFrame.lights.begin(), lastFrame.lights.end(), c.lights);
+        // Peak brightness trim (user, 2026-11-28): every ray-traced light at 70%.
+        constexpr float LightPeak = .7f;
+        for (size_t i = 0; i < lastFrame.lights.size(); ++i)
+            c.lights[i].intensity *= LightPeak;
         void *out;
         D3D12_RANGE empty{};
         require(slot.instances->Map(0, &empty, &out), "map DXR instances");
@@ -453,9 +564,11 @@ struct DxrLighting::Impl {
         }
         require(slot.allocator->Reset(), "reset DXR allocator");
         require(list->Reset(slot.allocator.Get(), pipeline.Get()), "reset DXR list");
-        if (!submitted) {
+        if (timing) list->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(slotIndex * 2));
+        if (!staticReady) {
             build(bottom, blas.Get());
             build(quadBottom, quadBlas.Get());
+            staticReady = true;
         }
         auto inputs = top;
         inputs.NumDescs = count;
@@ -483,6 +596,12 @@ struct DxrLighting::Impl {
         transition(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
         transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        if (timing) {
+            list->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(slotIndex * 2 + 1));
+            list->ResolveQueryData(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(slotIndex * 2), 2,
+                                   timerReadback.Get(), slotIndex * 16);
+            timed[slotIndex] = true;
+        }
         require(list->Close(), "close DXR list");
         if (released)
             require(queue->Wait(consumed.Get(), released), "wait for light-map reader");
@@ -569,6 +688,11 @@ ID3D11ShaderResourceView *DxrLighting::render(const EffectPacket &p, LightingFra
         error_ = e.what();
         return nullptr;
     }
+}
+bool DxrLighting::trace_ms(double &last, double &mean, double &peak) const {
+    if (!impl_ || !impl_->traceCount) return false;
+    last = impl_->traceLast; mean = impl_->traceSum / double(impl_->traceCount); peak = impl_->traceMax;
+    return true;
 }
 const LightingFrame *DxrLighting::last_frame() const { return impl_ ? &impl_->lastFrame : nullptr; }
 void DxrLighting::acquire() {

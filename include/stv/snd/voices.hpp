@@ -46,9 +46,12 @@ public:
     // interleaved stereo `out` (frames samples; out sized 2 * frames).
     void render(const Atto& base, std::size_t frames, std::vector<float>& out);
 
-    // Development stem export only: when set, render() also writes the music
-    // board's panned share here. The player never sets it; output is unchanged.
+    // Stem export (development tools; the player sets it to record the replay's
+    // effects stem): when set, render() also writes the music board's panned share here; output is unchanged.
     void set_music_tap(std::vector<float>* tap) { music_tap_ = tap; }
+    // The music board keeps running (time, state) but can be left out of the mix.
+    void set_music_muted(bool muted) { music_muted_ = muted; }
+    bool music_muted() const { return music_muted_; }
 
     int active_voices() const;
     uint64_t dropped_played() const { return dropped_played_; }
@@ -72,6 +75,7 @@ private:
     uint64_t dropped_played_{}, steals_{}, clock_{}, boards_rendered_{}, allocations_{};
     std::string fault_;
     std::vector<float>* music_tap_{};
+    bool music_muted_ = false;
 };
 
 }  // namespace stv::snd

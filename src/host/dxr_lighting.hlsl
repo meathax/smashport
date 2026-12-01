@@ -161,8 +161,32 @@ float shadowRay(float3 P, float3 N, float3 target, uint self, uint occluders) {
     float len = max(length(d), 1e-3);
     return visibility(P + N * .35, d / len, len - .5, self, occluders);
 }
+// Shadow budget: a light whose unshadowed share of this receiver's light is
+// small cannot cast a visible shadow there. Below ShadowSkip of the total it
+// takes no shadow rays; below ShadowHard one hard ray instead of the area set.
+static const float ShadowSkip = .04, ShadowHard = .15;
+static const float3 Luma = float3(.2126, .7152, .0722);
+float lightWeight(uint i, float3 P, float3 N, float gloss, float shine) {
+    Light L = lights[i];
+    float3 delta = L.pos.xyz - P;
+    float dist = max(length(delta), .25);
+    float3 dir = delta / dist;
+    float x = dist / L.pos.w;
+    if (x >= 1) return 0;
+    float x2 = x * x, win = saturate(1 - x2 * x2);
+    float att = L.color.w * win * win / (1 + x2 * 5);
+    if (L.dir.w > -1) att *= smoothstep(L.dir.w, L.shape.x, dot(-dir, L.dir.xyz));
+    float wrap = saturate((dot(N, dir) + .12) / 1.12);
+    float s = gloss * pow(saturate(dot(N, normalize(dir + ViewDir))), shine);
+    return att * (wrap + s) * dot(L.color.rgb, Luma);
+}
+float lightBudget(uint first, uint limit, float3 P, float3 N, float gloss, float shine) {
+    float total = 0;
+    for (uint i = first; i < limit; ++i) total += lightWeight(i, P, N, gloss, shine);
+    return total;
+}
 void shadeLight(uint i, float3 P, float3 N, uint self, float gloss, float shine, float2 seed,
-                float time, uint occluders, inout float3 diffuse, inout float3 spec) {
+                float time, uint occluders, float budget, inout float3 diffuse, inout float3 spec) {
     Light L = lights[i];
     float3 delta = L.pos.xyz - P;
     float dist = max(length(delta), .25);
@@ -178,10 +202,13 @@ void shadeLight(uint i, float3 P, float3 N, uint self, float gloss, float shine,
     float wrap = saturate((dot(N, dir) + .12) / 1.12);
     float s = gloss * pow(saturate(dot(N, normalize(dir + ViewDir))), shine);
     if (att * (wrap + s) < .0025) return;
+    const float share = att * (wrap + s) * dot(L.color.rgb, Luma);
     uint pattern = uint(L.shape.z);
     if (pattern) att *= gobo(pattern, P, L, time);
     float vis = 1;
     uint samples = min(uint(L.shape.w), 3u);
+    if (share < ShadowSkip * budget) samples = 0;
+    else if (share < ShadowHard * budget) samples = min(samples, 1u);
     if (samples) {
         float3 t1 = normalize(cross(dir, abs(dir.z) < .95 ? float3(0, 0, 1) : float3(1, 0, 0)));
         float3 t2 = cross(dir, t1);
@@ -196,18 +223,20 @@ void shadeLight(uint i, float3 P, float3 N, uint self, float gloss, float shine,
             // Contact hardening: a blocker touching the receiver (the feet) gives a
             // crisp shadow, a distant one a soft penumbra. Wholly clear centre rays
             // keep the full radius so penumbra edges are still found.
+            // The contact-hardening ray to the light centre is also the first
+            // visibility sample (it used to be traced in addition to the rim).
             float3 toL = L.pos.xyz - P;
             float bt = blockerT(P + N * .35, normalize(toL), length(toL) - .5, self, occluders);
             if (bt >= 0) radius *= lerp(.12, 1., saturate((bt - 2.) / 26.));
             static const uint order[8] = {7, 3, 5, 1, 6, 2, 4, 0};
-            float sum = 0;
+            float sum = bt < 0 ? 1 : 0;
             uint k = 0;
-            for (; k < samples; ++k)
+            for (; k + 1 < samples; ++k)
                 sum += shadowRay(P, N, L.pos.xyz + diskOffset(order[k], rot, t1, t2) * radius, self, occluders);
-            if (sum > 0 && sum < float(samples))
+            if (sum > 0 && sum < float(k + 1))
                 for (; k < 8; ++k)
                     sum += shadowRay(P, N, L.pos.xyz + diskOffset(order[k], rot, t1, t2) * radius, self, occluders);
-            vis = sum / float(k);
+            vis = sum / float(k + 1);
         }
     }
     diffuse += L.color.rgb * att * wrap * vis;
@@ -289,9 +318,28 @@ float3 inscatter(float2 pixel) {
     uint steps = uint(fog.z);
     float jitter = hash2(floor(pixel * .5) + world.xy * .5 + 41.7);
     float3 sum = 0;
+    float weight = 0;
     for (uint s = 0; s < steps; ++s) {
-        float z = (float(s) + jitter) / float(steps) * fog.y;
+        float h = (float(s) + jitter) / float(steps);
+        float z = h * fog.y;
+        // Exponential height fog: the haze pools on the floor and thins
+        // smoothly upward, and the eye ray loses a little light to the denser
+        // air it crosses on the way down, so beams fade out instead of ending.
+        float w = exp(-2.4 * h) * exp(-.35 * (1 - h));
+        weight += w;
         float3 P = float3(pixel.x, pixel.y + z, z);
+        // Shadow budget for this sample: weak beams add their light unshadowed.
+        float stepTotal = 0;
+        for (uint j = first; j < limit; ++j) {
+            Light L = lights[j];
+            float3 d = L.pos.xyz - P;
+            float dist = max(length(d), .5), x = dist / L.pos.w;
+            if (x >= 1) continue;
+            float x2 = x * x, win = saturate(1 - x2 * x2);
+            float att = L.color.w * win * win / (1 + x2 * 5);
+            if (L.dir.w > -1) att *= smoothstep(L.dir.w, L.shape.x, dot(-d / dist, L.dir.xyz));
+            stepTotal += att * dot(L.color.rgb, Luma);
+        }
         for (uint i = first; i < limit; ++i) {
             Light L = lights[i];
             float3 d = L.pos.xyz - P;
@@ -308,12 +356,14 @@ float3 inscatter(float2 pixel) {
             const float g = .35;
             float c = dot(-dir, ViewDir);
             float phase = (1 - g * g) / pow(max(1 + g * g - 2 * g * c, 1e-3), 1.5);
-            sum += L.color.rgb * att * phase * visibility(P, dir, dist - .5, NoSelf, occluders);
+            float lit = att * dot(L.color.rgb, Luma) < ShadowHard * stepTotal ? 1. : visibility(P, dir, dist - .5, NoSelf, occluders);
+            sum += L.color.rgb * (att * phase * w) * lit;
         }
     }
     bool old = first > 0;
     float4 e = old ? previousExposure : exposure;
-    return sum / max(float(steps), 1.) * e.x * (old ? previousBalance.rgb : balance.rgb);
+    // Normalised to the mean weight so overall brightness stays where it was.
+    return sum / max(weight, 1e-3) * e.x * (old ? previousBalance.rgb : balance.rgb);
 }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -353,8 +403,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         backgroundOccluders &= ~1u;
     float ao = occlusion(P, N, NoSelf, seed, roomTone.y, backgroundOccluders);
     float3 diffuse = 0, spec = 0;
+    const float groundBudget = lightBudget(first, limit, P, N, roomAmbient.w, 22);
     for (uint i = first; i < limit; ++i)
-        shadeLight(i, P, N, NoSelf, roomAmbient.w, 22, seed, lightTime, backgroundOccluders, diffuse, spec);
+        shadeLight(i, P, N, NoSelf, roomAmbient.w, 22, seed, lightTime, backgroundOccluders, groundBudget, diffuse, spec);
     float3 match = toneMatch(pixel, roomFloor, N, departing ? previousExposure : exposure,
                              departing ? previousBalance : balance);
     float chroma = departing ? previousExposure.w : exposure.w;
@@ -436,8 +487,9 @@ void main(uint3 id : SV_DispatchThreadID) {
                           bossFlesh ? .58 : material == 4 ? .18 : .38;
             float shine = polished ? (material == 2 ? 24 : 18) :
                           bossFlesh ? 11 : material == 4 ? 5 : 8;
+            const float actorBudget = lightBudget(first, limit, Pa + Na * .2, Na, gloss, shine);
             for (uint i = first; i < limit; ++i)
-                shadeLight(i, Pa + Na * .2, Na, a, gloss, shine, seed, lightTime, occluders, diff, actorSpec);
+                shadeLight(i, Pa + Na * .2, Na, a, gloss, shine, seed, lightTime, occluders, actorBudget, diff, actorSpec);
             float3 base = max(roomAmbient.rgb, roomTone.x);
             // The readable minimum stays in art units after the tone match.
             actorLight = float4(max(keepChroma((base + diff) * actorMatch, chroma), roomTone.x),

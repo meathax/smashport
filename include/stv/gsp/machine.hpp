@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace stv::gsp {
@@ -98,6 +99,51 @@ struct Machine {
     std::shared_ptr<const std::vector<u8>> retail_shadow_pixels;
     // Indexed color and coverage before a blob pixel overwrote the display page.
     std::vector<u16> shadow_underlay, presentation_without_blobs;
+    // Presentation only (uncapped smooth motion; never seen by the game):
+    // vram_tag holds 1 + the object slot of the world sprite that last drew
+    // each VRAM pixel (0 = background art), vram_back the page without those
+    // sprites. Scanout copies both beside presentation_frame. The Y-unit has
+    // one VRAM page drawn ahead of the beam (autoerase clears shown lines), so
+    // motion follows draws, not pages: each object's first blit of a game
+    // frame records where its image actually landed (the unclipped DMA start
+    // plus the camera when its record was queued, i.e. world pixels; animation
+    // anchors are included). The beam races the blitter, so scanout notes
+    // which draw each object's pixels actually came from. When the picture is
+    // complete, presentation_motion[1 + slot] is {dx, dy, frames, age}: the
+    // object's step from its previous picture to the one just shown (pixels),
+    // how many video frames each of its pictures lasts (2+ under slowdown,
+    // when the game updates objects less often than the beam), and video
+    // frames this picture had already been shown before. The display glides
+    // from the previous picture to this one over `frames`.
+    // The step is the mean velocity over up to 4 recent pictures times
+    // `frames`: cels of different widths are re-centred by the game, so one
+    // step can flicker by a pixel or two while the image stays put.
+    // A zero step means not drawn, stale, a new occupant or a teleport.
+    std::vector<u16> vram_tag, vram_back, presentation_tag, presentation_back;
+    // x/y: 16.16 world position (or the camera, in queued_positions);
+    // cx/cy: the camera the record was queued against.
+    struct SlotPosition { s32 x{}, y{}; u64 frame{}; bool valid{}; s16 cx{}, cy{}; };
+    static constexpr int motion_history = 6;
+    std::vector<std::array<SlotPosition, motion_history>> drawn_history;   // per slot, [0] newest
+    std::vector<u64> scanned_draw;      // queue frame of the draw scanned this picture (0 = none)
+    std::vector<u64> shown_draw, shown_since;   // last picture's draw and when it first appeared
+    // The camera the picture just scanned was drawn against (the newest
+    // queued record shown in it). WORLDTLX/Y runs ahead of the beam: the shown
+    // picture lags it by two video frames, more under slowdown. Not valid when
+    // the picture showed no world sprite.
+    struct PictureCamera { int x{}, y{}; u64 frame{}; bool valid{}; } presentation_camera;
+    // Camera at each DCLIPL pass (newest first): the picture camera when no
+    // gliding sprite was shown.
+    std::array<PictureCamera, 8> queue_cameras{};
+    // The camera (WORLDTLX/Y) and frame when DCLIPL queued each display
+    // record: the record's screen position was built against that camera.
+    std::vector<SlotPosition> queued_positions;
+    int dma_start_x{}, dma_start_y{};   // unclipped DMA XSTART/YSTART of the blit in flight
+    // Heap-held (allocated with sprite coverage): machines are often copied on the stack.
+    std::vector<std::array<float, 4>> presentation_motion;   // object_slots + 1 entries
+    u16 dma_object_tag{};
+    void motion_scan_finished();
+    void clear_motion_layer();
     void enable_sprite_coverage();
     u32 vram_w{512};
     u32 vis_extra{0};
@@ -161,10 +207,44 @@ struct Machine {
     // forced when !enhanced. on_variant_pickup is presentation only (pickup
     // notification): player 0/1, Variant id. It must not alter machine state.
     std::uint8_t variant_mode{};
-    std::function<void(int, std::uint8_t)> on_variant_pickup;
+    // Development/test only (never persisted, never set by the player build): every rolled
+    // weapon pickup becomes this variant's pickup type and carries this variant (0 = off).
+    std::uint16_t force_variant{};
+    std::function<void(int, std::uint16_t)> on_variant_pickup;   // Variant id or kBasePickupToast + BasePickup
     // Gameplay owner (src/gsp/variants.cpp). Machine state, serialized by
     // save_state when variants are on or the state is not empty.
     VariantState variants;
+    // Widescreen scoring owner (src/gsp/enhanced.cpp): continues taken this
+    // game, kill chains and the current room's clear-bonus baseline. Machine
+    // state, saved byte-for-byte as an optional trailer only when not empty.
+    struct EnhancedScore {
+        std::array<std::uint8_t, 2> continues{};
+        std::array<std::uint16_t, 2> chain{};      // kills in the current chain
+        std::array<std::uint8_t, 2> room_lives{};  // PLIVES + 1 at wave start; 0 = not in the room
+        std::uint32_t room_budget{};               // ordinary enemies released this room
+        // Bits 0-3 eligible rooms seen this floor, 4-5 money-room target (1-3),
+        // 6 money room active, 8-15 floor marker (season*3 + circuit + 1),
+        // 16-19 season (0 = first run), 20 encore start pending,
+        // 21-25 last eligible wave of this floor (0 = none).
+        std::uint32_t meta{};
+        std::uint64_t room_start{};                // frame_number at wave start; 0 = no open room
+        std::array<std::uint64_t, 2> last_kill{};  // frame_number of the last chained kill
+        bool empty() const {
+            return !continues[0] && !continues[1] && !chain[0] && !chain[1] && !room_lives[0] && !room_lives[1] &&
+                   !room_budget && !meta && !room_start && !last_kill[0] && !last_kill[1];
+        }
+    };
+    static_assert(sizeof(EnhancedScore) == 40 && std::is_trivially_copyable_v<EnhancedScore>);
+    EnhancedScore skill;
+    // Presentation report of the scoring owner for the host show (never saved,
+    // never read by the game): the last paid chain and room-clear breakdown.
+    struct EnhancedReport {
+        std::array<std::uint64_t, 2> chain_frame{};
+        std::array<std::uint16_t, 2> chain_kills{};
+        std::array<std::uint32_t, 2> chain_bonus{}, nodeath{}, fast{}, chain_room{};
+        std::uint64_t clear_frame{}, season_frame{};
+    };
+    EnhancedReport score_report;
     bool variants_active() const { return enhanced && variant_mode != 0; }
     // Retail hook point (tools/gsp2cpp/emit.py). Returns 0 to continue with the
     // retail instruction, otherwise the PC to continue from.
@@ -176,6 +256,50 @@ struct Machine {
     u32 variant_draw_tint(u32 node) const;
     u16 variant_pen(u16 vram_word, u32 tint);
     u32 dma_tint{};             // transient: tint of the DMA record being drawn
+    // Variant pickup emblem (variant_emblems.hpp) for the DMA record being drawn: rows, or null.
+    // Pens are resolved from the record's own palette bank; the frame keeps its retail pens. Only
+    // effects scale with variant_grade(): 1 slow glint; 2 adds stripe pulse and sparks; 3 (very rare)
+    // adds gold pulse, chaser lights, corner twinkle and a spark shower. Flipped icons mirror the emblem.
+    // Returns 0 (not a variant icon), 1 (variant icon without an emblem draw) or 2 (emblem armed).
+    int variant_emblem_begin(u32 node, u16 command, int width, int height, int dx, u32 off, s32 rowbytes, u16 pal);
+    const char* const* dma_emblem{};
+    // Last drawn 19x19 pickup icon per foreground object slot (VRAM words, 0 = transparent) and the
+    // icon of the pickup being collected, for the notification card. Presentation only.
+    int variant_icon_slot(u32 node);
+    bool pickup_icon_for_slot(int k);
+    std::vector<u16> icon_capture;
+    std::vector<u8> icon_capture_ok;
+    int dma_capture_slot{-1};
+    std::array<u32, 19 * 19> pickup_icon{};   // 0xFFRRGGBB opaque, 0 transparent
+    // Missed-pickup vanish (presentation only, never serialized; frame-count driven so replays draw
+    // the same): when the retail icon process deletes an uncollected icon (SEND_ICON HH / prize HHZ
+    // DELOBJ) its last floor image switches off like a TV set, pops and bursts into sparks, drawn
+    // over the displayed lines at the icon's display-page position.
+    struct VanishFx {
+        int page_x{}, page_y{}; u64 start{}; u8 grade{};
+        u16 white{}, gold{}, hot{}, red{};
+        std::array<u16, 19 * 19> pen{};   // 0x8000 | frame pen, 0 = transparent
+    };
+    struct VanishPixel { s16 x, y; u16 pen; };
+    static constexpr u32 kVanishFrames = 40;
+    std::vector<VanishFx> vanish_fx;
+    std::vector<VanishPixel> vanish_now;   // this frame's pixels, display-page coordinates
+    std::vector<int> icon_page_x, icon_page_y;   // last drawn page position per icon slot
+    void variant_icon_vanished(u32 node);
+    void vanish_build_frame();
+    // Test entry: pixels the vanish effects draw this frame (rebuilt from frame_number).
+    const std::vector<VanishPixel>& test_vanish_frame() { vanish_build_frame(); return vanish_now; }
+    bool pickup_icon_valid{};
+    // Test entry to the DMA blitter with a crafted record (tests/test_variants.cpp emblem checks).
+    void test_dma_draw(u16 command, int width, int height, int xpos, int ypos, s32 rowbytes, u32 offset, u16 pal, u16 color) {
+        dma_draw(command, width, height, xpos, ypos, rowbytes, offset, pal, color);
+    }
+    u16 dma_emblem_back{};
+    std::array<u16, 32> dma_emblem_pen{};
+    int dma_emblem_grade{};   // variant_grade() of the armed emblem, 0 = none
+    std::array<u16, 64> dma_glow_bright{};   // pen -> nearest brighter pen of the same bank
+    std::array<bool, 64> dma_glow_red{};   // pen is a stripe red (any pen of that colour)
+    u16 dma_glow_hot{}, dma_glow_gold{}, dma_glow_peach{}, dma_glow_white{}, dma_glow_tint{};   // tint: the variant's own colour
     u64 palette_epoch{1};       // bumps on palette writes; invalidates the pen cache
     struct PenCacheEntry { u64 epoch{}; u32 key{}, tint{}; u16 value{}; };
     std::vector<PenCacheEntry> variant_pen_cache;
@@ -196,7 +320,24 @@ struct Machine {
     // markers, autoerase) but skips writing displayed pixels. Only for frames
     // that are never shown (the unseen power-on boot).
     bool skip_pixels = false;
-    void ww(u32 bitaddr, u16 v);
+    // Host-owned, never saved: render_line keeps every side effect (muzzle
+    // markers, autoerase, motion history) but skips the presentation rows
+    // (presentation_frame / without_blobs / tag / back). Used for a live tick
+    // whose picture is replaced by the run-ahead prediction, which renders the
+    // displayed rows itself. `frame` is still written, so snapshots and the
+    // software fallback stay identical.
+    bool skip_presentation_pixels = false;
+    // Work RAM outside the observed object pool and DCLIPL display queue
+    // (object_pool_base .. kObservedRamEnd) is a plain store: inline it.
+    static constexpr u32 kObservedRamEnd = 0x01074b60u;   // display queue end (static_assert in machine.cpp)
+    void ww(u32 bitaddr, u16 v) {
+        if (bitaddr - 0x01000000u < 0x00100000u && (bitaddr < object_pool_base || bitaddr >= kObservedRamEnd)) {
+            ram[(bitaddr - 0x01000000u) >> 4] = v;
+            return;
+        }
+        ww_slow(bitaddr, v);
+    }
+    void ww_slow(u32 bitaddr, u16 v);
     void note_big_field_quirk(u32 a, int size);
     void fault(const char* what, u32 addr);
 
@@ -242,11 +383,52 @@ private:
 bool enhanced_tank_reaction_parent(const Machine& m);
 bool enhanced_mutoid_lineup_parent(const Machine& m);
 
-// Widescreen continue penalty: subtract this BCD amount from the player's
-// 8-digit BCD PSCORE (player_data + 0x40), clamped at zero. PNEXTREP is not
+// Widescreen KILL_PLYR contact re-test (A8 player, A0 killer); kind 0 is
+// SHORT_PLYR, 1 is SHORT2. True means the hit stands.
+bool enhanced_contact_hit(Machine& m, int kind);
+
+// Widescreen continue penalty on the player's 8-digit BCD PSCORE
+// (player_data + 0x40), clamped at zero. The nth continue of a game costs
+// 15% / 25% / 35% (third and later) of the current score, rounded down to
+// 10,000, between ENHANCED_CONTINUE_PENALTY_BCD and 1,500,000 (one extra-life
+// interval). A join arriving with
+// score 0 (a fresh game) resets the count and pays nothing. PNEXTREP is not
 // touched, so the deduction can never re-award an extra life.
-constexpr u32 ENHANCED_CONTINUE_PENALTY_BCD = 0x00100000u; // 100,000 points
+constexpr u32 ENHANCED_CONTINUE_PENALTY_BCD = 0x00100000u; // 100,000 points minimum
 u32 bcd_sub_clamped(u32 score, u32 amount);
+u32 bcd_to_u32(u32 bcd);
+u32 u32_to_bcd(u32 value);   // value < 100,000,000
+u32 enhanced_continue_penalty_amount(u32 score_bcd, unsigned nth);   // BCD
 void enhanced_continue_penalty(Machine& m, u32 player_data);
+
+// Widescreen kill points: ordinary (non-boss) arenas hold about 2.5x the
+// retail enemies, so each SCRADD2 kill award (A1 BCD, A2 player data) pays
+// two fifths (solo) or one third (co-op, STATUS 3, with 1.3x waves and the
+// retail two-player doubling) of its value, rounded down, while no boss is active.
+// Every kill also extends the player's chain. Prizes, keys, the circuit prize
+// tally and extra-life thresholds remain retail.
+u32 bcd_half(u32 bcd);
+u32 bcd_add_clamped(u32 a, u32 b);
+bool enhanced_kill_points_halved(Machine& m);
+u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data);
+// Chain bonus for a finished chain of `kills` (each kill within 90 frames of
+// the previous one): 100 x (kills - 9) from ten kills, at most 5,000. BCD.
+u32 enhanced_chain_bonus(unsigned kills);
+// ROBO GOTIT after the wave copy (ROBO.ASM:1250): co-op scales the ordinary
+// grunt/robot/orb release counts by 1.3 (robots at most 1023) and the room
+// baseline (start frame, lives, ordinary budget) is recorded.
+void enhanced_wave_start(Machine& m);
+// ENDWAVE DRW_ARW (ENDWAVE.ASM:127), once per cleared room: each player still
+// in the room earns, times the circuit number, 5,000 for no lost life and
+// 10,000 for clearing within 3/4 of par (5,000 within par), par being
+// 30 s + 0.2 s per ordinary enemy; open chains are paid.
+void enhanced_room_clear(Machine& m);
+// Season 2+ (encore): WAVES circuit advance after INC CIRCUIT (CMPI 3,A0 at
+// FFE7E910). Widescreen loops back to circuit 1 with score and lives kept
+// instead of the congratulations/game-over path; each season adds 20% to the
+// ordinary waves and stiffens boss armour. Call with A0 == 3.
+void enhanced_encore(Machine& m);
+unsigned enhanced_season(const Machine& m);
+bool enhanced_money_room(const Machine& m);   // DOUBLE MONEY room: kill awards x2
 
 } // namespace stv::gsp

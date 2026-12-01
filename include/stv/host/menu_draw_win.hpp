@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "arcade_menu_win.hpp"
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <vector>
 #include <utility>
@@ -15,7 +16,8 @@ struct MenuRenderAudit {
 inline MenuRenderAudit draw_pc_menu(HDC dc,int cw,int ch,std::vector<std::string> lines,
                                     const ArcadeMenuFont* arcade=nullptr,
                                     const RECT* requested_panel=nullptr,
-                                    int footer_lines=0) {
+                                    int footer_lines=0,
+                                    const std::function<void(HDC,const std::string&,RECT)>& decorate={}) {
     MenuRenderAudit audit;
     if(cw<96 || ch<96 || lines.empty()) return audit;
     SetBkMode(dc,TRANSPARENT);
@@ -100,6 +102,7 @@ inline MenuRenderAudit draw_pc_menu(HDC dc,int cw,int ch,std::vector<std::string
             auto label=selected?line.substr(2):line;
             while (!label.empty() && label.front()==' ') label.erase(0,1);
             arcade->draw(dc,text,label,i==0,color,paper,i==0||section?DT_CENTER:DT_LEFT);
+            if (decorate && row_visible) decorate(dc,line,text);
             continue;
         }
         // Fit the complete fallback label, including a long help message.
@@ -118,6 +121,7 @@ inline MenuRenderAudit draw_pc_menu(HDC dc,int cw,int ch,std::vector<std::string
         DrawTextA(dc,line.c_str(),int(line.size()),&text,
                   (i==0 || section ? DT_CENTER : DT_LEFT) | DT_SINGLELINE | DT_NOPREFIX);
         RestoreDC(dc,state);
+        if (decorate && row_visible) decorate(dc,line,RECT{bx + 28, y, bx + bw - 28, y + lh});
     }
     RestoreDC(dc, saved_dc);
     SelectObject(dc, previous_font);

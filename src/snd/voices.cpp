@@ -7,7 +7,11 @@ namespace stv::snd {
 
 namespace {
 constexpr int64_t kQuantumAs = Atto::kPerSec / 60;   // MAME default maximum quantum
-constexpr int kMusic = 0, kFirstEffect = 1;
+// Voice 1 is a silent template: reset once at start, it follows the global
+// broadcasts (resets, volume) but never receives a tune and is never mixed.
+// Effect boards are cloned from it; a clone of the music board kept playing
+// the tune (its stop codes do not silence a running tune) on top of the music board.
+constexpr int kMusic = 0, kTemplate = 1, kFirstEffect = 2;
 // A voice that is no longer its channel's current sequence keeps sounding for
 // this long after its last command (natural tails overlap), then is stopped:
 // some retail loops end only because the next sound on the channel replaces them.
@@ -26,6 +30,13 @@ Atto max_atto(const Atto& a, const Atto& b) { return a < b ? b : a; }
 // only this exact range is a fallback, not "bit 31 set".
 constexpr uint32_t kFallbackKey = 0x80000000u;
 bool is_fallback_key(uint32_t key) { return key >= kFallbackKey && key <= kFallbackKey + 3; }
+// Tunes (SOUNDS.ASM TUNE*/BTUNE*/VICMSC/HIMUSC/BUYMSC/ENDTUNE, codes 01-0F)
+// are queued with priority words F2xx/F6xx: logical channel 2, not 3. Channel 3
+// carries the Yamaha effects, the music volume steps and the music-off codes.
+bool is_tune(uint8_t code) { return code >= 0x01 && code <= 0x0f; }
+bool is_music(int channel, uint8_t code) {
+    return ((channel == 2 || channel == 3) && is_tune(code)) || (channel == 3 && (code == 0x40 || code == 0x7e));
+}
 bool is_volume(uint8_t code) { return (code >= 0x20 && code <= 0x2f) || (code >= 0x60 && code <= 0x6f) || code == 0x7f; }
 }  // namespace
 
@@ -120,6 +131,9 @@ bool VoiceBank::start(const Board& primary, const Mixer& primary_mixer, const At
         v.h.base = v.h.target = v.h.limit = base;
         v.playing = true;
     }
+    // SNDRES and its release: the template boots to an idle, silent board.
+    voices_[kTemplate]->b.main_sound_write(base, uint16_t(0xfe00));
+    voices_[kTemplate]->b.main_sound_write(base, uint16_t(0xffff));
     for (auto& k : channel_key_) k = 0;
     last_route_ = nullptr;
     last_broadcast_ = after_reset_ = false;
@@ -166,9 +180,9 @@ VoiceBank::Voice* VoiceBank::voice_for(uint32_t key, int channel, const Atto& t)
     if (!v) return nullptr;
     if (!free_voice) ++steals_;
     ++allocations_;
-    // Start from the music board (same time, same global volume state) without
-    // its queued music commands, then silence it: a new, aligned, idle board.
-    const Voice& music = *voices_[kMusic];
+    // Start from the silent template (same time, same global volume state)
+    // without its queued commands, then silence it: a new, aligned, idle board.
+    const Voice& music = *voices_[kTemplate];
     v->copy_from(music);
     v->b.q.erase(std::remove_if(v->b.q.begin(), v->b.q.end(),
                                 [](const Board::Event& e) { return e.kind == Board::kSyncWrite; }),
@@ -218,7 +232,7 @@ void VoiceBank::sound_write(const Atto& t, int channel, uint16_t data) {
     last_route_ = nullptr;
     last_broadcast_ = code == 0x00 || (channel == 3 && is_volume(code));
     if (last_broadcast_) { broadcast(t, data, true); return; }
-    if (channel == 3) { last_route_ = voices_[kMusic].get(); send(*last_route_, t, data); return; }
+    if (is_music(channel, code)) { last_route_ = voices_[kMusic].get(); send(*last_route_, t, data); return; }
     const uint32_t key = channel_key_[channel] ? channel_key_[channel] : kFallbackKey | uint32_t(channel);
     last_route_ = voice_for(key, channel, t);
     if (last_route_) send(*last_route_, t, data);
@@ -251,8 +265,13 @@ void VoiceBank::sound_dropped(const Atto& t, const std::vector<uint16_t>& words,
     if (voices_.empty() || words.empty() || words[0] < 0xf000) return;
     const int channel = (words[0] >> 8) & 3;
     if (channel == 3) return;                         // music decisions stay with the game
-    for (uint16_t w : words)
+    for (uint16_t w : words) {
         if (w >= 0x4000 && w < 0xf000 && (w & 0xff) == 0x00) return;   // global stop: not a sound
+        // A tune (channel 2, codes 01-0F) the driver dropped is not replayed on
+        // an effect board: the music board owns the tunes, and a second copy
+        // would double the tune.
+        if (w >= 0x4000 && w < 0xf000 && is_tune(uint8_t(w))) return;
+    }
     Voice* v = voice_for(table, channel, t);
     if (!v) return;
     v->seq = words;
@@ -298,11 +317,11 @@ void VoiceBank::render(const Atto& base, std::size_t frames, std::vector<float>&
         float lo = 0.0f, hi = 0.0f;
         const float gl = std::min(1.0f, 1.0f - v.pan), gr = std::min(1.0f, 1.0f + v.pan);
         if (!v.dc_set && n) { v.dc = v.buf[0]; v.dc_set = true; }   // start at its level: no click
+        const bool silent = (music_muted_ && int(i) == kMusic) || int(i) == kTemplate;   // muted music / template
         for (std::size_t k = 0; k < n; ++k) {
             v.dc += 0.00065f * (v.buf[k] - v.dc);         // ~5 Hz tracking
             const float s = v.buf[k] - v.dc;
-            out[2 * k] += s * gl;
-            out[2 * k + 1] += s * gr;
+            if (!silent) { out[2 * k] += s * gl; out[2 * k + 1] += s * gr; }
             if (music_tap_ && int(i) == kMusic) { (*music_tap_)[2 * k] += s * gl; (*music_tap_)[2 * k + 1] += s * gr; }
             if (k == 0) lo = hi = s;
             lo = std::min(lo, s);

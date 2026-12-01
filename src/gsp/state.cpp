@@ -14,6 +14,8 @@ namespace {
 constexpr char kMagic[8] = {'S', 'T', 'V', 'M', 'S', '0', '0', '3'};   // 003: original/native data images and latched scene width
 // Optional enhanced trailer: weapon/power-up variant state (VariantState, version-checked).
 constexpr char kVariantTag[4] = {'V', 'A', 'R', '1'};
+// Optional enhanced trailer: Widescreen scoring owner (Machine::EnhancedScore, non-empty only).
+constexpr char kSkillTag[4] = {'S', 'K', 'L', '1'};
 static_assert(std::is_trivially_copyable_v<VariantState>);
 
 struct Out {
@@ -76,6 +78,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         o.pod(aim_inputs); o.pod(shot_aim); o.pod(shot_muzzles); o.pod(move_inputs);
         // Variants off and never used: the snapshot keeps its previous layout.
         if (variant_mode || !variant_state_empty()) { o.raw(kVariantTag, sizeof kVariantTag); o.pod(variants); }
+        if (!skill.empty()) { o.raw(kSkillTag, sizeof kSkillTag); o.pod(skill); }
     }
 }
 
@@ -104,6 +107,11 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.at += sizeof kVariantTag;
                 i.pod(staged.variants);
                 if (i.ok && staged.variants.version != VariantState::kVersion) return false;
+            }
+            if (i.ok && in.size() - i.at >= sizeof kSkillTag + sizeof staged.skill &&
+                std::memcmp(in.data() + i.at, kSkillTag, sizeof kSkillTag) == 0) {
+                i.at += sizeof kSkillTag;
+                i.pod(staged.skill);
             }
             // Older widescreen snapshots appended two 12-byte movement records.
             if (i.ok && in.size() - i.at == 24) i.at += 24;
@@ -137,11 +145,15 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         move_inputs=staged.move_inputs;
         aim_inputs=staged.aim_inputs; shot_aim=staged.shot_aim; shot_muzzles=staged.shot_muzzles;
         variants=staged.variants;
+        skill=staged.skill;
         sprite_coverage.swap(staged.sprite_coverage);
         display_queue_coverage.swap(staged.display_queue_coverage);
         presentation_frame.swap(staged.presentation_frame);
         shadow_underlay.swap(staged.shadow_underlay);
         presentation_without_blobs.swap(staged.presentation_without_blobs);
+        vram_tag.swap(staged.vram_tag); vram_back.swap(staged.vram_back);
+        presentation_tag.swap(staged.presentation_tag); presentation_back.swap(staged.presentation_back);
+        clear_motion_layer();
         pc = next_pc;
         run_until_cycle = ~0ull;
         return true;

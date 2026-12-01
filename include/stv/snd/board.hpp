@@ -89,6 +89,11 @@ struct Board {
     Mixer* mixer{};
     Hc55516 cvsd;
     uint64_t ym_samples{};
+    // Host-owned, never saved: false only on a throwaway prediction fork whose
+    // YM state is re-copied from the live board before every use. Sample output
+    // has no feedback to the sound CPU (status = busy + timer flags, both driven
+    // by the interface callbacks), so the fork only advances the sample index.
+    bool ym_output{true};
     void ym_update(const Atto& t);                   // sound_stream::update() to time t
 
     // bus

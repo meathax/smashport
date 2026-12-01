@@ -2,13 +2,22 @@
 
 #include "stv/host/pad.hpp"
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace stv::host {
 struct AnalogPad {
     PadSnapshot state;
     int lx{}, ly{}, rx{}, ry{};
+};
+
+// Hotplug and power events for the host's notice line, in the order they happened.
+struct PadNotice {
+    enum class Kind { Connected, Disconnected, BatteryLow } kind;
+    int slot = 0;
+    std::string name;
 };
 
 // Hold devices by instance ID so disconnecting P1 does not renumber P2.
@@ -39,27 +48,50 @@ public:
         if (!ready_) return;
         SDL_UpdateGamepads();
         SDL_UpdateJoysticks();
-        for (auto& device : devices_) {
+        for (int n = 0; n < 2; ++n) {
+            auto& device = devices_[n];
             const bool alive = device.pad ? SDL_GamepadConnected(device.pad)
                              : device.joystick ? SDL_JoystickConnected(device.joystick) : true;
-            if (!alive) close(device);
+            if (!alive) { notices_.push_back({PadNotice::Kind::Disconnected, n, device.name}); close(device); }
         }
+        check_battery();
         if (devices_[0].id && devices_[1].id) return;
         int count = 0;
         auto* ids = SDL_GetJoysticks(&count);
         for (int i = 0; ids && i < count; ++i) {
             if (devices_[0].id == ids[i] || devices_[1].id == ids[i]) continue;
-            auto& slot = devices_[0].id ? devices_[1] : devices_[0];
+            // Wheels, pedals and sensors are probed once, not reopened on every poll.
+            if (std::find(rejected_.begin(), rejected_.end(), ids[i]) != rejected_.end()) continue;
+            // SDL can carry a gamepad mapping for a wheel or flight stick; those never take a pad slot.
+            const auto type = SDL_GetJoystickTypeForID(ids[i]);
+            if (type == SDL_JOYSTICK_TYPE_WHEEL || type == SDL_JOYSTICK_TYPE_FLIGHT_STICK ||
+                type == SDL_JOYSTICK_TYPE_THROTTLE) { rejected_.push_back(ids[i]); continue; }
+            const int n = devices_[0].id ? 1 : 0;
+            auto& slot = devices_[n];
             if (SDL_IsGamepad(ids[i])) {
-                if ((slot.pad = SDL_OpenGamepad(ids[i]))) slot.id = ids[i];
+                if ((slot.pad = SDL_OpenGamepad(ids[i]))) {
+                    slot.id = ids[i];
+                    // Lights the matching player LED on Xbox, PlayStation and Switch pads.
+                    SDL_SetGamepadPlayerIndex(slot.pad, n);
+                    const char* name = SDL_GetGamepadName(slot.pad);
+                    slot.name = name ? name : "";
+                }
             } else if (auto* joystick = SDL_OpenJoystick(ids[i])) {
-                if (generic_pad(joystick)) { slot.joystick = joystick; slot.id = ids[i]; }
-                else SDL_CloseJoystick(joystick); // wheels, pedals, sensors: not a pad
+                if (generic_pad(joystick)) {
+                    slot.joystick = joystick; slot.id = ids[i];
+                    SDL_SetJoystickPlayerIndex(joystick, n);
+                    const char* name = SDL_GetJoystickName(joystick);
+                    slot.name = name ? name : "";
+                } else { SDL_CloseJoystick(joystick); rejected_.push_back(ids[i]); }
             }
+            if (slot.id) notices_.push_back({PadNotice::Kind::Connected, n, slot.name});
             if (devices_[0].id && devices_[1].id) break;
         }
         SDL_free(ids);
     }
+
+    std::vector<PadNotice> take_notices() { return std::exchange(notices_, {}); }
+    bool connected(int slot) const { return devices_[slot].id != 0; }
 
     AnalogPad read(int slot) const {
         const auto& device = devices_[slot];
@@ -89,7 +121,25 @@ private:
         SDL_JoystickID id = 0;
         SDL_Gamepad* pad = nullptr;
         SDL_Joystick* joystick = nullptr;
+        std::string name;
+        bool battery_warned = false;
     };
+    // A wireless pad at or below 15% charge is reported once per connection;
+    // polled about every 4 s (refresh runs at the 125 Hz pad rate).
+    void check_battery() {
+        if (++battery_tick_ < 500) return;
+        battery_tick_ = 0;
+        for (int n = 0; n < 2; ++n) {
+            auto& device = devices_[n];
+            SDL_Joystick* joystick = device.pad ? SDL_GetGamepadJoystick(device.pad) : device.joystick;
+            if (!joystick || device.battery_warned) continue;
+            int percent = -1;
+            if (SDL_GetJoystickPowerInfo(joystick, &percent) == SDL_POWERSTATE_ON_BATTERY && percent >= 0 && percent <= 15) {
+                device.battery_warned = true;
+                notices_.push_back({PadNotice::Kind::BatteryLow, n, device.name});
+            }
+        }
+    }
     static void close(Device& device) {
         if (device.pad) SDL_CloseGamepad(device.pad);
         if (device.joystick) SDL_CloseJoystick(device.joystick);
@@ -153,5 +203,8 @@ private:
 
     bool ready_;
     std::array<Device, 2> devices_{};
+    std::vector<SDL_JoystickID> rejected_;
+    std::vector<PadNotice> notices_;
+    int battery_tick_ = 0;
 };
 } // namespace stv::host

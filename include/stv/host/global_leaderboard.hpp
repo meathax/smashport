@@ -55,10 +55,14 @@ public:
 // ---------------------------------------------------------------- navigation
 // The Widescreen board is derived from the ruleset ("wide" + kWidescreenRuleset),
 // so a ruleset bump moves to a fresh board automatically; the Worker accepts
-// any "wideN" whose replay proof carries ruleset N. Ruleset 5 ("wide5") is the
-// 28 November pressure rebalance. Retired "wide" (v1.0.0-v1.0.4), "wide2"
-// (v1.0.5-v1.0.8), "wide3" (crowd rebalance) and "wide4" (always-on variants)
-// keep earlier scores.
+// any "wideN" whose replay proof carries ruleset N. Ruleset 12 ("wide12": the
+// DOUBLE MONEY room re-rolls per floor and game) follows ruleset 11 ("wide11":
+// retail extra-man drops), which follows ruleset 10 ("wide10": money rooms,
+// later chaser, encore seasons) follows ruleset 9 ("wide9"), the
+// 29 November rebalance with weapons/power-ups spaced further apart ("wide8": the same without it). Retired "wide" (v1.0.0-v1.0.4), "wide2"
+// (v1.0.5-v1.0.8), "wide3" (crowd rebalance), "wide4" (always-on variants),
+// "wide5" (pressure rebalance), "wide6" (equal drops) and "wide7" (final
+// pressure pass, retail kill points) keep earlier scores.
 struct LeaderboardBoardName { char text[8]; };
 constexpr LeaderboardBoardName widescreen_board_name(unsigned ruleset) {
     LeaderboardBoardName b{{'w', 'i', 'd', 'e'}};

@@ -55,6 +55,14 @@ struct LobbyRoom {
     std::uint64_t last_seen_ms = 0;
 };
 
+// Main-menu view of the public directory: how many shows are live and how many
+// of them have a seat this build can take. Off = no online service in this build.
+struct OnlineCensus {
+    enum class State { Off, Connecting, Live, Offline };
+    State state = State::Off;
+    int games = 0, open = 0;
+};
+
 struct LobbyMember {
     std::uint64_t id = 0;
     std::string name;
@@ -85,6 +93,10 @@ public:
     static constexpr std::size_t kMaximumPacket = 160;
     static constexpr std::uint64_t kRoomExpiryMs = 3000;
     static constexpr std::uint64_t kPeerExpiryMs = 3000;
+    // Once the game runs, a window drag, Wi-Fi roam or relay recovery can silence
+    // the control channel for seconds while rollback holds the game; only an
+    // explicit LEAVE or a longer silence ends a running match (LAN and internet).
+    static constexpr std::uint64_t kPlayingExpiryMs = 10000;
     static constexpr std::uint64_t kJoinTimeoutMs = 5000;
     static constexpr std::uint64_t kStartTimeoutMs = 10000;
 
@@ -112,6 +124,7 @@ public:
     bool hosting() const { return host_; }
     bool can_start() const;
     const std::string& local_name() const { return config_.name; }
+    const LobbyIdentity& identity() const { return config_.identity; }
     const std::vector<LobbyRoom>& rooms() const { return rooms_; }
     const std::string& peer_name() const { return peer_name_; }
     std::vector<LobbyMember> members() const;
@@ -141,6 +154,7 @@ private:
     void fail_peer(const char* why);
     void offer_handoff();
     void queue(LobbyAddress to, std::vector<std::uint8_t> bytes);
+    void sort_rooms();
 
     LobbyConfig config_;
     LobbyState state_ = LobbyState::Idle;

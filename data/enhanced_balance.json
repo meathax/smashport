@@ -1,1 +1,213 @@
-{"economy": {"credit_price": "retail", "bonus_and_score_values": "retail", "extra_life_thresholds": "retail", "icon_cadence_and_type_weights": "Live Widescreen scenes only: wait between pickups 140 -> 120 ticks and empty-roll wait 240 -> 180 ticks. Every ordinary (non-boss) room table gives two of its twenty slots to the grenade gun, taken from shoes while more than one remains and otherwise from the most numerous of blades, helper, ring and smart bomb. Spray, bubble, non-stop, key and extra-life weights and boss tables remain retail.", "prize_values": "retail", "continue_penalty": "Live Widescreen only: each continue (a player re-entering with a retained score) deducts 100,000 points (BCD), never below zero. Extra-life thresholds (PNEXTREP) are untouched, so a deduction cannot re-award a life. Classic retains retail.", "weapon_damage_and_duration": "Special weapon charges per segment: spray, grenade and non-stop x2, bubble x1.6, rounded. Bubble flight bounds 7 and 24 ticks. Blades sweep wider after contact and detach on hit seven.", "rationale": "Increased eligible enemy totals and faster releases provide more encounters and scoring opportunities with longer pickup collection windows for ordinary and boss arenas."}, "hooks": [{"pc": "0xffef86d0", "instruction_sha256": "c7bb16483a201e57358a0efcef8ac648e7b0140f6ba2109f9d9db5cd374ceebb", "operands_sha256": "d6165835b2cff69eb20ebc52ab6c5b278f1665f6ba340ae795b7cb6ffcddb398", "policy": "mutoid_lineup_parent"}, {"pc": "0xffef2ec0", "instruction_sha256": "cdac437e5333553885a85432a5846b30200cf93843813704f2910085f0dea9c2", "operands_sha256": "041d7a2527e1d358c650a878f656d44221d8fe3eb194810769328c1a7474b962", "policy": "mutoid_jerk_replan"}, {"pc": "0xfff02aa0", "instruction_sha256": "201678486005c2aec5a63223aca8130d1cf415b62c5b72d0cec6399e97b8e32c", "operands_sha256": "8e2cc6c227f1e6d28913508fa27fb644c68af144580292168ef152356cdc5bd5", "policy": "mutoid_wall_action"}, {"pc": "0xffee1500", "instruction_sha256": "14be9ddd22193b05fa0163a96e661ffbb20185129dd9a137127dedea98f3f4bb", "operands_sha256": "e49dec325b42582750206056e49b5bdcdd799f2ce467fd3a1cd120ab804e199c", "policy": "tank_reaction_parent"}, {"pc": "0xfff3cfd0", "instruction_sha256": "c8afcc998392db9d80b7810c805166579ec32b39e71bdd34bcc2cabace44efdc", "operands_sha256": "c0131ce235f66eca417211818136d2c4b8dd45b86a38ec927ef5c2cfc2d1d6b0", "policy": "coop_cobra_threshold"}, {"pc": "0xfff3d060", "instruction_sha256": "9394a0f793abe29b5468478b915461f071ecfc98a4320ef74598810630896404", "operands_sha256": "ddd18f4dfd3dd1ce0126e174b3aed9a142d8d01a0424ab060d31070490c70a17", "policy": "solo_cobra_threshold"}, {"pc": "0xffe08070", "instruction_sha256": "e954af48736e370a46c14e7bf4c91539fc2915b9e3242f5ea4d156f8dbcf7267", "operands_sha256": "e00d1190310a2f436caae1a7c8f9cd232821e144c2c7b719e992c517059b772c", "policy": "franim_enhanced_script"}, {"pc": "0xffea2b20", "instruction_sha256": "c8edaddc9ae0b8dbef00dea373a3c0ba4e4c17fa8401f5e3ca897768c34e899e", "operands_sha256": "5ad0f898cb14506cf4ce1837fb1b5f943c2de5e6bbeb7daea6097aa978922c32", "policy": "continue_score_penalty", "player_data": "0x01086220"}, {"pc": "0xffea1680", "instruction_sha256": "83f087a67c104a991d52f8fd0c743e788aa5c295b019a6a28d76f393831f09f8", "operands_sha256": "e3d7ea16d383e64ec386c8fc82ff9394383298bb6ab84ed575efb5f922584875", "policy": "continue_score_penalty", "player_data": "0x010863e0"}]}
+{
+  "note": "Enemy motion and boss acceleration remain retail. Player movement is 7/5; player fire cadence is 6 ticks (non-stop 7, bubble retail 2). Widescreen ramps ordinary populations within each circuit (29 November 2026: 210->320%, 300->390%, 340->420%; co-op waves x1.3) and keeps the weapons-pass release rates and concurrent limits. Cobra finishing thresholds are retail and bosses absorb every 4th player-shot contact (every 3rd in co-op); Mutoid/tank ownership fixes are retained. Enemy-to-player kills use fair contact: the killer's drawn rectangle inset by an eighth per side and a centred player band.",
+  "economy": {
+    "credit_price": "retail",
+    "bonus_and_score_values": "Live Widescreen ordinary arenas (BOSSON clear): enemy kill awards through SCRADD2 pay two fifths of their BCD value (co-op one third, with 1.3x co-op waves and the retail two-player doubling), rounded down. Skill rewards: chains of 10+ kills (90-frame window) pay 100 per kill past nine (max 5,000); each cleared room pays, times the circuit number, 5,000 for no lost life and 10,000 for a clear within 3/4 of par (5,000 within par; par 30 s + 0.2 s per ordinary enemy). Prize pickups, keys, the circuit prize tally, boss-room kills and extra-life thresholds remain retail. Classic retains retail.",
+    "extra_life_thresholds": "retail",
+    "icon_cadence_and_type_weights": "Live Widescreen scenes only: weapons and power-ups are spaced 25% further apart (29 November 2026): wait between pickups 140 -> 163 ticks and empty-roll wait 240 -> 263 ticks. Every ordinary (non-boss) room table gives one of its twenty slots to the grenade gun, taken from shoes while more than one remains and otherwise from the most numerous of blades, helper, ring and smart bomb. The ten pickup families and their variants keep equal rates; prizes, cash, keys and boss tables remain retail.",
+    "prize_values": "retail",
+    "continue_penalty": "Live Widescreen only: the nth continue of a game deducts 15% / 25% / 35% (third and later) of the player's score, rounded down to 10,000, at least 100,000 and at most 1,500,000, never below zero. A join with score 0 (fresh game) resets the count. Extra-life thresholds (PNEXTREP) are untouched, so a deduction cannot re-award a life. Classic retains retail.",
+    "weapon_damage_and_duration": "Special weapon charges per segment: spray, grenade and non-stop x1.5, bubble x1.25, rounded (29 November 2026). Bosses absorb every 4th player-shot contact (every 3rd in co-op). Variant ammo, durations and blast counts as WEAPON_VARIANTS.md.",
+    "rationale": "Increased eligible enemy totals and faster releases provide more encounters and scoring opportunities with longer pickup collection windows for ordinary and boss arenas."
+  },
+  "hooks": [
+    {
+      "pc": "0xffef86d0",
+      "instruction": "MOVE *A13({W1}),A8,1",
+      "operands": [["DISP", "A13", 256], ["R", "A8", null], ["K", null, 1]],
+      "policy": "mutoid_lineup_parent",
+      "role": "Explosion loop: restore the caller and continue its effects when MUTPTR no longer owns the original Mutoid body. Classic retains the retail path."
+    },
+    {
+      "pc": "0xffef2ec0",
+      "instruction": "MOVE A11,*A8({W1}),1",
+      "operands": [["R", "A11", null], ["DISP", "A8", 64], ["K", null, 1]],
+      "policy": "mutoid_jerk_replan",
+      "role": "SKPLYR jerk release: after the jerk clears the tank velocity, expire the MDN/MUP timer so Mutoid chooses a new action instead of standing still against a wall. Classic retains the retail path."
+    },
+    {
+      "pc": "0xfff02aa0",
+      "instruction": "MOVB A0,@{L1}",
+      "operands": [["R", "A0", null], ["ABS", null, 17772088]],
+      "policy": "mutoid_wall_action",
+      "role": "GET_ST MACTION store: do not send the tank down into the bottom wall or up into the top wall (the retail MDN/MUP limits, WORLDTLY+170 and +40, with an 8 pixel margin); turn that action around. Classic retains the retail path."
+    },
+    {
+      "pc": "0xffee1500",
+      "instruction": "MOVE *A9({W1}),A0,0",
+      "operands": [["DISP", "A9", 304], ["R", "A0", null], ["K", null, 0]],
+      "policy": "tank_reaction_parent",
+      "role": "MODS wake: retire a delayed tank helper when its parent slot or object has been released or reused. Classic retains the retail path."
+    },
+    {
+      "pc": "0xffe08070",
+      "instruction": "CMPI {~L1},A9",
+      "operands": [["IMM", null, 4292870144], ["R", "A9", null]],
+      "policy": "franim_enhanced_script",
+      "role": "FRANIM script guard (UTIL.ASM:1387). Widescreen player shoot scripts are copied into native enhancement data with shorter frame durations; compare such a pointer as its original ROM address so the guard, flags and cycles match retail. Classic never holds enhancement pointers."
+    },
+    {
+      "pc": "0xffea2b20",
+      "instruction": "MOVB @{L1},A0",
+      "operands": [["ABS", null, 17754128], ["R", "A0", null]],
+      "policy": "continue_score_penalty",
+      "player_data": "0x01086220",
+      "role": "P1GAMEDI entry (ROBOATT.ASM:1863), reached once per P1 buy-in/continue after the retail score retain/clear decision. Deduct the Widescreen continue penalty from P1 PSCORE before the retail instruction; flags, registers and cycles unchanged. A fresh join arrives with score 0 and is unaffected. Classic retains the retail path."
+    },
+    {
+      "pc": "0xffea1680",
+      "instruction": "MOVE @{L1},A0,0",
+      "operands": [["ABS", null, 17684448], ["R", "A0", null], ["K", null, 0]],
+      "policy": "continue_score_penalty",
+      "player_data": "0x010863e0",
+      "role": "P2GAMEDI entry (ROBOATT.ASM:1600), the P2 counterpart of the P1GAMEDI continue penalty hook. Classic retains the retail path."
+    },
+    {
+      "pc": "0xffe55030",
+      "instruction": "MOVE *A8({W1}),A7,0",
+      "operands": [["DISP", "A8", 144], ["R", "A7", null], ["K", null, 0]],
+      "policy": "fair_contact_box",
+      "kind": 0,
+      "hit_pc": "0xffe55410",
+      "miss_pc": "0xffe55430",
+      "role": "SHORT_PLYR entry (COLL2.ASM:247), reached only from KILL_PLYR after the full-box ColLists overlap. Widescreen combat replaces the retail re-test: the killer keeps its visible rectangle (true ISIZEX, FLIPH-aware, no 4-pixel alignment pad, no inclusive edge) inset by max(1,size/8) per side unless it is already PIXSCAN-tested; the player keeps the retail per-type Y band and a centred X band of its visible width inset by width/4. Returns through the retail SETC/CLRC exits. ColLists, shots, pickups, rings and enemy reactions keep retail geometry. Classic retains the retail path."
+    },
+    {
+      "pc": "0xffe54f10",
+      "instruction": "MOVE *A8({W1}),A7,0",
+      "operands": [["DISP", "A8", 144], ["R", "A7", null], ["K", null, 0]],
+      "policy": "fair_contact_box",
+      "kind": 1,
+      "hit_pc": "0xffe55010",
+      "miss_pc": "0xffe55430",
+      "role": "SHORT2 entry (COLL2.ASM:225), the orb-lazer re-test from KILL_PLYR. Retail trims only the player's Y band and never re-tests X; Widescreen uses the same fair contact test as SHORT_PLYR with the retail SHORT2 Y band. Classic retains the retail path."
+    },
+    {
+      "pc": "0xfff2bc40",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "ROBOTS.ASM:211",
+      "role": "Grunt kill award, CALLA SCRADD2 (ROBOTS.ASM:211). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xfff31f30",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "ROBOTS.ASM:1209",
+      "role": "Grunt smart-bomb kill award, CALLA SCRADD2 (ROBOTS.ASM:1209). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xffe42450",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "HULKS.ASM:1403",
+      "role": "Hulk smart-bomb kill award, CALLA SCRADD2 (HULKS.ASM:1403). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xffe42be0",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "HULKS.ASM:1487",
+      "role": "Hulk kill award, CALLA SCRADD2 (HULKS.ASM:1487). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xfff182f0",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "LZRORB.ASM:700",
+      "role": "Orb smart-bomb kill award, CALLA SCRADD2 (LZRORB.ASM:700). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xfff18530",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "LZRORB.ASM:733",
+      "role": "Orb kill award, CALLA SCRADD2 (LZRORB.ASM:733). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xfff45220",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "SNAKE.ASM:116",
+      "role": "Snake kill award, CALLA SCRADD2 (SNAKE.ASM:116). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xfff47370",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "SNAKE.ASM:443",
+      "role": "Snake smart-bomb kill award, CALLA SCRADD2 (SNAKE.ASM:443). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xffee26d0",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "TANK.ASM:1027",
+      "role": "Tank kill award, CALLA SCRADD2 (TANK.ASM:1027). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xffee9270",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "TANK.ASM:2189",
+      "role": "Tank torso kill award, CALLA SCRADD2 (TANK.ASM:2189). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xffeeb670",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "FATMAN.ASM:382",
+      "role": "Mr. Shrapnel kill award, CALLA SCRADD2 (FATMAN.ASM:382). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xffeeb870",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "FATMAN.ASM:403",
+      "role": "Mr. Shrapnel kill award, CALLA SCRADD2 (FATMAN.ASM:403). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xfff37a00",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4293040800]],
+      "policy": "kill_points_half",
+      "source": "GAL.ASM:1053",
+      "role": "Galaga smart-bomb kill award, CALLA SCRADD2 (GAL.ASM:1053). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
+    },
+    {
+      "pc": "0xffe187b0",
+      "instruction": "MOVI {L1},A0",
+      "operands": [["IMM", null, 17686256], ["R", "A0", null]],
+      "policy": "wave_start_skill",
+      "source": "ROBO.ASM:1250",
+      "role": "ROBO GOTIT after the wave info copy into WAVE_RAM. Live Widescreen: co-op (STATUS 3) scales grunt/robot/orb release counts by 1.3 (robots at most 1023); records the room start frame, lives and ordinary budget for the room-clear bonus. Classic retains retail."
+    },
+    {
+      "pc": "0xffec2600",
+      "instruction": "CLR A0",
+      "operands": [["R", "A0", null]],
+      "policy": "room_clear_skill",
+      "source": "ENDWAVE.ASM:127",
+      "role": "ENDWAVE DRW_ARW entry, once per cleared room. Live Widescreen: pays open kill chains and, times the circuit number, 5,000 for no lost life and 10,000 for a clear within 3/4 of par (5,000 within par; par 30 s + 0.2 s per ordinary enemy). Classic retains retail."
+    },
+    {
+      "pc": "0xffe7e910",
+      "instruction": "CMPI {~W1},A0",
+      "operands": [["IMM", null, 3], ["R", "A0", null]],
+      "policy": "encore_season",
+      "role": "WAVES circuit advance after INC CIRCUIT. Live Widescreen: when circuit 3 is beaten the game loops to circuit 1 as season 2+ (score and lives kept, ordinary waves +20% per season, boss armour every 3rd contact, co-op every 2nd) instead of the congratulations and game-over path. Classic retains retail."
+    }
+  ]
+}

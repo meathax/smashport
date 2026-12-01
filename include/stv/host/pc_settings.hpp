@@ -1,6 +1,7 @@
 #pragma once
 // PC-only preferences inspired by TMNT-port's OPTIONS persistence. They never
 // replace game CMOS or participate in the original machine's state.
+#include <array>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -12,6 +13,7 @@ struct PcSettings {
     int scaling = 1;       // matches ScaleMode: IntegerExact, IntegerFill, Smooth
     int filter = 0;        // matches VideoFilterMode: Nearest, Linear, Sharp, CRT
     int glow = 0, sharpen = 0, curvature = 0; // optional GPU effects: off/low/medium/high
+    // Engine baseline. A first run (no settings file) starts from first_run_settings().
     bool enhance = false;
     bool particles = true, blood = true, debris = true, smoke = true, fire = true;
     bool hardware_rt = false;
@@ -29,14 +31,19 @@ struct PcSettings {
     int camera_shake = 1, zoom_punch = 1, hit_flash = 0, edge_effects = 0;
     int weapon_signatures = 1;
     bool reduce_shake = false, reduce_flashing = false, reduce_motion = false;
-    bool smooth_motion = true;
-    int run_ahead = 0; // offline speculative video frames, 0..3
-    bool fullscreen = false;
+    // Camera motion is no longer a setting: presentation is always arcade exact
+    // (each original game frame is shown as the board drew it).
+    int run_ahead = 1; // offline speculative video frames, 0..3
+    bool fullscreen = false;   // first_run_settings() turns borderless fullscreen on
+    // Fullscreen mode: borderless (default) or DXGI exclusive. Exclusive avoids
+    // the desktop compositor and can raise the display rate on high-refresh and
+    // variable-refresh displays; it changes Alt-Tab behaviour.
+    bool exclusive_fullscreen = false;
     bool vsync = false;    // existing QPC/audio pacing remains the default
-    // Unlocked: present as fast as the GPU allows (exclusive fullscreen, tearing).
-    // The game still advances at the arcade rate; camera motion is interpolated.
-    bool unlocked_fps = false;
-    bool sync_presentation() const noexcept { return !unlocked_fps && (vsync || smooth_motion); }
+    // Unlocked (default): present as fast as the GPU allows in the borderless
+    // window (flip-model tearing). The game still advances at the arcade rate.
+    bool unlocked_fps = true;
+    bool sync_presentation() const noexcept { return !unlocked_fps && vsync; }
     bool show_fps = false;
     int volume = 100;
     bool muted = false;
@@ -45,9 +52,16 @@ struct PcSettings {
     int reverb = 1;               // 0 off, 1 studio, 2 arena
     bool audio_wide = true;       // stereo widening
     bool audio_hifi = true;       // analog-style smoothing, bass and limiter
+    bool kill_tick = true;        // Widescreen: quiet host tick per enemy death
     // Weapon variants are not a setting: Widescreen always plays them at the
     // balanced rate and Arcade never does (stv::gsp::kWidescreenVariantMode).
     bool variant_notify = true;    // presentation only: pickup toast
+    bool update_check = true;      // main menu "update available" notice
+    // Widescreen game-show presentation (host overlay only, never game state).
+    bool score_popups = true, room_clear_show = true, prize_bursts = true, instant_replay = true;
+    bool item_names = true;   // Widescreen: name label for every collected item
+    std::array<int, 2> outfit{};   // contestant outfit per player (outfits.hpp; 0 = classic)
+    int announcer = 2;             // call-outs: 0 off, 1 rarely, 2 normal, 3 frequent
     bool swap_pads = false;
     std::string player_name = "PLAYER";
     bool operator==(const PcSettings&) const = default;
@@ -89,6 +103,50 @@ inline void enable_all_visual_effects(PcSettings& settings) {
     settings.cinematic_grade = settings.room_cinema = 3;
     settings.combat_feedback = settings.camera_shake = settings.zoom_punch = 3;
     settings.hit_flash = settings.edge_effects = settings.weapon_signatures = 3;
+}
+
+// Enhancement presets (Options > Enhance > PRESETS): 0 LOW, 1 MEDIUM, 2 HIGH,
+// 3 ULTRA (everything on at its highest level; also the first-run default).
+// Graphics only: GAME-page toggles, video-page picture settings, accessibility,
+// audio and outfits are untouched.
+inline constexpr const char* kVisualPresetNames[4] = {"LOW", "MEDIUM", "HIGH", "ULTRA"};
+inline void apply_visual_preset(PcSettings& s, int preset) {
+    preset = preset < 0 ? 0 : preset > 3 ? 3 : preset;
+    if (preset == 3) {
+        enable_all_visual_effects(s);
+        s.hardware_rt = true; s.rt_bounce = s.vol_light = 3;
+        return;
+    }
+    const bool med = preset >= 1, high = preset >= 2;
+    s.enhance = true;
+    s.particles = s.blood = s.smoke = s.fire = s.muzzle_flash = true;
+    s.debris = s.explosive_debris = s.shockwaves = s.brass = s.weapon_impacts = med;
+    s.persistent_gore = s.destruction = s.fluid_smoke = s.voxels = high;
+    s.hardware_rt = high;
+    s.rt_bounce = s.vol_light = high ? 2 : 1;
+    s.atmosphere = s.contact_shadows = s.emissive_spill = s.cinematic_grade = s.room_cinema = preset + 1;
+    s.sprite_rim = s.wet_materials = s.heat_distortion = preset;
+    s.combat_feedback = s.camera_shake = s.weapon_signatures = preset + 1;
+    s.zoom_punch = s.hit_flash = s.edge_effects = preset;
+}
+// The preset the settings match (hardware RT ignored: it may be unavailable), or -1 = custom.
+inline int detect_visual_preset(const PcSettings& s) {
+    for (int p = 3; p >= 0; --p) {
+        PcSettings c = s;
+        apply_visual_preset(c, p);
+        c.hardware_rt = s.hardware_rt;
+        if (c == s) return p;
+    }
+    return -1;
+}
+
+// What a brand-new install starts with: ULTRA enhancements, borderless fullscreen,
+// every GAME-page element on.
+inline PcSettings first_run_settings() {
+    PcSettings s;
+    apply_visual_preset(s, 3);
+    s.fullscreen = true;
+    return s;
 }
 
 enum class SettingsLoad { Defaults, Loaded, Invalid };

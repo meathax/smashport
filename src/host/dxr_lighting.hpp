@@ -26,6 +26,8 @@ class DxrLighting {
     ID3D11ShaderResourceView *render(const EffectPacket &, LightingFrame, int width, int height, int offset,
                                      std::span<const uint32_t> coverage = {});
     const LightingFrame *last_frame() const;
+    // STV_PASS_TIMING only: GPU milliseconds of the trace (last, mean, max).
+    bool trace_ms(double &last, double &mean, double &peak) const;
     // Insert the D3D11 wait for the newest trace; call just before the map is read.
     void acquire();
     void consumed();

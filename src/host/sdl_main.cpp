@@ -191,7 +191,9 @@ int play(Options options) {
     if (audio) SDL_ResumeAudioStreamDevice(audio.get());
     host::SdlPads pads;
     host::RecompAchievements achievements;
-    achievements.start(options.frames != 0);
+    achievements.start(options.frames != 0, options.data / "achievements.txt");
+    m.on_object = [&](ObjectEvent event, u32 node, u32 partner) { achievements.object(m, event, node, partner); };
+    m.on_variant_pickup = [&](int player, std::uint16_t id) { achievements.pickup(m, player, id); };
     Controls controls;
     std::vector<u32> pixels(max_width * height);
     bool quit = false, paused = false;

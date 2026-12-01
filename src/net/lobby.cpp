@@ -4,6 +4,7 @@
 // The explicit two-player START/READY/COMMIT/ACK protocol is an adaptation for
 // handing off to Smash's existing Handshake, not the donor's lockstep transport.
 #include "stv/net/lobby.hpp"
+#include "stv/net/interfaces.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -288,7 +289,7 @@ void Lobby::tick(std::uint64_t now) {
     if (!room_state(state_)) return;
     // Internet paths can briefly stall during Wi-Fi changes or relay recovery.
     // Explicit leave packets still release the seat on the next poll.
-    const auto peer_timeout = config_.internet && state_ == LobbyState::Playing ? 10000 : kPeerExpiryMs;
+    const auto peer_timeout = state_ == LobbyState::Playing ? kPlayingExpiryMs : kPeerExpiryMs;
     if (peer_id_ && now_ - peer_heard_ >= peer_timeout) {
         fail_peer(host_ ? "Player 2 left or stopped responding" : "Host left or stopped responding");
         return;
@@ -339,7 +340,7 @@ void Lobby::receive(LobbyAddress from, const std::vector<Byte>& bytes, bool disc
         value.game_port = game_port; value.players = count; value.busy = busy != 0;
         value.identity = identity; value.compatible = identity == config_.identity || (identity.build == config_.identity.build && identity.profile <= 1 && identity.profile != config_.identity.profile); value.last_seen_ms = now_;
         if (found != rooms_.end()) *found = std::move(value);
-        else if (rooms_.size() < (config_.internet ? 200u : kMaximumRooms)) rooms_.push_back(std::move(value));
+        else if (rooms_.size() < (config_.internet ? 200u : kMaximumRooms)) { rooms_.push_back(std::move(value)); sort_rooms(); }
         return;
     }
     if (discovery || !membership || room != room_id_) return;
@@ -433,7 +434,13 @@ void Lobby::measured_ping(LobbyAddress address, int milliseconds) {
         room.ping_ms = room.ping_ms < 0 ? milliseconds : (room.ping_ms * 3 + milliseconds) / 4;
         break;
     }
+    sort_rooms();
+}
+// Lowest ping first. Rooms still being measured follow, and rooms this build
+// cannot join (another version) sink to the bottom so they never crowd out a seat.
+void Lobby::sort_rooms() {
     std::stable_sort(rooms_.begin(), rooms_.end(), [](const auto& a, const auto& b) {
+        if (a.compatible != b.compatible) return a.compatible;
         if ((a.ping_ms < 0) != (b.ping_ms < 0)) return b.ping_ms < 0;
         return a.ping_ms < b.ping_ms;
     });
@@ -481,7 +488,8 @@ Socket open_socket(std::uint16_t port, bool shared, std::string& error) {
 }  // namespace
 struct LobbyUdp::Impl {
     LobbyAddress target{};
-    std::uint64_t next_probe = 0;
+    std::uint64_t next_probe = 0, next_broadcasts = 0;
+    std::vector<std::uint32_t> broadcasts;
     bool public_room = false;
     Socket control = kNoSocket, beacon = kNoSocket;
     std::uint16_t discovery_port = 0;
@@ -506,7 +514,8 @@ bool LobbyUdp::open(std::uint16_t port, std::string& error, bool public_room) {
     if (started) { error = "Winsock is unavailable: " + std::to_string(started); return false; }
 #endif
     impl_->initialized = true; impl_->discovery_port = port;
-    impl_->target = {}; impl_->next_probe = 0; impl_->public_room = public_room;
+    impl_->target = {}; impl_->next_probe = impl_->next_broadcasts = 0; impl_->broadcasts.clear();
+    impl_->public_room = public_room;
     impl_->control = open_socket(public_room ? port : 0, false, error);
     if (impl_->control == kNoSocket) { close(); return false; }
     return true;
@@ -594,12 +603,23 @@ bool LobbyUdp::poll(Lobby& lobby, std::uint64_t now, std::string& error) {
     for (const auto& packet : lobby.take_outgoing()) {
         if (impl_->public_room && packet.bytes.size() > 5 && packet.bytes[5] == kBeacon &&
             (packet.to.ip == kBroadcast || packet.to == LobbyAddress{kLoopback, impl_->discovery_port})) continue;
-        sockaddr_in to{}; to.sin_family = AF_INET; to.sin_port = htons(packet.to.port);
-        to.sin_addr.s_addr = htonl(packet.to.ip);
-        const int sent = int(sendto(impl_->control, reinterpret_cast<const char*>(packet.bytes.data()),
-                                   int(packet.bytes.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to)));
+        const auto transmit = [&](std::uint32_t ip) {
+            sockaddr_in to{}; to.sin_family = AF_INET; to.sin_port = htons(packet.to.port);
+            to.sin_addr.s_addr = htonl(ip);
+            return int(sendto(impl_->control, reinterpret_cast<const char*>(packet.bytes.data()),
+                              int(packet.bytes.size()), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to)));
+        };
+        const int sent = transmit(packet.to.ip);
         if (sent != int(packet.bytes.size())) {
             ok = false; if (error.empty()) error = "Lobby send failed: " + socket_error();
+        }
+        if (packet.to.ip == kBroadcast && !impl_->public_room) {
+            // Reach every attached network, not only the default-route adapter.
+            if (now >= impl_->next_broadcasts) {
+                impl_->broadcasts = local_broadcast_addresses();
+                impl_->next_broadcasts = now + 5000;
+            }
+            for (const auto ip : impl_->broadcasts) (void)transmit(ip);  // best effort: one dead NIC must not fail the room
         }
     }
     return ok;

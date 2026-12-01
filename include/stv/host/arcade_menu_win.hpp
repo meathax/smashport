@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "stv/net/lobby.hpp"
 
 namespace stv::host {
 
@@ -58,8 +59,10 @@ public:
         for(char c:text) {
             if(c==' ') {cursor+=5;continue;}
             const auto& g=bank[c-33];
+            // Glyphs sit on the baseline; the short hyphen is centred instead, so it does not read as '_'.
+            const int top=c=='-'?(height-g.height)/2:height-g.height;
             for(int y=0;y<g.height;++y) for(int x=0;x<g.width;++x)
-                if(g.mask[y*g.width+x]) pixels[(height-g.height+y)*width+cursor+x]=dib(ink);
+                if(g.mask[y*g.width+x]) pixels[(top+y)*width+cursor+x]=dib(ink);
             cursor+=g.width+1;
         }
         const double scale=std::min(double(rect.right-rect.left)/width,double(rect.bottom-rect.top)/height);
@@ -132,9 +135,9 @@ inline void arcade_title_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& fon
     font.draw(dc,{x+pad,top+unit,x+w-pad,top+mode_h/3},enhanced ? "CUSTOM MODE" : "CLASSIC ARCADE EXPERIENCE",false,steel,selection==0?red:dark);
     font.draw(dc,{x+pad,top+mode_h/2,x+w-pad,top+mode_h-unit},
               std::string("< ") + game_mode_label(enhanced) + " >",true,gold,selection==0?red:dark);
-    const char* actions[]={"START","MULTIPLAYER","OPTIONS","GLOBAL LEADERBOARDS","EXIT"};
-    const int first=top+mode_h+h/32,row=h*2/21;
-    for(int i=0;i<5;++i) {
+    const char* actions[]={"START","MULTIPLAYER","OPTIONS","GLOBAL LEADERBOARDS","ACHIEVEMENTS","COMPENDIUM","EXIT"};
+    const int first=top+mode_h+h/32,row=h*7/100;
+    for(int i=0;i<7;++i) {
         const int t=first+i*row;
         const bool on=selection==i+1;
         if(on){fill(x+unit,t,x+w-unit,t+row-1,red);fill(x+unit,t,x+4*unit,t+row-1,gold);}
@@ -148,45 +151,46 @@ inline void arcade_title_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& fon
 // RGB(255,0,128) a translucent dark glass key (resident_display.hlsl overlayPS).
 constexpr COLORREF kOverlayClear=RGB(255,0,255), kOverlayGlass=RGB(255,0,128);
 inline RECT arcade_scene_panel(int cw,int ch) {
-    const int margin=std::max(12,cw/28);
-    // A small card at the bottom centre: the booth behind it is the show.
-    const int w=std::clamp(cw*20/100,std::min(cw-2*margin,260),std::max(260,cw-2*margin));
-    const int bottom=ch*95/100, h=std::max(std::min(ch*85/100,240),ch*46/100);
-    const int left=(cw-w)/2;
-    return {left,bottom-h,left+w,bottom};
+    // A compact card in the bottom-left corner: the booth behind it is the show.
+    // Sized from the client height so the ROM lettering stays readable (about
+    // 1.2x the native 16-pixel font at 1080 lines) while covering little of it.
+    const int margin=std::max(10,ch/36);
+    const int h=std::clamp(ch*32/100,std::min(190,ch-2*margin),std::max(1,ch-2*margin));
+    const int w=std::clamp(h*95/100,std::min(200,cw-2*margin),std::max(1,cw-2*margin));
+    return {margin,ch-margin-h,margin+w,ch-margin};
 }
 inline void arcade_scene_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& font,int selection,bool enhanced,
                                   unsigned long long ms) {
     const RECT panel=arcade_scene_panel(cw,ch);
     const int x=panel.left,y=panel.top,w=panel.right-panel.left,h=panel.bottom-panel.top;
-    const int unit=std::max(1,h/220);
+    const int unit=std::max(1,h/240);
     auto fill=[&](int l,int t,int r,int b,COLORREF c) {
         RECT box{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
     const COLORREF steel=RGB(84,159,158), red=RGB(127,26,28), gold=RGB(255,212,78), glass=kOverlayGlass;
+    const COLORREF white=RGB(221,235,233);
     fill(x,y,x+w,y+h,glass);
     fill(x,y,x+w,y+unit,steel);fill(x,y+h-unit,x+w,y+h,steel);
     fill(x,y,x+unit,y+h,steel);fill(x+w-unit,y,x+w,y+h,steel);
-    const int pad=w/14, head=h*17/100;
+    const int pad=w/16, head=h*12/100;
     fill(x+unit,y+unit,x+w-unit,y+head,red);
-    fill(x+unit,y+head,x+w-unit,y+head+2*unit,gold);
-    font.draw(dc,{x+pad,y+head/6,x+w-pad,y+head*3/5},"SMASH T.V.",true,gold,red,DT_CENTER);
-    font.draw(dc,{x+pad,y+head*13/20,x+w-pad,y+head*9/10},"LIVE FROM THE ARENA",false,RGB(221,235,233),red,DT_CENTER);
-    const int top=y+head+h/20, mode_h=h*13/100;
-    if(selection==0){fill(x+unit,top,x+w-unit,top+mode_h,red);fill(x+unit,top,x+5*unit,top+mode_h,gold);}
+    fill(x+unit,y+head,x+w-unit,y+head+unit,gold);
+    font.draw(dc,{x+pad,y+head/5,x+w-pad,y+head*4/5},"SMASH T.V.",true,gold,red,DT_CENTER);
+    const int top=y+head+h*3/100, mode_h=h*15/100;
+    if(selection==0){fill(x+unit,top,x+w-unit,top+mode_h,red);fill(x+unit,top,x+4*unit,top+mode_h,gold);}
     const COLORREF mpaper=selection==0?red:glass;
     font.draw(dc,{x+pad,top+unit*2,x+w-pad,top+mode_h*2/5},enhanced?"CUSTOM MODE":"CLASSIC ARCADE EXPERIENCE",false,steel,mpaper);
     font.draw(dc,{x+pad,top+mode_h/2,x+w-pad,top+mode_h-unit*2},
               std::string("< ")+game_mode_label(enhanced)+" >",true,gold,mpaper);
-    const char* actions[]={"START","MULTIPLAYER","OPTIONS","GLOBAL LEADERBOARDS","EXIT"};
-    const int first=top+mode_h+h/28,row=h*9/100;
-    for(int i=0;i<5;++i) {
+    const char* actions[]={"START","MULTIPLAYER","OPTIONS","GLOBAL LEADERBOARDS","ACHIEVEMENTS","COMPENDIUM","EXIT"};
+    const int first=top+mode_h+h*2/100,row=h*8/100;
+    for(int i=0;i<7;++i) {
         const int t=first+i*row;
         const bool on=selection==i+1;
-        if(on){fill(x+unit,t,x+w-unit,t+row-unit,red);fill(x+unit,t,x+5*unit,t+row-unit,gold);}
-        font.draw(dc,{x+pad,t+row/5,x+w-pad,t+row*4/5},actions[i],true,on?gold:RGB(221,235,233),on?red:glass);
+        if(on){fill(x+unit,t,x+w-unit,t+row-unit,red);fill(x+unit,t,x+4*unit,t+row-unit,gold);}
+        font.draw(dc,{x+pad,t+row/5,x+w-pad,t+row*4/5},actions[i],true,on?gold:white,on?red:glass);
     }
-    font.draw(dc,{x+pad,y+h-h/11,x+w-pad,y+h-h/28},
+    font.draw(dc,{x+pad,y+h-h*8/100,x+w-pad,y+h-h*3/100},
               selection==0?"LEFT / RIGHT   CHANGE":"ENTER / A   SELECT",false,steel,glass,DT_CENTER);
     // broadcast bug: blinking ON AIR light, top right
     const int bh=std::max(14,ch/22),bw=bh*4,bx=cw-std::max(12,cw/28)-bw,by=ch*8/100;
@@ -194,5 +198,56 @@ inline void arcade_scene_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& fon
     if((ms/600)%2==0)fill(bx+bh/4,by+bh/3,bx+bh/4+bh/3,by+bh/3+bh/3,RGB(255,236,200));
     font.draw(dc,{bx+bh*3/4,by+bh/5,bx+bw-bh/5,by+bh*4/5},"ON AIR",true,gold,red,DT_CENTER);
     font.draw(dc,{bx-bw/2,by+bh+unit*3,bx+bw,by+bh+bh*3/5},"ARENA CAM 1",false,RGB(221,235,233),glass,DT_RIGHT);
+}
+// Online "now showing" board under the ON AIR bug: live shows, open seats and a
+// call to join. Small and right-aligned so the booth stays the picture. Off
+// (no online service in this build) draws nothing; offline is one quiet card.
+inline void arcade_online_badge(HDC dc,int cw,int ch,const ArcadeMenuFont& font,const net::OnlineCensus& census,
+                                unsigned long long ms) {
+    using S=net::OnlineCensus::State;
+    if(census.state==S::Off) return;
+    auto fill=[&](int l,int t,int r,int b,COLORREF c) {
+        RECT box{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    };
+    const COLORREF steel=RGB(84,159,158), red=RGB(127,26,28), gold=RGB(255,212,78), glass=kOverlayGlass;
+    const COLORREF white=RGB(221,235,233), dim=RGB(60,92,92);
+    const int bh=std::max(14,ch/22),bw=bh*4,right=cw-std::max(12,cw/28),by=ch*8/100;
+    const int w=bh*5, x=right-w, y=by+bh*2, unit=std::max(1,bh/14);
+    const bool live=census.state==S::Live, offline=census.state==S::Offline;
+    const int head=bh*7/10, h=live?bh*27/10:bh*17/10;
+    (void)bw;
+    fill(x,y,x+w,y+h,glass);
+    const COLORREF edge=offline?dim:steel, band=offline?dim:red;
+    fill(x,y,x+w,y+unit,edge);fill(x,y+h-unit,x+w,y+h,edge);fill(x,y,x+unit,y+h,edge);fill(x+w-unit,y,x+w,y+h,edge);
+    fill(x+unit,y+unit,x+w-unit,y+head,band);
+    if(!offline) fill(x+unit,y+head,x+w-unit,y+head+unit,gold);
+    const int pad=bh/4, dot=head/3;
+    // the signal lamp: blinks while live, steady grey when the feed is down
+    const bool lamp=offline?true:(ms/500)%2==0;
+    if(lamp) fill(x+pad,y+(head-dot)/2,x+pad+dot,y+(head+dot)/2,offline?RGB(150,150,150):RGB(255,236,200));
+    font.draw(dc,{x+pad+dot*2,y+head/5,x+w-pad,y+head*4/5},offline?"ONLINE  OFF AIR":"ONLINE NOW",false,
+              offline?white:gold,band);
+    const int body=y+head+unit*2;
+    if(offline) {
+        font.draw(dc,{x+pad,body+bh/8,x+w-pad,body+bh*9/20},"NO SIGNAL FROM THE NETWORK",false,white,glass);
+        font.draw(dc,{x+pad,body+bh*11/20,x+w-pad,body+bh*17/20},"LAN SHOWS STILL WORK",false,steel,glass);
+        return;
+    }
+    if(!live) {
+        static const char* tune[]={"TUNING IN","TUNING IN.","TUNING IN..","TUNING IN..."};
+        font.draw(dc,{x+pad,body+bh/5,x+w-pad,body+bh*3/4},tune[(ms/350)%4],true,white,glass);
+        return;
+    }
+    auto count=[](int n){return n>99?std::string("99+"):std::to_string(std::max(0,n));};
+    const int half=(w-2*pad)/2, num_h=bh*9/10;
+    const bool seats=census.open>0, pulse=(ms/450)%2==0;
+    font.draw(dc,{x+pad,body,x+pad+half,body+num_h},count(census.games),true,white,glass,DT_CENTER);
+    font.draw(dc,{x+pad+half,body,x+w-pad,body+num_h},count(census.open),true,seats&&pulse?gold:white,glass,DT_CENTER);
+    font.draw(dc,{x+pad,body+num_h,x+pad+half,body+num_h+bh*2/5},census.games==1?"LIVE SHOW":"LIVE SHOWS",false,steel,glass,DT_CENTER);
+    font.draw(dc,{x+pad+half,body+num_h,x+w-pad,body+num_h+bh*2/5},census.open==1?"OPEN SEAT":"OPEN SEATS",false,steel,glass,DT_CENTER);
+    const int msg=y+h-bh*13/20;
+    const char* call=seats?"JOIN THE FUN!  MULTIPLAYER":census.games?"ALL SEATS TAKEN - HOST A SHOW!":"BE THE FIRST - HOST A SHOW!";
+    if(seats) fill(x+unit,msg-unit,x+w-unit,y+h-unit,red);
+    font.draw(dc,{x+pad,msg+bh/10,x+w-pad,y+h-bh/6},call,false,seats?(pulse?gold:white):white,seats?red:glass,DT_CENTER);
 }
 }

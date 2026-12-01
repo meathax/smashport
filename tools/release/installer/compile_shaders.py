@@ -6,14 +6,15 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parents[3] / "src/host"
 COMPUTE = ("integrate", "spawn", "binParticles", "composite", "markHud",
-           "markReceiver", "stepSmoke", "stampBodies", "giScene", "giCascade")
+           "markReceiver", "stepSmoke", "stampBodies", "giScene", "giCascade", "emitSpawns",
+           "dilateTagsH", "dilateTagsV")
 
 
 def compile_shaders(fxc, output):
     header = ["#pragma once", "#include <cstddef>", "namespace resident_shader {"]
     stages = [(entry, "cs", "effects") for entry in COMPUTE]
     stages.extend([("vs", "vs", "display"), ("ps", "ps", "display"),
-                   ("overlayPS", "ps", "display"),
+                   ("overlayPS", "ps", "display"), ("replayPS", "ps", "display"),
                    ("menuScenePS", "ps", "menu"), ("menuBlitPS", "ps", "menu"),
                    ("menuGlowPS", "ps", "menu")])
     with tempfile.TemporaryDirectory() as scratch:

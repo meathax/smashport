@@ -715,7 +715,10 @@ def main():
     variant_sites = {
         0xffe0a440: ("CLR A0", None),                          # PRCDSP after L_TIMER: once per dispatch pass
         0xffe0ac50: ("MOVE A0,*A13,1", "MPROC.ASM:219"),        # GETPRC: tag the new process
+        0xffed6690: ("CMPI {~L1},A14", None),                  # SEND_ICON before CMPI XTRAX: equal-rate pickup type
         0xffed6990: ("MOVE A0,A8", None),                      # SEND_ICON after DO_ALL_STUFF: roll the icon
+        0xffed6e10: ("MOVE A8,A0", None),                      # SEND_ICON HH: missed icon about to DELOBJ (vanish fx)
+        0xffed7d30: ("MOVE A8,A0", None),                      # prize icon HHZ: missed icon about to DELOBJ (vanish fx)
         0xffed25d0: ("MMTM SP,A1,A7,A10,A14,SP", "POW1.ASM:64"),   # POW1ON  (blades)
         0xffed3ba0: ("MOVE A0,A9", "POW2.ASM:76"),                 # POW2ON  (helper / default gun)
         0xffe31a80: ("MMTM SP,A1,A7,A10,A14,SP", "SHOTS.ASM:791"), # SPRAYON
@@ -975,6 +978,42 @@ def main():
                         if pdata not in (0x01086220, 0x010863e0):
                             raise SystemExit(f"continue penalty at {i.pc:08x}: unknown player data")
                         body.insert(0, f"if (m.enhanced) enhanced_continue_penalty(m, {h(pdata)});")
+                    elif rule.get("policy") == "kill_points_half":
+                        # Enemy kill award: A1 holds the BCD amount for CALLA SCRADD2.
+                        # Halve it before the call while no boss is active; the call,
+                        # flags and cycles stay retail.
+                        if note != rule.get("source") or i.text != "CALLA {L1}" or i.ops[0].value != 0xffe29aa0:
+                            raise SystemExit(f"Changed SCRADD2 kill award at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) c.a[1] = enhanced_kill_award(m, c.a[1], c.a[2]);")
+                    elif rule.get("policy") == "wave_start_skill":
+                        # ROBO GOTIT after the wave copy into WAVE_RAM: co-op wave scale
+                        # and room baseline. RAM-only; the MOVI, flags and cycles stay retail.
+                        if note != "ROBO.ASM:1250" or i.text != "MOVI {L1},A0" or i.ops[0].value != 0x010ddef0:
+                            raise SystemExit(f"Changed GOTIT wave copy at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) enhanced_wave_start(m);")
+                    elif rule.get("policy") == "encore_season":
+                        # WAVES circuit advance after INC CIRCUIT: Widescreen loops to
+                        # circuit 1 (season 2+) instead of the end-of-game path.
+                        if i.text != "CMPI {~W1},A0" or i.ops[0].value != 3:
+                            raise SystemExit(f"Changed circuit advance at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced && c.a[0] == 3) { enhanced_encore(m); c.a[0] = 0; }")
+                    elif rule.get("policy") == "room_clear_skill":
+                        # ENDWAVE DRW_ARW entry: once per cleared room. RAM-only.
+                        if note != "ENDWAVE.ASM:127" or i.text != "CLR A0":
+                            raise SystemExit(f"Changed DRW_ARW entry at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) enhanced_room_clear(m);")
+                    elif rule.get("policy") == "fair_contact_box":
+                        # KILL_PLYR's player re-test (SHORT_PLYR / SHORT2). Widescreen
+                        # combat decides the hit natively and leaves through the
+                        # retail SETC/CLRC exits; KILL_PLYR saves every clobbered register.
+                        kinds = {0: ("COLL2.ASM:254", 0xffe55410, 0xffe55430),
+                                 1: ("COLL2.ASM:232", 0xffe55010, 0xffe55430)}
+                        kind = rule.get("kind")
+                        if kind not in kinds or note != kinds[kind][0] or \
+                                int(rule["hit_pc"], 16) != kinds[kind][1] or int(rule["miss_pc"], 16) != kinds[kind][2]:
+                            raise SystemExit(f"Changed KILL_PLYR contact re-test at {i.pc:08x}")
+                        body.insert(0, f"if (enhanced_combat(m)) {{ c.cyc += 12; return m.boundary("
+                                       f"enhanced_contact_hit(m, {kind}) ? {h(kinds[kind][1])} : {h(kinds[kind][2])}); }}")
                     else:
                         raise SystemExit(f"Unknown enhanced balance policy at {i.pc:08x}: {rule.get('policy')}")
                     balance_patched.add(i.pc)

@@ -62,7 +62,7 @@ void Mixer::cvsd(const Atto& t, int32_t sample16) {
 
 // Mean of a piecewise-constant stream over [t0, t1) seconds (a box filter over
 // its high-rate samples); consumes steps that take effect before t1.
-float Mixer::level_over(std::deque<Step>& steps, float& current, uint32_t rate, double t0, double t1) {
+float Mixer::level_over(Fifo<Step>& steps, float& current, uint32_t rate, double t0, double t1) {
     double acc = 0.0, at = t0;
     while (!steps.empty()) {
         const double ts = double(steps.front().index) / rate;
@@ -89,7 +89,8 @@ void Mixer::render_until(const Atto& known, std::vector<float>& out) {
         const float ym = ym_[0] + (ym_[1] - ym_[0]) * frac;
         const float dac = level_over(dac_, dac_level_, kDacRate, t0, t1);
         const float cvsd = level_over(cvsd_, cvsd_level_, kCvsdRate, t0, t1);
-        out.push_back(std::clamp(ym + dac + cvsd, -1.0f, 1.0f));
+        out.push_back(std::clamp(stems_ ? ym * ym_gain_ + (dac + cvsd) * sfx_gain_ : ym + dac + cvsd, -1.0f, 1.0f));
+        if (sfx_tap_) sfx_tap_->push_back(std::clamp(dac + cvsd, -1.0f, 1.0f));
         ++out_index_;
     }
 }

@@ -50,10 +50,9 @@
       ],
       "new": {
         "version": "1",
-        "fullscreen": "0",
+        "fullscreen": "1",
         "scaling": "1",
         "filter": "0",
-        "smooth_motion": "1",
         "vsync": "0",
         "fps": "0",
         "volume": "100",
@@ -90,11 +89,11 @@
           "set": { "fullscreen": "0" }
         },
         {
-          "label": "Fullscreen",
+          "label": "Fullscreen (borderless)",
           "set": { "fullscreen": "1" }
         }
       ],
-      "defaults": { "fullscreen": "0" }
+      "defaults": { "fullscreen": "1" }
     },
     {
       "id": "scaling",
@@ -135,27 +134,10 @@
       "defaults": { "filter": "0" }
     },
     {
-      "id": "motion",
-      "label": "Motion",
-      "group": "Video",
-      "help": "Smooth Motion presents captured frames with host interpolation; Arcade exact keeps simulation timing visible.",
-      "choices": [
-        {
-          "label": "Smooth Motion",
-          "set": { "smooth_motion": "1" }
-        },
-        {
-          "label": "Arcade exact",
-          "set": { "smooth_motion": "0" }
-        }
-      ],
-      "defaults": { "smooth_motion": "1" }
-    },
-    {
       "id": "vsync",
       "label": "Desktop VSync",
       "group": "Video",
-      "help": "Synchronize presentation with the desktop. Smooth Motion already synchronizes output.",
+      "help": "Synchronize presentation with the desktop when Frame rate is Display sync.",
       "choices": [
         { "label": "Off", "set": { "vsync": "0" } },
         { "label": "On", "set": { "vsync": "1" } }

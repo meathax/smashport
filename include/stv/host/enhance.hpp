@@ -168,6 +168,8 @@ private:
     bool bossSmokeDeath_{};
     // Per-slot explosion light age (fire colour ramp); per instance, cleared by reset().
     std::array<uint64_t,256> blastStart_{},blastSeen_{};
+    // Per-slot blast style (0..5) picked at first sighting; tints its light.
+    std::array<uint8_t,256> blastStyle_{};
     BossCinemaTracker roomCinema_;
     bool weaponFxObjectContinuity_{};
     uint32_t random_ = 0x51a7b10du;

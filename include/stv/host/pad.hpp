@@ -48,6 +48,23 @@ public:
         return confirm&&armed_[player]&&eligible;
     }
 };
+// XInput fallback: the first two connected user indices (of four) drive the two
+// pad slots, so a pad Windows puts on index 3 or 4 (another device or a virtual
+// pad holding 1) still plays. An assignment is kept while its pad stays
+// connected, so unplugging P1 never moves P2's pad to P1.
+class PadSlotMap {
+    std::array<int,2> owner_{-1,-1};
+public:
+    // connected: bit i set when XInput user index i reports a pad.
+    void update(unsigned connected) {
+        for(auto& o:owner_) if(o>=0 && !((connected>>o)&1)) o=-1;
+        for(int i=0;i<4;++i) {
+            if(!((connected>>i)&1) || owner_[0]==i || owner_[1]==i) continue;
+            if(owner_[0]<0) owner_[0]=i; else if(owner_[1]<0) owner_[1]=i;
+        }
+    }
+    int physical(int slot) const { return owner_[slot]; }
+};
 enum class PadEvent { None, Open, Up, Down, Left, Right, Confirm, Back, Reset };
 
 class PadBindings {

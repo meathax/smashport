@@ -6,10 +6,11 @@
 // picture, with SDF soft shadows from the desk lamp, AO, glossy desk
 // reflections, volumetric haze and a cigarette smoke plume. Rendered into an
 // HDR target at an adaptive internal resolution, then upscaled with bloom.
-cbuffer MenuScene:register(b3){float time,rw,rh,calm;float ow,oh,hasImage,leaders;}; // leaders: top-ten cards in the atlas
+cbuffer MenuScene:register(b3){float time,rw,rh,calm;float ow,oh,hasImage,leaders;float phrases,mpad0,mpad1,mpad2;}; // leaders: top-ten cards, phrases: catch-phrase cards in the atlas
 Texture2D<float4> sceneHdr:register(t5);
 Texture2D<float4> feed:register(t6);
 Texture2D<float4> glowTex:register(t7); // per-monitor light colour, from menuGlowPS
+Texture2D<float4> magTex:register(t8);  // desk magazine cover from the player's data folder (mpad0>.5); never shipped
 SamplerState linearSampler:register(s0);
 struct V{float4 p:SV_Position;float2 uv:TEXCOORD0;};
 
@@ -50,13 +51,15 @@ float3 monitorLocal(float3 p,float c,float r){float3 ctr;float yaw;monitorAt(c,r
 // What each monitor shows. The centre one is the programme feed; the rest cut
 // between camera crops of the captured frames (wide, push-in, surveillance,
 // thermal, quad split, VHS replay), instruments (scoreboard, scope, radar,
-// vitals, ratings, bars, static) and the watcher: the unseen host's eye, his
-// silhouette, a face in the static and messages typed to the contestants.
-// Every so often the host takes over the whole wall. pick: captured frame (0..1).
+// vitals, ratings, bars, static), the host's catch phrases in the ROM font and
+// the watcher: the unseen host's eye, a face in the static and messages typed
+// to the contestants. Every so often the host takes over the whole wall.
+// pick: captured frame (0..1).
 static const float ASP=SCR.x/SCR.y;            // screen aspect (x per y)
 static const float TAKE_PERIOD=53,TAKE_START=46,TAKE_END=51.5;
 static const float HOF_START=20,HOF_END=27.5;   // hall of fame: the top ten in order across the wall
 bool isFeedCh(float ch){return ch<=1||ch==7||ch==8||ch==9||ch==14;}
+float phraseCh(){return phrases>.5?18:16;}   // catch phrase, or a typed message before the ROM font is bound
 float channelOf(float c,float r,out float cut,out float pick){
  float seed=h21(float2(c,r)*3.7+1.1);
  float period=c==0&&r==1?8:5.5+seed*5;float slot=floor(time/period+seed);
@@ -65,7 +68,7 @@ float channelOf(float c,float r,out float cut,out float pick){
  pick=frac((c+2+r*5)*.618034+slot*.381966+.05);
  // takeover: a ripple out from the centre, every monitor becomes the host
  float tk=fmod(time+20,TAKE_PERIOD);float st=TAKE_START+(abs(c)+abs(r-1))*.14;
- if(tk>=st&&tk<TAKE_END){cut=tk-st;return c==0&&r==1?11:10;}
+ if(tk>=st&&tk<TAKE_END){cut=tk-st;return c==0&&r==1?phraseCh():10;}
  if(tk>=TAKE_END&&tk<TAKE_END+.4)cut=min(cut,tk-TAKE_END);  // and cuts back through static
  if(leaders>.5){
   if(tk>=HOF_START&&tk<HOF_END){                 // hall of fame, top row first, reading order
@@ -79,10 +82,10 @@ float channelOf(float c,float r,out float cut,out float pick){
  float h=h21(float2(c+slot*1.31,r-slot*.77));
  if(hasImage>1.5){                           // mostly camera feeds of the show
   if(h<.28)return 0;if(h<.37)return 1;if(h<.43)return 7;if(h<.48)return 9;
-  if(h<.52)return 8;if(h<.56)return 14;if(h<.61)return 10;if(h<.65)return 11;
-  if(h<.69)return 16;if(h<.72)return 15;if(h<.76)return 12;if(h<.80)return 13;
+  if(h<.52)return 8;if(h<.56)return 14;if(h<.59)return 10;if(h<.67)return phraseCh();
+  if(h<.70)return 16;if(h<.72)return 15;if(h<.76)return 12;if(h<.80)return 13;
   return 2+floor((h-.80)/.20*4.99);}
- return h<.12?10:h<.22?11:h<.32?16:h<.38?15:h<.46?12:h<.54?13:2+floor((h-.54)/.46*4.99);
+ return h<.12?10:h<.26?phraseCh():h<.32?16:h<.38?15:h<.46?12:h<.54?13:2+floor((h-.54)/.46*4.99);
 }
 static const int GLY[42]={0x0000000,0x0E8FE31,0x1E8FA3E,0x0F8420F,0x1E8C63E,0x1F87A1F,0x1F87A10,0x0F84E2F,0x118FE31,0x1F2109F,0x0710A4C,0x1197251,0x108421F,0x11DD631,0x11CD671,0x0E8C62E,0x1E8FA10,0x0E8D64D,0x1E8FA51,0x0F8383E,0x1F21084,0x118C62E,0x118C544,0x118D771,0x1151151,0x1151084,0x1F1111F,0x0421004,0x0000004,0x0E11004,0x0E9D72E,0x046108E,0x1E0BA1F,0x1E0B83E,0x1297C42,0x1F8783E,0x0E87A2E,0x1F11108,0x0E8BA2E,0x0E8BC2E,0x0222082,0x0020080};
 static const int MLEN[19]={15,10,11,13,9,14,5,11,14,14,12,12,3,3,9,6,7,4,3};
@@ -111,8 +114,9 @@ float digit(float2 p,int d){int b=SEG[clamp(d,0,9)];float m=9;
  if(b&32)m=min(m,seg2(p,float2(.1,1.88),float2(.1,1.12)));
  if(b&64)m=min(m,seg2(p,float2(.2,1),float2(.8,1)));
  return m;}
-static const float FEED_COLS=8,FEED_ROWS=6;   // atlas layout, matches win_main kMenuFeed*
+static const float FEED_COLS=8,FEED_ROWS=8;   // atlas layout, matches win_main kMenuFeed*
 static const float LEADER_SLOT0=38;            // win_main kMenuFrameSlots
+static const float PHRASE_SLOT0=48;            // win_main kMenuPhraseSlot0
 float3 tileAt(float2 uv,float slot){ // native 410 columns of a 547x256 atlas tile
  float2 tile=float2(fmod(slot,FEED_COLS),floor(slot/FEED_COLS));
  float2 px=float2(68+clamp(uv.x,.002,.998)*410,clamp(uv.y,.002,.998)*256)+tile*float2(547,256);
@@ -155,29 +159,6 @@ float3 hostEye(float2 uv,float seed,float cut){
  float3 bg=float3(.16,.06,.05)*skin*saturate(1.2-length(p)*1.6)*(1-crease*.5)+snow(uv,float2(200,140))*.03;
  float lidRim=smoothstep(.02,0,abs(edge-abs(p.y)))*step(abs(x),1);
  return lerp(bg,col,inside)*(1-lidRim*.6);}
-// The host himself: a backlit silhouette at his desk, eyes catching the light,
-// the cigarette ember glowing (its smoke is the plume in this room).
-float3 hostSilhouette(float2 uv,float seed){
- float2 p=(uv-.5)*float2(ASP,1);
- float3 bg=lerp(float3(.32,.12,.42),float3(.02,.01,.05),saturate(length(p-float2(0,-.2))*1.5));
- bg*=.8+.2*n3(float3(time*2.5,seed*9,0));
- float2 bp=rot2(p,-.25);float slat=smoothstep(.3,.5,abs(frac(bp.y*14+time*.05)-.5)*2);   // venetian blinds
- bg=bg*(.35+.9*slat*saturate(1-abs(bp.x-.25)*1.4))+float3(.05,.02,.07);
- float dh=length((p-float2(0,-.1))/float2(.13,.165))-1;
- float ds=length((p-float2(0,.5))/float2(.55,.32))-1;
- float dn=max(abs(p.x)-.065,abs(p.y-.08)-.1);
- float d=min(min(dh*.14,ds*.3),dn);float fig=smoothstep(.006,-.006,d);
- float rim=smoothstep(.02,0,abs(d))*.35;
- float3 col=bg*(1-fig)+float3(.5,.3,.6)*rim*(1-fig*.6);
- float glow=.25+.75*pow(.5+.5*sin(time*.45+seed*5),10);
- float eyes=smoothstep(.013,0,length(p-float2(.048,-.11)))+smoothstep(.013,0,length(p-float2(-.048,-.11)));
- col+=float3(1,.85,.55)*eyes*glow*1.6;
- float2 em=float2(.11+.004*sin(time*.4),0);
- float pull=.5+.5*pow(.5+.5*sin(time*.8+seed),6);
- col+=float3(1,.3,.04)*smoothstep(.016,0,length(p-em))*(1+pull*2);
- float sy=em.y-p.y;if(sy>0){float sx=p.x-em.x-sin(sy*9+time*.7)*.03*sy*4;
-  col+=float3(.45,.4,.5)*fbm(float3(p*12,time*.4))*exp(-sx*sx/(.0004+sy*.004))*saturate(1-sy*1.6)*.5;}
- return col*(.88+.12*sin(uv.y*420+time*25));}
 // Widescreen leaderboard card: rank and initials in the ROM font (drawn on
 // black by win_main), over a game-show sunburst with chasing marquee bulbs.
 float bulbRing(float2 uv,out float idx){
@@ -202,10 +183,45 @@ float3 leaderCard(float2 uv,float seed,float pick,float cut){
  float idx;float d=bulbRing(uv,idx);float on=step(.5,frac(idx/4-time*(calm>.5?.5:3)));
  col+=float3(1,.78,.4)*(smoothstep(.02,.008,d)*(on?2.2:.25)+exp(-d*55)*(on?.35:.04));
  return col;}
+// The host's catch phrases: win_main writes the ROM's RD15 lettering as a mask
+// (red) with the height inside each line (green); painted here as chrome-gold
+// type with a dark outline and red drop shadow, punched in over a spinning
+// game-show sunburst with chasing bulbs.
+float2 phraseTex(float2 uv,float slot){
+ float2 tile=float2(fmod(slot,FEED_COLS),floor(slot/FEED_COLS));
+ float2 px=float2(68+clamp(uv.x,.002,.998)*410,clamp(uv.y,.002,.998)*256)+tile*float2(547,256);
+ return feed.SampleLevel(linearSampler,px/float2(547*FEED_COLS,256*FEED_ROWS),0).rg;}
+float3 phraseCard(float2 uv,float seed,float pick,float cut){
+ float n=max(phrases,1);float k=min(floor(frac(pick*7.31+seed)*n),n-1);float slot=PHRASE_SLOT0+k;
+ float still=calm>.5?0:1;
+ float pop=1+still*.7*exp(-cut*6)*cos(cut*15);
+ float2 cu=(uv-.5)/pop+.5+still*float2(sin(time*31),cos(time*27))*.004*exp(-cut*4);
+ float2 p=(uv-.5)*float2(ASP,1);float ang=atan2(p.y,p.x);
+ float3 hot=k%4==0?float3(.75,.08,.35):k%4==1?float3(.1,.25,.8):k%4==2?float3(.75,.35,.02):float3(.45,.05,.7);
+ float rays=smoothstep(.4,.6,abs(frac(ang/6.2832*14+still*time*.06+seed)-.5)*2);
+ float3 col=lerp(hot*.18,hot*.7,rays)*saturate(1.3-length(p)*1.15);
+ col+=float3(.04,.02,.05)*step(.5,frac((uv.y+time*.05*still)*40));          // faint studio scan bands
+ float2 t=phraseTex(cu,slot);float ink=t.x;
+ float o=0;[unroll]for(int i=0;i<8;++i){float a=i*.7854;o=max(o,phraseTex(cu+float2(cos(a),sin(a))*float2(.007,.007*ASP),slot).x);}
+ float sh=phraseTex(cu-float2(.016,-.034),slot).x;
+ col=lerp(col,float3(.35,.01,.02),saturate(sh)*(1-o));                        // red drop shadow
+ col=lerp(col,float3(.02,.01,.04),saturate(o*1.4));                           // dark outline
+ float g=saturate(t.y/max(t.x,.004));
+ float3 fill=lerp(float3(1,1,.78),float3(1,.72,.12),smoothstep(.05,.48,g));
+ fill=lerp(fill,float3(.95,.22,.04),smoothstep(.55,1,g));
+ fill+=float3(1,1,.9)*.55*exp(-pow((g-.5)*16,2));                            // chrome horizon
+ float shine=exp(-pow((cu.x+cu.y*.45-frac(time*.27+seed)*2.6+.4)*9,2));
+ col=lerp(col,fill*1.25+shine*.8,saturate(ink*1.3));
+ col+=float3(1,.9,.7)*still*.7*exp(-cut*9);                                   // cut-in flash
+ float idx;float d=bulbRing(uv,idx);float on=step(.5,frac(idx/3-time*(calm>.5?.5:4)));
+ col+=float3(1,.78,.4)*(smoothstep(.02,.008,d)*(on?2.2:.25)+exp(-d*55)*(on?.35:.04));
+ return col;}
 float3 screenImage(float ch,float2 uv,float seed,float pick,float cut){
  if(ch==17)return leaderCard(uv,seed,pick,cut);
  if(ch<=1&&hasImage<.5)ch=ch==0?2:3;
- if(isFeedCh(ch)&&hasImage<.5)ch=11;
+ if(isFeedCh(ch)&&hasImage<.5)ch=phraseCh();
+ if(ch==18&&phrases<.5)ch=16;
+ if(ch==18)return phraseCard(uv,seed,pick,cut);
  if(ch==0){return feedAt(uv,pick);}
  if(ch==1){ // a different camera: slow zoom/pan across the feed
   float z=.45+.15*sin(time*.11+seed*6);float2 o=float2(.5+.3*sin(time*.07+seed*9),.5+.25*cos(time*.09+seed*4));
@@ -256,7 +272,6 @@ float3 screenImage(float ch,float2 uv,float seed,float pick,float cut){
   col+=label(uv,14,float2(.07,.1),.01,16,0)*step(frac(time*1.1),.7);
   return col;}
  if(ch==10)return hostEye(uv,seed,cut);
- if(ch==11)return hostSilhouette(uv,seed);
  if(ch==15){ // a face surfacing in the static
   float n=snow(uv,float2(220,160));float2 p=(uv-.5)*float2(ASP,1);
   float rev=pow(saturate(sin(time*.37+seed*5)),5);
@@ -312,7 +327,7 @@ float3 crt(float c,float r,float2 uv,float2 px){
 }
 float3 monitorGlowCalc(float c,float r){ // average picture colour, used as its light
  float cut,pick;float ch=channelOf(c,r,cut,pick);if(cut<.18)ch=6;if(ch<=1&&hasImage<.5)ch=ch==0?2:3;
- if(isFeedCh(ch)&&hasImage<.5)ch=11;
+ if(isFeedCh(ch)&&hasImage<.5)ch=phraseCh();
  float3 g;
  if(isFeedCh(ch)){g=(feedAt(float2(.3,.4),pick)+feedAt(float2(.7,.55),pick)+feedAt(float2(.5,.25),pick)+feedAt(float2(.5,.75),pick))*.25+.04;
   if(ch==7)g=float3(.25,1,.35)*luma(g)*1.1;else if(ch==8)g=thermal(luma(g))*.6;}
@@ -321,7 +336,7 @@ float3 monitorGlowCalc(float c,float r){ // average picture colour, used as its 
  else if(ch==4||ch==12)g=float3(.04,.3,.1);
  else if(ch==5)g=float3(.03,.25,.1);
  else if(ch==10)g=float3(.22,.08,.05)*saturate(cut*3);
- else if(ch==11)g=float3(.12,.05,.17);
+ else if(ch==18)g=float3(.42,.24,.08);
  else if(ch==13)g=float3(.2,.1,.06);
  else if(ch==16)g=float3(.1,.02,.015);
  else if(ch==17)g=float3(.4,.16,.07);
@@ -335,16 +350,69 @@ float3 monitorGlow(float c,float r){return glowTex.Load(int3(int(c+2)+int(r)*5,0
 // ---- booth ------------------------------------------------------------
 static const float DESK=.76;
 static const float DT=DESK+.035;                                  // desk top surface
-static const float3 ASH_P=float3(-1.66,DT,.48),MUG_P=float3(-1.18,DT,.72);
+static const float3 ASH_P=float3(-1.66,DT,.48),MUG_P=float3(-1.48,DT,.64);
 static const float3 CIG_E0=float3(-1.5535,.831,.5528),CIG_E1=float3(-1.6402,.819,.4936);   // filter end, lit end
-static const float3 MIC_M0=float3(1.2,DT,.62),MIC_M1=float3(1.12,DESK+.42,.5),MIC_M2=float3(.82,DESK+.46,.4);
-static const float3 MIC_C=float3(.8,1.15,.45),MIC_A=float3(-.6553,.094,.7494);   // capsule centre, axis to the host
+static const float3 MIC_M0=float3(1.6,DT,.74),MIC_M1=float3(1.52,DESK+.42,.62),MIC_M2=float3(1.22,DESK+.46,.52);
+static const float3 MIC_C=float3(1.2,1.15,.57),MIC_A=float3(-.6553,.094,.7494);   // capsule centre, axis to the host
 static const float3 MIC_SIDE=float3(-.7528,0,-.6583),MIC_UP=float3(.0619,.996,-.0707);
 static const float3 LAMP_J2=float3(-1.98,1.44,.22),LAMP_S=float3(.3618,-.9044,.2261);    // head joint, shade axis
 static const float3 LAMP_P=float3(-1.9529,1.3722,.2370);                                  // the bulb
 static const float3 LAMP_C=float3(1,.6,.28)*2.3;
 static const int HOST_TXT[4]={8,15,19,20};                       // "HOST" in the 5x5 font
 static const float CON_CW=.0875;                                   // console channel width (24 strips)
+// Console sits near the host's (camera's) edge of the desk; its face tilts up toward
+// the host (rises toward the monitors), faders nearest the host, meters on the far side.
+float3 conQ(float3 p){float3 q=p-float3(.15,DESK+.11,.70);q.yz=rot2(q.yz,-.32);return q;}
+float3 meterQ(float3 p){float3 q=p-float3(.15,DESK+.27,.45);q.yz=rot2(q.yz,.15);return q;}
+// Magazine on a black wire easel left of the console, cover turned to the host.
+// magQ: easel frame (yaw only, y up); magPQ: cover frame, leaning back 30 degrees.
+static const float3 MAG_O=float3(-1.10,DT+.008,.84);static const float MAG_YAW=.35,MAG_TILT=.52;
+static const float2 MAG_H=float2(.073,.118);                      // half size of a digest-sized booklet
+float3 magQ(float3 p){float3 q=p-MAG_O;q.xz=rot2(q.xz,MAG_YAW);return q;}
+float3 magPQ(float3 p){float3 q=magQ(p);q.yz=rot2(q.yz,MAG_TILT);return q;}
+// Executive name plate: walnut block with a brushed gold plate leaning back in its slot.
+static const float3 NP_O=float3(1.66,DT,.32);static const float NP_YAW=-.55,NP_TILT=.35;
+static const float2 NP_H=float2(.28,.07);
+float3 npQ(float3 p){float3 q=p-NP_O;q.xz=rot2(q.xz,NP_YAW);return q;}
+float3 npPQ(float3 p){float3 q=npQ(p)-float3(0,.036,0);q.yz=rot2(q.yz,NP_TILT);return q;}
+float3 npToWorld(float3 v){v.yz=rot2(v.yz,-NP_TILT);v.xz=rot2(v.xz,-NP_YAW);return v;}
+// "JASPER POWELL" in a condensed stroke font, cap height 1. Each letter is
+// capsule strokes and arcs; only the letter whose cell holds u is evaluated.
+float segD(float2 p,float2 a,float2 b){float2 pa=p-a,ba=b-a;return length(pa-ba*saturate(dot(pa,ba)/dot(ba,ba)));}
+float arcD(float2 p,float2 c,float r,float a0,float a1){float2 q=p-c;float a=a0+fmod(fmod(atan2(q.y,q.x)-a0,6.28319)+6.28319,6.28319);
+ if(a<=a1)return abs(length(q)-r);
+ return min(length(p-c-r*float2(cos(a0),sin(a0))),length(p-c-r*float2(cos(a1),sin(a1))));}
+float letterD(int k,float2 p){
+ if(k==0)return min(segD(p,float2(.5,1),float2(.5,.28)),arcD(p,float2(.27,.28),.23,3.6,6.28319));                       // J
+ if(k==1)return min(min(segD(p,float2(0,0),float2(.36,1)),segD(p,float2(.36,1),float2(.72,0))),segD(p,float2(.13,.34),float2(.59,.34))); // A
+ if(k==2)return min(arcD(p,float2(.29,.745),.255,.35,4.7124),arcD(p,float2(.29,.255),.255,-2.8,1.5708));               // S
+ float bowl=min(min(segD(p,float2(0,0),float2(0,1)),segD(p,float2(0,1),float2(.3,1))),min(segD(p,float2(0,.5),float2(.3,.5)),arcD(p,float2(.3,.75),.25,-1.5708,1.5708)));
+ if(k==3)return bowl;                                                                                                    // P
+ if(k==4)return min(min(segD(p,float2(0,0),float2(0,1)),segD(p,float2(0,1),float2(.48,1))),min(segD(p,float2(0,.5),float2(.4,.5)),segD(p,float2(0,0),float2(.48,0)))); // E
+ if(k==5)return min(bowl,segD(p,float2(.26,.5),float2(.56,0)));                                                          // R
+ if(k==6)return min(min(arcD(p,float2(.38,.62),.38,0,3.1416),arcD(p,float2(.38,.38),.38,3.1416,6.28319)),min(segD(p,float2(0,.38),float2(0,.62)),segD(p,float2(.76,.38),float2(.76,.62)))); // O
+ if(k==7)return min(min(segD(p,float2(0,1),float2(.2,0)),segD(p,float2(.2,0),float2(.43,.72))),min(segD(p,float2(.43,.72),float2(.66,0)),segD(p,float2(.66,0),float2(.86,1)))); // W
+ return min(segD(p,float2(0,1),float2(0,0)),segD(p,float2(0,0),float2(.48,0)));                                         // L
+}
+static const int NAME_CH[12]={0,1,2,3,4,5,3,6,7,4,8,8};
+static const float NAME_X0[12]={0,.9,1.94,2.84,3.71,4.51,5.69,6.56,7.64,8.82,9.62,10.42};
+static const float NAME_CUT[11]={.74,1.78,2.68,3.55,4.35,5.38,6.4,7.48,8.66,9.46,10.26};
+static const float NAME_S=.055,NAME_CX=.82,NAME_HALF=5.45,NAME_R=.085;   // metres per unit, x condense, centre, stroke radius
+float nameD(float2 u){int i=0;[loop]for(int k=0;k<11;++k)if(u.x>=NAME_CUT[k])i=k+1;
+ return letterD(NAME_CH[i],u-float2(NAME_X0[i],0))-NAME_R;}
+float2 npFaceUnits(float3 pq){return float2(pq.x/(NAME_S*NAME_CX)+NAME_HALF,(pq.y-NP_H.y)/NAME_S+.5);}
+// Engraved artwork on the plate face: 1 = black enamel (letters, double border).
+float npInk(float3 pq,float t){
+ if(pq.z<.002)return 0;
+ float aa=max(t*1.5/(rh*NAME_S),.012);
+ float ink=smoothstep(aa,-aa,nameD(npFaceUnits(pq)));
+ float2 bd=abs(pq.xy-float2(0,NP_H.y))-float2(.258,.054);float bx=length(max(bd,0))+min(max(bd.x,bd.y),0);
+ float lw=max(t*1.2/rh,.0012);
+ ink=max(ink,smoothstep(lw*1.2,lw*.4,abs(bx)));ink=max(ink,smoothstep(lw*.8,lw*.2,abs(bx+.0055)));
+ return ink;}
+// Studio softbox the gold sees: a broad warm strip high on the host's left.
+float3 softbox(float3 r){float strip=smoothstep(.3,.02,abs(r.x+.22))*smoothstep(.12,.45,r.y)*smoothstep(1,.75,r.y);
+ return float3(1,.93,.82)*(.05+.22*smoothstep(-.1,.7,r.y)+1.3*strip);}
 float faderZ(float id){return .12+.055*sin(id*2.13+1.7*sin(time*.11+id*.7));}
 float3 emberC(){return float3(1,.3,.05)*(.75+.2*sin(time*1.9)+.2*(n3(float3(time*4,1,1))-.5));}
 float2 map(float3 p){
@@ -365,10 +433,11 @@ float2 map(float3 p){
   float top=sdRBox(p-float3(0,DESK,.55),float3(3.3,.035,.6),.025);if(top<r.x)r=float2(top,2);
   float front=sdBox(p-float3(0,DESK*.5,1.12),float3(3.3,DESK*.5,.04));if(front<r.x)r=float2(front,3);
   // mixing console: chassis, walnut cheeks, VU meter bridge, knobs and fader caps
-  float3 cq=p-float3(.15,DESK+.07,.32);cq.yz=rot2(cq.yz,.32);
+  float3 cq=conQ(p);
   float console=sdRBox(cq,float3(1.05,.05,.24),.02);if(console<r.x)r=float2(console,4);
+  float plinth=max(sdBox(p-float3(.15,DESK+.12,.70),float3(1.04,.09,.22)),cq.y);if(plinth<r.x)r=float2(plinth,22);
   float cheek=sdRBox(float3(abs(cq.x)-1.085,cq.y-.005,cq.z),float3(.03,.068,.26),.012);if(cheek<r.x)r=float2(cheek,22);
-  float3 mb=p-float3(.15,DESK+.17,.06);mb.yz=rot2(mb.yz,.15);
+  float3 mb=meterQ(p);
   float bridge=sdRBox(mb,float3(1.02,.05,.035),.008);if(bridge<r.x)r=float2(bridge,23);
   if(console<.04){
    float id=clamp(floor((cq.x+1.05)/CON_CW),0,23);float cx=(id+.5)*CON_CW-1.05;
@@ -376,7 +445,7 @@ float2 map(float3 p){
    float knob=sdCyl(float3(cq.x-cx,cq.y-.062,cq.z-cz),.0105,.01)-.0015;if(knob<r.x)r=float2(knob,24);
    float cap=sdRBox(float3(cq.x-cx,cq.y-.063,cq.z-faderZ(id)),float3(.013,.011,.008),.003);if(cap<r.x)r=float2(cap,25);}
   // broadcast microphone in a shock mount on a sprung boom arm
-  if(length(p-float3(1,1,.5))-.55<r.x){
+  if(length(p-float3(1.4,1,.62))-.55<r.x){
    float3 m0=MIC_M0,m1=MIC_M1,m2=MIC_M2;
    float3 o1=normalize(cross(m1-m0,float3(0,1,0)))*.011,o2=normalize(cross(m2-m1,float3(0,1,0)))*.011;
    float arm=min(sdCyl(p-m0-float3(0,.012,0),.06,.008)-.004,sdCyl(p-m0-float3(0,.03,0),.022,.014)-.002);
@@ -422,6 +491,25 @@ float2 map(float3 p){
    if(butt<r.x)r=float2(butt,15);
    float cig=sdCap(p,CIG_E0,CIG_E1,.0042);if(cig<r.x)r=float2(cig,14);
   }
+  // magazine on its wire easel
+  if(length(p-MAG_O-float3(0,.1,-.03))-.2<r.x){
+   float3 mq=magPQ(p);
+   float mag=sdRBox(mq-float3(0,MAG_H.y,.003),float3(MAG_H.x,MAG_H.y,.003),.0012);if(mag<r.x)r=float2(mag,31);
+   float3 eq=magQ(p);eq.x=abs(eq.x);
+   float wire=min(sdCap(eq,float3(.062,.012,.012),float3(0,.012,.012),.0035),sdCap(eq,float3(.05,.003,.02),float3(.05,.003,-.12),.0032));
+   wire=min(wire,min(sdCap(eq,float3(.062,.012,.012),float3(.05,.003,.02),.0035),sdCap(eq,float3(.05,.003,-.12),float3(.03,.105,-.058),.0032)));
+   wire=min(wire,sdCap(eq,float3(.05,.003,-.12),float3(0,.003,-.12),.0032));
+   if(wire<r.x)r=float2(wire,5);
+  }
+  // name plate
+  if(length(p-NP_O-float3(0,.07,0))-.34<r.x){
+   float3 bq=npQ(p);
+   float base=sdRBox(bq-float3(0,.02,0),float3(.3,.02,.05),.007);
+   base=max(base,-sdBox(bq-float3(0,.04,0),float3(.285,.008,.005)));     // routed slot
+   if(base<r.x)r=float2(base,22);
+   float3 pq=npPQ(p);
+   float plate=sdRBox(pq-float3(0,NP_H.y,0),float3(NP_H.x,NP_H.y,.0035),.002);if(plate<r.x)r=float2(plate,32);
+  }
   // anglepoise lamp: cast base, twin-rod arms on sprung knuckles, enamel shade
   if(length(p-float3(-2.12,1.12,.27))-.45<r.x){
    float3 LB=float3(-2.3,DT,.32),J0=LB+float3(0,.05,0),J1=float3(-2.2,DESK+.52,.14);
@@ -460,7 +548,7 @@ float ambientOcc(float3 p,float3 n){float o=0,w=1;[loop]for(int i=1;i<=4;++i){fl
 
 // Two ceiling spots wash the desk; their beams hang in the haze with dust.
 static const float3 SPOT_P[2]={float3(-1.15,3.3,.6),float3(1.2,3.3,.55)};
-static const float3 SPOT_T[2]={float3(-.55,DESK,.45),float3(.75,DESK,.4)};
+static const float3 SPOT_T[2]={float3(-.85,DESK,.62),float3(.75,DESK,.65)};
 static const float3 SPOT_C=float3(1,.84,.66)*7;
 float spotCone(int i,float3 p){float3 d=normalize(SPOT_T[i]-SPOT_P[i]);return smoothstep(.935,.975,dot(normalize(p-SPOT_P[i]),d));}
 
@@ -480,7 +568,7 @@ float3 rackFace(float3 p,out float3 alb){
  return e;}
 
 float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
- float3 alb=.3,emi=0;float gloss=.1;
+ float3 alb=.3,emi=0;float gloss=.1;float3 sc=1; // sc: specular tint (gold)
  if(mat==0){ // studio carpet: a worn diamond weave
   float2 c=p.xz*6;float2 d=abs(frac(float2(c.x+c.y,c.x-c.y)*.5)-.5);float dia=smoothstep(.06,.0,abs(d.x-d.y)-.02);
   alb=lerp(float3(.07,.025,.03),float3(.11,.05,.03),dia)*(.75+.5*n3(p*40));}
@@ -497,7 +585,7 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
  else if(mat==2){float grain=n3(float3(p.x*3,p.z*40,0));alb=float3(.16,.07,.035)*(.7+.5*grain);gloss=.85;}
  else if(mat==3){alb=float3(.06,.03,.02);gloss=.3;}
  else if(mat==4){ // console chassis: channel strips, LED ladders, scribble tape, fader slots
-  float3 cq=p-float3(.15,DESK+.07,.32);cq.yz=rot2(cq.yz,.32);
+  float3 cq=conQ(p);
   float id=clamp(floor((cq.x+1.05)/CON_CW),0,23);float lx=cq.x-((id+.5)*CON_CW-1.05);
   alb=float3(.035,.038,.044)*(fmod(id,2)<1?1:.85);gloss=.45;
   alb*=1-.6*smoothstep(.0015,0,abs(abs(lx)-CON_CW*.5));                     // strip seams
@@ -512,14 +600,14 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
    float dot_=smoothstep(.0016,.001,length(float2(lx-.022,frac((cq.z+.17)/.05+.5)*.05-.025)))*step(cq.z,.0);
    alb=lerp(alb,float3(.6,.6,.6),dot_);}}
  else if(mat==24){ // knobs: colour per row, white pointer line
-  float3 cq=p-float3(.15,DESK+.07,.32);cq.yz=rot2(cq.yz,.32);
+  float3 cq=conQ(p);
   float id=clamp(floor((cq.x+1.05)/CON_CW),0,23);float row=clamp(round((cq.z+.17)/.05),0,3);
   float2 kq=float2(cq.x-((id+.5)*CON_CW-1.05),cq.z-(-.17+row*.05));
   alb=row==0?float3(.45,.04,.04):row==1?float3(.05,.12,.42):row==2?float3(.04,.3,.12):float3(.18,.18,.19);gloss=.7;
   float a=(h21(float2(id,row))-.5)*4.4;float2 dk=float2(sin(a),-cos(a));
   if(cq.y>.07&&abs(dot(kq,float2(dk.y,-dk.x)))<.0014&&dot(kq,dk)>.002){alb=float3(.9,.9,.88);}}
  else if(mat==25){ // fader caps, ridged with a centre line
-  float3 cq=p-float3(.15,DESK+.07,.32);cq.yz=rot2(cq.yz,.32);float id=clamp(floor((cq.x+1.05)/CON_CW),0,23);
+  float3 cq=conQ(p);float id=clamp(floor((cq.x+1.05)/CON_CW),0,23);
   alb=float3(.55,.55,.53);gloss=.6;alb*=1-.8*step(abs(cq.z-faderZ(id)),.0012)*step(.07,cq.y);}
  else if(mat==5){alb=float3(.02,.02,.022);gloss=.6;}
  else if(mat==6){alb=float3(.015,.015,.017)*(.6+.8*n3(p*300));gloss=.05;}
@@ -588,7 +676,7 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
  else if(mat==21){float an=n3(p*310+1.7)*.55+n3(p.zxy*770+4.1)*.45;alb=float3(.36,.355,.345)*(.5+.75*an);alb*=1-.7*smoothstep(.62,.7,n3(p.yzx*530+7));gloss=0;}   // ash
  else if(mat==22){alb=float3(.13,.055,.022)*(.6+.6*n3(float3(p.x*40,p.y*3,p.z*300)));gloss=.75;}   // walnut cheeks
  else if(mat==23){ // meter bridge: eight backlit VU meters
-  float3 mb=p-float3(.15,DESK+.17,.06);mb.yz=rot2(mb.yz,.15);alb=float3(.02,.02,.022);gloss=.5;
+  float3 mb=meterQ(p);alb=float3(.02,.02,.022);gloss=.5;
   if(mb.z>.03){float cell=(mb.x+1.02)/2.04*8;float ci=floor(cell);float cx=(frac(cell)-.5)*.255;float cy=mb.y;
    if(abs(cx)<.1&&abs(cy)<.034){
     float2 pv=float2(cx,cy+.05);float rr=length(pv);float an=atan2(pv.x,pv.y);
@@ -597,6 +685,29 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
     float tick=step(abs(rr-.068),.0012)*step(abs(an),.8)*step(.6,frac(an*9));
     float red=step(abs(rr-.066),.003)*step(.45,an)*step(an,.8);
     alb=0;emi=float3(1,.68,.3)*.9*(1-tick-needle)+float3(1,.1,.05)*red*1.5;emi=max(emi,0);gloss=.9;}}}
+ else if(mat==31){ // magazine: the cover image on the front, page block on the edges
+  float3 mq=magPQ(p);float2 uv=float2(mq.x/MAG_H.x*.5+.5,1-mq.y/(2*MAG_H.y));
+  gloss=.55;
+  if(mq.z>.0048){
+   if(mpad0>.5){float tw,th;magTex.GetDimensions(tw,th);
+    float lod=log2(max(th*t*1.45/(rh*2*MAG_H.y),1));
+    alb=pow(saturate(magTex.SampleLevel(linearSampler,saturate(uv),lod).rgb),2.2)*.9;}
+   else{ // no cover image in the data folder: a plain glossy tips booklet
+    alb=lerp(float3(.05,.12,.35),float3(.5,.05,.04),smoothstep(.55,.85,uv.y));
+    if(uv.y<.2){alb=float3(.75,.7,.1);float2 gp=float2((uv.x-.14)/.72*23,(uv.y-.04)/.12*5);int ci=int(floor(gp.x/6));
+     if(gp.x>=0&&ci<4&&glyphAt(float2(gp.x-ci*6,gp.y),ci==0?20:ci==1?9:ci==2?16:19)>.5)alb=float3(.6,.04,.03);}}
+   alb*=1-.25*smoothstep(.93,1,abs(uv.x*2-1));}                                       // spine crease shading
+  else if(mq.z<.0012){alb=float3(.55,.52,.46)*(.9+.1*n3(p*300));gloss=.4;}             // back cover
+  else{alb=float3(.78,.76,.7)*(.82+.18*sin(mq.z*9000));gloss=.05;}}                      // page edges
+ else if(mat==32){ // brushed gold plate, black-filled engraving with bright cut lips
+  float3 pq=npPQ(p);float br=n3(float3(pq.x*25,pq.y*2600,1));
+  alb=float3(.07,.045,.012);sc=float3(1,.77,.34)*(.8+.35*br);gloss=.78+.12*br;
+  float ink=npInk(pq,t);
+  if(pq.z>.002){float2 u=npFaceUnits(pq);const float e=.02;float d=nameD(u);
+   if(d>-.02&&d<.05){float2 g=float2(nameD(u+float2(e,0))-nameD(u-float2(e,0)),nameD(u+float2(0,e))-nameD(u-float2(0,e)))/(2*e);
+    float lip=smoothstep(.05,.0,d)*step(-.02,d);
+    n=normalize(n-(npToWorld(float3(1,0,0))*g.x+npToWorld(float3(0,1,0))*g.y)*lip*.9);}}
+  alb=lerp(alb,float3(.012,.011,.01),ink);sc=lerp(sc,.18,ink);gloss=lerp(gloss,.45,ink);}
  else if(mat==9){
   float mc,mr;monitorCell(p,mc,mr);float3 q=monitorLocal(p,mc,mr);
   float2 uv=float2(q.x/SCR.x,-q.y/SCR.y)*.5+.5;
@@ -614,13 +725,13 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
   float face=saturate(dot(sn,-L)*1.2+.15);if(face<=0)continue;
   float nl=saturate(dot(n,L));float3 h=normalize(L+v);
   float3 lc=monitorGlow(c,r)*face*.5/(dl2+.25);
-  col+=lc*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04))*ao;}
+  col+=lc*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04)*sc)*ao;}
  // anglepoise bulb: the shade itself casts the cut-off (soft shadow), the cone
  // only shapes the falloff where no shadow ray is traced
  {float3 L=LAMP_P-p;float dl=length(L);L/=dl;float cd=dot(-L,LAMP_S);
   float cone=full?smoothstep(.2,.55,cd)*(.55+.45*smoothstep(.75,.95,cd)):smoothstep(.62,.85,cd);
   float nl=saturate(dot(n,L));if(cone*nl>0&&mat!=28){float s=full?softShadow(p+n*.004,L,dl-.03):1;float3 h=normalize(L+v);
-   col+=LAMP_C*cone/(dl*dl+.004)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04))*s;}}
+   col+=LAMP_C*cone/(dl*dl+.004)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04)*sc)*s;}}
  // warm bounce off the lit pool on the desk
  {float3 L=float3(-1.72,DT+.1,.38)-p;float d2=dot(L,L);col+=LAMP_C*float3(1,.55,.32)*.01*alb*saturate(dot(n,L*rsqrt(d2))*.7+.3)/(d2+.04);}
  // the cigarette's ember lights its own ash and the ashtray
@@ -628,7 +739,7 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
  // ceiling spots, shadowed in the primary view
  [loop]for(int k=0;k<2;++k){float3 L=SPOT_P[k]-p;float dl=length(L);L/=dl;float cone=spotCone(k,p);
   float nl=saturate(dot(n,L));if(cone*nl>0){float s=full?softShadow(p+n*.01,L,dl-.1):1;float3 h=normalize(L+v);
-   col+=SPOT_C*cone/(dl*dl)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04))*s;}}
+   col+=SPOT_C*cone/(dl*dl)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04)*sc)*s;}}
  if(mat==9){float fr=.04+.5*pow(1-saturate(dot(n,v)),5);col+=fr*float3(.08,.07,.06);} // glass sheen
  return col+emi;
 }
@@ -683,6 +794,13 @@ float3 render(float3 ro,float3 rd,float2 px){
    float rough=.75+.25*n3(float3(p.x*6,p.z*60,1));
    col+=rc*lerp(.18,.9,fres)*rough;
   }
+  else if(hit.y==32){ // gold: Schlick metal reflection of the room and the studio softbox
+   float3 pq=npPQ(p);float ink=npInk(pq,t);float br=n3(float3(pq.x*25,pq.y*2600,1));
+   float3 rr=reflect(rd,n);float2 h2=march(p+n*.004,rr,10,48);float3 rc=softbox(rr);
+   if(h2.y>=0){float3 q=p+rr*h2.x;rc+=shade(q,normalAt(q,h2.x),rr,h2.y,h2.x,px,false);}
+   float3 G=float3(1,.77,.34);float3 F=G+(1-G)*pow(1-saturate(dot(n,-rd)),5);
+   col+=rc*F*(.75+.4*br)*(1-ink*.92);
+  }
  }
  // haze lit by the screens and the lamp
  [loop]for(int i=0;i<15;++i){float c=float(i%5)-2,r=float(i/5);float3 ctr;float yaw;monitorAt(c,r,ctr,yaw);
@@ -694,11 +812,11 @@ float3 render(float3 ro,float3 rd,float2 px){
  return col;
 }
 
-// Studio cameras. Wide, push-in on the programme monitor, low dolly across
-// the desk, truck along the wall. Reduce-motion and the host's takeovers hold
-// the wide shot. since/until: seconds from the last cut and to the next.
-static const float SHOT_LEN=13;
-static const int SHOT_SEQ[6]={0,1,0,2,0,3};
+// Studio cameras: every shot frames the whole monitor wall, with slow gentle
+// drifts and no close-ups. Reduce-motion and the host's takeovers hold the
+// first wide shot. since/until: seconds from the last cut and to the next.
+static const float SHOT_LEN=18;
+static const int SHOT_SEQ[4]={0,1,2,3};
 int shotAt(out float since,out float until){
  if(calm>.5){since=until=99;return 0;}
  float tk=fmod(time+20,TAKE_PERIOD);const float hold=TAKE_START-1.5;
@@ -709,17 +827,22 @@ int shotAt(out float since,out float until){
  if(hof&&tk<hofHold)until=min(until,hofHold-tk);
  since=min(since,tk);                                         // and cut fresh out of either
  if(hof&&tk>=HOF_END)since=min(since,tk-HOF_END);
- return SHOT_SEQ[int(fmod(k,6))];}
+ return SHOT_SEQ[int(fmod(k,4))];}
 float ease(float x){x=saturate(x);return x*x*(3-2*x);}
+// Wall spans about x -2.95..2.95, y .57..3.15 around z -1.5; every shot keeps
+// at least 3.4 units back with fl<=1.4 so all fifteen sets stay in frame even at 4:3.
 void cameraFor(out float3 ro,out float3 ta,out float fl){
- float since,until;int sh=shotAt(since,until);float u=since/SHOT_LEN;
+ float since,until;int sh=shotAt(since,until);float s=ease(since/SHOT_LEN);
  float sway=lerp(1,.3,calm);
- if(sh==1){ro=lerp(float3(.4,1.42,1.75),float3(.06,1.66,.7),ease(u));ta=float3(.02,1.86,-1.75);fl=1.8;}
- else if(sh==2){ro=float3(lerp(-2.05,-.25,u),DESK+.3+.03*sin(time*.6),1.02);ta=float3(lerp(-1.25,.7,u),DESK+.4,-.25);fl=1.3;}
- else if(sh==3){ro=float3(lerp(2.1,.55,u),2.05,.5);ta=float3(lerp(-.7,-1.9,u),1.62,-1.9);fl=1.5;}
+ if(sh==1){ // slow truck left to right
+  ro=float3(lerp(-.7,.7,s),1.5,2.0);ta=float3(lerp(-.25,.25,s),1.82,-1.5);fl=1.35;}
+ else if(sh==2){ // gentle crane up while easing back
+  ro=float3(.3,lerp(1.2,1.7,s),lerp(1.9,2.1,s));ta=float3(0,1.85,-1.5);fl=1.4;}
+ else if(sh==3){ // high angle, slow drift right to left
+  ro=float3(lerp(.8,-.6,s),2.0,2.1);ta=float3(lerp(.1,-.1,s),1.75,-1.5);fl=1.35;}
  else{ro=float3(sin(time*.045)*.55*sway,1.3+sin(time*.07)*.05*sway,1.95+sin(time*.033)*.18*sway);
-  ta=float3(sin(time*.06+1)*.45*sway,1.5,-1.6);fl=1.45;}
- ro+=float3(sin(time*1.7),sin(time*2.3+1),0)*.004*sway;   // handheld
+  ta=float3(sin(time*.06+1)*.45*sway,1.5,-1.6);fl=1.4;}
+ ro+=float3(sin(time*1.7),sin(time*2.3+1),0)*.001*sway;   // faint handheld breath
 }
 float4 menuScenePS(V v):SV_Target{
  float2 res=float2(rw,rh);float2 uv=(v.p.xy*2-res)/res.y;uv.y=-uv.y;

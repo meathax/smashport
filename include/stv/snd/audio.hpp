@@ -11,10 +11,33 @@
 
 #include "stv/snd/ops.hpp"
 
-#include <deque>
+#include <cstddef>
 #include <vector>
 
 namespace stv::snd {
+
+// FIFO over one contiguous buffer. MSVC std::deque allocates a block every
+// four floats (every element for 16-byte Steps); the mixer pushes and pops
+// each 55.9 kHz YM sample and every DAC/CVSD step, so that was an allocation
+// per few samples. Same element order and values; storage only.
+template <class T> class Fifo {
+public:
+    void push_back(const T& v) { buf_.push_back(v); }
+    void pop_front() {
+        if (++head_ == buf_.size()) { buf_.clear(); head_ = 0; }
+        else if (head_ >= 4096 && head_ * 2 >= buf_.size()) { buf_.erase(buf_.begin(), buf_.begin() + std::ptrdiff_t(head_)); head_ = 0; }
+    }
+    T& front() { return buf_[head_]; }
+    const T& operator[](std::size_t i) const { return buf_[head_ + i]; }
+    std::size_t size() const { return buf_.size() - head_; }
+    bool empty() const { return head_ == buf_.size(); }
+    const T* begin() const { return buf_.data() + head_; }
+    const T* end() const { return buf_.data() + buf_.size(); }
+    template <class It> void assign(It first, It last) { buf_.assign(first, last); head_ = 0; }
+private:
+    std::vector<T> buf_;
+    std::size_t head_{};
+};
 
 constexpr uint32_t kYmRate = 3579545 / 64;       // ymfm opm sample_rate(clock)
 constexpr uint32_t kDacRate = 48000 * 32;        // dac_device_base stream
@@ -51,6 +74,12 @@ public:
     void render_until(const Atto& known, std::vector<float>& out);
 
     uint64_t ym_generated() const { return ym_base_ + ym_.size(); }
+    // Host presentation only (never the live board's output): when set, every
+    // rendered sample also appends its effects stem (DAC + CVSD) to `tap`.
+    void set_sfx_tap(std::vector<float>* tap) { sfx_tap_ = tap; }
+    // Host presentation only: scale the YM (music) and DAC+CVSD (effects) stems
+    // on a standalone copy. The live mixer never calls this, so its sum is exact.
+    void set_stem_gains(float music, float sfx) { stems_ = true; ym_gain_ = music; sfx_gain_ = sfx; }
     // Exact mixer position for an online join (pending chip samples and levels).
     void save_state(std::vector<uint8_t>& out) const;
     bool load_state(const uint8_t*& p, const uint8_t* end);
@@ -58,15 +87,18 @@ public:
 
 private:
     struct Step { uint64_t index; float value; };   // value from stream sample `index` onwards
-    float level_over(std::deque<Step>& steps, float& current, uint32_t rate, double t0, double t1);
+    float level_over(Fifo<Step>& steps, float& current, uint32_t rate, double t0, double t1);
 
     uint32_t out_rate_;
     uint64_t out_index_{};               // next output sample
-    std::deque<float> ym_;               // YM stream samples from ym_base_
+    Fifo<float> ym_;               // YM stream samples from ym_base_
     uint64_t ym_base_{};
-    std::deque<Step> dac_, cvsd_;
+    Fifo<Step> dac_, cvsd_;
     float dac_level_{-1.0f};             // code 0 until the PIA drives port A
     float cvsd_level_{};
+    std::vector<float>* sfx_tap_{};
+    bool stems_{};
+    float ym_gain_{1.0f}, sfx_gain_{1.0f};
 };
 
 }  // namespace stv::snd

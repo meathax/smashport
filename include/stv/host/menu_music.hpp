@@ -70,6 +70,35 @@ public:
         return true;
     }
 
+    // Room-clear replay: an exact copy of the live board and mixer at `base`
+    // that keeps the current tune going while the game holds. Only the YM
+    // (music) stem is heard; the live board is never touched.
+    bool start_clone(const stv::snd::Board& live, const stv::snd::Mixer& live_mixer,
+                     const stv::snd::Atto& base, float gain = 1.0f) {
+        stop();
+        board_ = std::make_unique<stv::snd::Board>();
+        mixer_ = std::make_unique<stv::snd::Mixer>(live_mixer.out_rate());
+        board_->copy_prediction_state(live);
+        host_ = Host{};
+        host_.b = board_.get();
+        board_->host = &host_;
+        board_->mixer = mixer_.get();
+        std::vector<uint8_t> state;
+        live_mixer.save_state(state);
+        const uint8_t* p = state.data();
+        if (!mixer_->load_state(p, p + state.size()) || !board_->fault.empty()) {
+            stop();
+            return false;
+        }
+        mixer_->set_stem_gains(1.0f, 0.0f);
+        host_.base = host_.target = host_.limit = base;
+        gain_ = std::clamp(gain, 0.0f, 1.0f);
+        dc_ = 0.0f;
+        dc_set_ = false;
+        running_ = true;
+        return true;
+    }
+
     void stop() {
         running_ = false;
         board_.reset();

@@ -90,6 +90,7 @@ const char* PcMenu::title() const {
     case PcMenuPage::Options: return "OPTIONS";
     case PcMenuPage::Video: return "VIDEO";
     case PcMenuPage::Enhance: return "ENHANCE";
+    case PcMenuPage::Game: return "GAME";
     case PcMenuPage::Audio: return "AUDIO";
     case PcMenuPage::Controls: return "CONTROLS";
     case PcMenuPage::Connections: return "LAN AND DIRECT CONNECTIONS";
@@ -118,11 +119,12 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     case PcMenuPage::Options:
         if (!context.title_options) offline(Item::LocalCoop, "Local co-op", Kind::Command);
         if (!context.title_options) add(Item::Multiplayer, "Multiplayer", Kind::Submenu);
+        add(Item::Game, "Game", Kind::Submenu);
         add(Item::Video, "Video", Kind::Submenu);
         add(Item::Enhance, "Enhance", Kind::Submenu);
         add(Item::Audio, "Audio", Kind::Submenu);
         add(Item::Controls, "Controls", Kind::Submenu);
-        add(Item::VariantNotify, "Variant notifications", Kind::Adjustment);
+        add(Item::UpdateCheck, "Check for updates", Kind::Adjustment);
         if (in_game_) offline(Item::RestartGame, "Restart game", Kind::Command);
         if (!context.title_options) offline(Item::OperatorMenu, "Operator menu", Kind::Command);
         if (!context.title_options) add(Item::Quit, "Quit to desktop", Kind::Command, true, "", true);
@@ -130,24 +132,36 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     case PcMenuPage::Video:
         add(Item::WindowScale, "Window size", Kind::Adjustment);
         add(Item::Fullscreen, "Fullscreen", Kind::Adjustment);
+        add(Item::FullscreenMode, "Fullscreen mode", Kind::Adjustment);
         add(Item::PixelFilter, "Picture mode", Kind::Adjustment);
         add(Item::Scaling, "Scaling", Kind::Adjustment);
         add(Item::FrameRate, "Frame rate", Kind::Adjustment);
         add(Item::Vsync, "VSync", Kind::Adjustment);
         add(Item::ShowFps, "Show FPS", Kind::Adjustment);
-        add(Item::Motion, "Camera motion", Kind::Adjustment);
         offline(Item::RunAhead, "Run-ahead", Kind::Adjustment);
         add(Item::Glow, "Bloom / light spill", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
         add(Item::Sharpen, "Adaptive sharpening", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
         add(Item::Curvature, "Tube curvature", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
 
         break;
+    case PcMenuPage::Game:   // in-game notifications, HUD show elements and contestant outfits
+        add(Item::OutfitP1, "Outfit: player 1", Kind::Adjustment);
+        add(Item::OutfitP2, "Outfit: player 2", Kind::Adjustment);
+        add(Item::ItemNames, "Pickup name labels", Kind::Adjustment, true, "Widescreen only");
+        add(Item::VariantNotify, "Pickup notification cards", Kind::Adjustment);
+        add(Item::Announcer, "Announcer call-outs", Kind::Adjustment, true, "Widescreen only");
+        add(Item::ScorePopups, "Combo meter", Kind::Adjustment, true, "Widescreen only");
+        add(Item::PrizeBursts, "Prize cash bursts", Kind::Adjustment, true, "Widescreen only");
+        add(Item::RoomClearShow, "Room clear show", Kind::Adjustment, true, "Widescreen only");
+        add(Item::InstantReplay, "Instant replay monitor", Kind::Adjustment, true, "Widescreen only");
+        break;
     case PcMenuPage::Enhance:
+        add(Item::VisualPreset, "PRESETS", Kind::Adjustment);
+        add(Item::EnableAllEffects, "Enable all effects", Kind::Command);
+        add(Item::EnhanceAll, "Enhancements", Kind::Adjustment);
         add(Item::HardwareRT, "Hardware ray tracing", Kind::Adjustment);
         add(Item::RtBounce, "Ray-traced bounce light", Kind::Adjustment);
         add(Item::VolumetricLight, "Volumetric light", Kind::Adjustment);
-        add(Item::EnhanceAll, "Enhancements", Kind::Adjustment);
-        add(Item::EnableAllEffects, "Enable all effects", Kind::Command);
         add(Item::Particles, "Tiny impact sparks", Kind::Adjustment);
         add(Item::Blood, "Physics blood", Kind::Adjustment);
         add(Item::Debris, "Blood chunks", Kind::Adjustment);
@@ -197,6 +211,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::Reverb, "Reverb", Kind::Adjustment);
         add(Item::StereoWidth, "Stereo", Kind::Adjustment);
         add(Item::HiFiAudio, "Hi-fi output", Kind::Adjustment);
+        add(Item::KillTick, "Kill tick", Kind::Adjustment);
         offline(Item::SoundTest, "Sound test (operator menu)", Kind::Command);
         break;
     case PcMenuPage::Controls:
@@ -204,6 +219,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::PadBindings, "Controller bindings", Kind::Command);
         add(Item::SwapPads, "Controller order", Kind::Adjustment);
         add(Item::StickDeadzone, "Stick dead zone", Kind::Adjustment);
+        add(Item::Crosshair, "Aim crosshair", Kind::Adjustment);
         add(Item::ResetControls, "Restore control defaults", Kind::Command);
         break;
     case PcMenuPage::Multiplayer:
@@ -317,6 +333,7 @@ PcMenuEvent PcMenu::handle(PcMenuAction action, const PcMenuContext& context) {
         switch (current->item) {
         case Item::Options: enter(PcMenuPage::Options); break;
         case Item::Enhance: enter(PcMenuPage::Enhance); break;
+        case Item::Game: enter(PcMenuPage::Game); break;
         case Item::Video: enter(PcMenuPage::Video); break;
         case Item::Audio: enter(PcMenuPage::Audio); break;
         case Item::Controls: enter(PcMenuPage::Controls); break;
