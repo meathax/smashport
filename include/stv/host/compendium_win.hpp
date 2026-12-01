@@ -257,7 +257,7 @@ public:
         }
 
         // Footer: just the controls.
-        text({x0 + m, y1 - foot, x1 - m, y1 - u * 2}, "ARROWS  BROWSE        A  NEXT FAMILY        B  BACK", false, steel, dark, DT_CENTER);
+        text({x0 + m, y1 - foot, x1 - m, y1 - u * 2}, "{DPAD} BROWSE      {A} NEXT FAMILY      {B} BACK", false, steel, dark, DT_CENTER);
     }
 
     // Prize-frame pixels (0x00RRGGBB, kTileW x kTileH) of variant v, found or blanked out.

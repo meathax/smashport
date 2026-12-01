@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "stv/net/lobby.hpp"
+#include "stv/host/button_prompts.hpp"
 
 namespace stv::host {
 
@@ -46,21 +47,47 @@ public:
               UINT align=DT_LEFT) const {
         if(text.empty() || rect.right<=rect.left || rect.bottom<=rect.top) return;
         const auto& bank=banks_[large];
-        int width=0, height=large?16:9;
-        for(char& c:text) {
+        // {A}, {B:ESC}, {UD} ... become button / key glyphs for the active device (button_prompts.hpp).
+        struct Piece { char c=0; prompts::Icon icon; };
+        std::vector<Piece> pieces;
+        const int icon_h=large?16:9;   // the text height: prompts never shrink a line
+        for(std::size_t i=0;i<text.size();) {
+            prompts::Token t; std::size_t end=0;
+            if(text[i]=='{' && prompts::parse(text,i,t,end)) {
+                Piece p; p.icon=prompts::icon(t,prompts::active(),icon_h);
+                if(p.icon.w) pieces.push_back(std::move(p));
+                i=end; continue;
+            }
+            char c=text[i++];
             if(c>='a' && c<='z') c=char(c-'a'+'A');
             if(c<32 || c>125) c='?';
-            width+=c==' '?5:bank[c-33].width+1;
-            if(c!=' ') height=std::max(height,bank[c-33].height);
+            pieces.push_back({c,{}});
         }
+        int width=0, text_h=large?16:9, height=0;
+        for(const auto& p:pieces) {
+            if(p.icon.w) { width+=p.icon.w+1; height=std::max(height,p.icon.h); continue; }
+            width+=p.c==' '?5:bank[p.c-33].width+1;
+            if(p.c!=' ') text_h=std::max(text_h,bank[p.c-33].height);
+        }
+        if(!width) return;
+        height=std::max(height,text_h);
+        const int base=(height-text_h)/2;   // text baseline band, centred on any taller glyph
         auto dib=[](COLORREF c){return (unsigned(GetRValue(c))<<16)|(unsigned(GetGValue(c))<<8)|GetBValue(c);};
         std::vector<unsigned> pixels(width*height,dib(paper));
         int cursor=0;
-        for(char c:text) {
+        for(const auto& p:pieces) {
+            if(p.icon.w) {
+                const int top=(height-p.icon.h)/2;
+                for(int y=0;y<p.icon.h;++y) for(int x=0;x<p.icon.w;++x)
+                    if(p.icon.at(x,y)!=prompts::kNone) pixels[(top+y)*width+cursor+x]=p.icon.at(x,y);
+                cursor+=p.icon.w+1;
+                continue;
+            }
+            const char c=p.c;
             if(c==' ') {cursor+=5;continue;}
             const auto& g=bank[c-33];
             // Glyphs sit on the baseline; the short hyphen is centred instead, so it does not read as '_'.
-            const int top=c=='-'?(height-g.height)/2:height-g.height;
+            const int top=base+(c=='-'?(text_h-g.height)/2:text_h-g.height);
             for(int y=0;y<g.height;++y) for(int x=0;x<g.width;++x)
                 if(g.mask[y*g.width+x]) pixels[(top+y)*width+cursor+x]=dib(ink);
             cursor+=g.width+1;
@@ -144,7 +171,7 @@ inline void arcade_title_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& fon
         font.draw(dc,{x+pad,t+row/5,x+w-pad,t+row*4/5},actions[i],true,on?gold:RGB(221,235,233),on?red:dark);
     }
     font.draw(dc,{x+pad,y+h-h/10,x+w-pad,y+h-h/25},
-              selection==0?"LEFT / RIGHT   CHANGE":"ENTER / A   SELECT",false,steel,dark,DT_CENTER);
+              selection==0?"{LR} CHANGE":"{A} SELECT",false,steel,dark,DT_CENTER);
 }
 
 // GPU live-arena main menu. RGB(255,0,255) is a transparent overlay key and
@@ -191,7 +218,7 @@ inline void arcade_scene_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& fon
         font.draw(dc,{x+pad,t+row/5,x+w-pad,t+row*4/5},actions[i],true,on?gold:white,on?red:glass);
     }
     font.draw(dc,{x+pad,y+h-h*8/100,x+w-pad,y+h-h*3/100},
-              selection==0?"LEFT / RIGHT   CHANGE":"ENTER / A   SELECT",false,steel,glass,DT_CENTER);
+              selection==0?"{LR} CHANGE":"{A} SELECT",false,steel,glass,DT_CENTER);
     // broadcast bug: blinking ON AIR light, top right
     const int bh=std::max(14,ch/22),bw=bh*4,bx=cw-std::max(12,cw/28)-bw,by=ch*8/100;
     fill(bx,by,bx+bw,by+bh,red);

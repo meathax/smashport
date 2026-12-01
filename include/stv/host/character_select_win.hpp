@@ -330,10 +330,10 @@ private:
         text(done, "DONE", false, on_done ? gold : white, on_done ? (((t / 180) & 1) ? hot : red) : dark);
         RECT help = R(8, kH - 12, 126, kH - 5);
         fill(help, dark);
-        text(help, "UP/DOWN PICK  LEFT/RIGHT CHANGE", false, RGB(150, 200, 200), dark);
+        text(help, "{UD} PICK   {LR} CHANGE", false, RGB(150, 200, 200), dark);
         RECT back = R(194, kH - 12, 312, kH - 5);
         fill(back, dark);
-        text(back, "B / ESC  BACK TO OPTIONS", false, RGB(150, 200, 200), dark);
+        text(back, "{B} BACK TO OPTIONS", false, RGB(150, 200, 200), dark);
     }
 
     bool open_ = false;

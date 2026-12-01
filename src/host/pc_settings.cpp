@@ -155,6 +155,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "announcer") { if (n < 0 || n > 3) return invalid(); candidate.announcer = n; }
         else if (key == "item_names") { if (n != 0 && n != 1) return invalid(); candidate.item_names = n != 0; }
         else if (key == "outfit_p1" || key == "outfit_p2") { if (n < 0 || n > 15) return invalid(); candidate.outfit[key == "outfit_p2"] = n; }
+        else if (key == "button_prompts") { if (n < 0 || n > 3) return invalid(); candidate.prompt_style = n; }
         else if (key == "character_p1" || key == "character_p2") { if (n < 0 || n > 63) return invalid(); candidate.character[key == "character_p2"] = n; }
         else if (key == "reduce_shake" || key == "reduce_flashing" || key == "reduce_motion") {
             if (n != 0 && n != 1) return invalid();
@@ -270,6 +271,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nannouncer=" << settings.announcer
            << "\nitem_names=" << int(settings.item_names)
            << "\noutfit_p1=" << settings.outfit[0] << "\noutfit_p2=" << settings.outfit[1]
+           << "\nbutton_prompts=" << settings.prompt_style
            << "\ncharacter_p1=" << settings.character[0] << "\ncharacter_p2=" << settings.character[1]
            << "\nswap_pads=" << int(settings.swap_pads)<< "\nname=" << settings.player_name << '\n';
     output.flush();

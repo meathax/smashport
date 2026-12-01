@@ -251,9 +251,9 @@ XInputGetStateFn g_xinput = nullptr;
 stv::host::RecompAchievements g_achievements;
 stv::host::AchievementsBrowser g_ach_browser;   // main menu Hall of Fame
 stv::host::CompendiumBrowser g_compendium;     // main menu prize wall of every weapon variant
+stv::host::CharacterSelect g_char_select;      // OPTIONS > CHARACTER: contestant and style per player
 #ifdef STV_SDL_PADS
 std::unique_ptr<stv::host::SdlPads> g_sdl_pads;
-stv::host::CharacterSelect g_char_select;      // OPTIONS > CHARACTER: contestant and style per player
 #endif
 
 // Remappable keyboard actions (PC menu > Controls); saved in keys.cfg.
@@ -523,13 +523,26 @@ struct OutfitSprite { std::array<std::uint8_t, 24 * 40> idx{}; bool valid = fals
 std::array<OutfitSprite, 2> g_outfit_sprite;
 int g_outfit_preview = -1;   // player whose outfit row is selected in the menu
 
-const std::vector<u32>& display_pens(const Machine& m) {
-    namespace of = stv::host::outfit;
+// ---- button prompts: which device the menu hints show (button_prompts.hpp)
+stv::host::prompts::Device g_prompt_last = stv::host::prompts::Device::Xbox;   // last device touched
+void note_prompt_device(stv::host::prompts::Device d) {
+    if (g_prompt_last == d) return;
+    g_prompt_last = d;
+    if (g_wnd && g_settings.prompt_style == 0) InvalidateRect(g_wnd, nullptr, FALSE);   // hints swap at once
+}
+void sync_prompts() {
+    using D = stv::host::prompts::Device;
+    const int s = g_settings.prompt_style;
+    stv::host::prompts::active() = s == 1 ? D::Xbox : s == 2 ? D::PlayStation : s == 3 ? D::Keyboard : g_prompt_last;
+}
+
 // A player's character (characters.hpp) or, for the contestant, their outfit style.
 int player_character(int p) {
     const int c = g_settings.character[std::size_t(p & 1)];
     return stv::host::character::valid(c) ? c : 0;
 }
+const std::vector<u32>& display_pens(const Machine& m) {
+    namespace of = stv::host::outfit;
     namespace pc = stv::host::character;
     bool any = false;
     for (int p = 0; p < 2; ++p) any |= player_character(p) > 0 || of::valid(g_settings.outfit[std::size_t(p)]);
@@ -543,8 +556,6 @@ int player_character(int p) {
     }
     return pens;
 }
-
-// Keep the latest clean picture of each player's sprite (their own palette's
 // Point the DMA at each player's character art (presentation only; see characters.hpp).
 void apply_characters(Machine& m) {
     for (int p = 0; p < 2; ++p) {
@@ -553,6 +564,8 @@ void apply_characters(Machine& m) {
         m.player_gfx_bank[std::size_t(p)] = m.player_gfx[std::size_t(p)] ? stv::host::outfit::player_bank(m.ram, p) : -1;
     }
 }
+
+// Keep the latest clean picture of each player's sprite (their own palette's
 // pixels only) for the outfit preview in the options menu.
 void save_outfit_sprites();   // defined below
 void capture_outfit_sprite(const Machine& m) {
@@ -1366,10 +1379,10 @@ double display_refresh_hz(HWND wnd) {
 // sound samples are produced as timeslices end.
 void run_one_frame() {
     sync_variant_state();
+    apply_characters(g_m);
     g_frame_done = false;
     if (!g_started) {
         g_started = true;
-    apply_characters(g_m);
         g_sched->start(g_pc);
         g_sched->run();
     } else {
@@ -2188,7 +2201,7 @@ bool net_connect(const std::filesystem::path& zip) {
                     std::to_string(hs.chunks_done()) + " / " + std::to_string((agreed_cmos.size()+511)/512);
         }
         g_paused = true;   // paint shows g_status
-        g_status += "  (Esc / B cancels)";
+        g_status += "  {B} CANCEL";
         InvalidateRect(g_wnd, nullptr, FALSE);
         Sleep(15);
     }
@@ -3144,10 +3157,10 @@ bool lobby_menu_lines(std::vector<std::string>& lines) {
         if (rooms.empty()) lines.push_back("Open seats appear here as hosts come online.");
         if (selected) lines.push_back(std::string(stv::host::game_mode_label(selected->identity.profile != 0)) + "    " +
             std::to_string(index+1) + " of " + std::to_string(rooms.size()) + " games");
-        lines.push_back("Up/down: choose    A / Enter: join    B / Esc: back");
+        lines.push_back("{UD} CHOOSE   {A} JOIN   {B} BACK");
     } else if (g_room_browser) {
         lines.push_back(std::string(g_online_room ? "ONLINE ROOM" : "LAN ROOMS") + "  /  " + g_settings.player_name);
-        lines.push_back("Up/down: choose   Enter / A: join   Esc / B: back");
+        lines.push_back("{UD} CHOOSE   {A} JOIN   {B} BACK");
         lines.push_back("");
         const auto& rooms = g_lobby->rooms();
         if (!g_selected_room && !rooms.empty()) select_room(rooms.front());
@@ -3179,10 +3192,10 @@ bool lobby_menu_lines(std::vector<std::string>& lines) {
         else if (g_epic_room && g_lobby->hosting()) lines.push_back("Play begins when the room is published.");
         else if (g_lobby->hosting())
             lines.push_back(g_lobby->can_start()
-                ? (g_host_solo ? "> Admit player 2 and resume  (Enter / A)" : "> Start together  (Enter / A)")
-                : (g_host_solo ? "> Resume game  (Enter / A)" : "> Start solo  (Enter / A) - room stays open"));
+                ? (g_host_solo ? "> Admit player 2 and resume  {A}" : "> Start together  {A}")
+                : (g_host_solo ? "> Resume game  {A}" : "> Start solo  {A} - room stays open"));
         else if (state == stv::net::LobbyState::Joined) lines.push_back("Waiting for the host...");
-        lines.push_back("Esc / B: leave room");
+        lines.push_back("{B} LEAVE ROOM");
     }
 #if STV_HAS_EOS
     if (g_epic_room && !g_epic.status().empty()) lines.push_back(g_epic.status());
@@ -3220,7 +3233,7 @@ bool room_board(stv::host::RoomBoard& b) {
                              "   " + std::to_string(index + 1) + " OF " + std::to_string(rooms.size());
     else b.detail = g_online_room ? "HOST FORWARDS UDP 27015 AND 27016" : g_epic_room ? "LOWEST PING FIRST" : "";
     b.status = g_selected_room && !selected ? "THAT SHOW ENDED - PICK ANOTHER" : g_menu_status;
-    b.controls = "UP/DOWN CHOOSE    A JOIN    B BACK";
+    b.controls = "{UD} CHOOSE   {A} JOIN   {B} BACK";
     return true;
 }
 
@@ -3583,6 +3596,7 @@ std::string menu_value(stv::host::PcMenuItem item) {
     case I::HiFiAudio: return g_settings.audio_hifi ? "on" : "off";
     case I::KillTick: return g_settings.kill_tick ? "on" : "off";
     case I::SwapPads: return g_swap_pads ? "pad 1 -> P2, pad 2 -> P1" : "pad 1 -> P1, pad 2 -> P2";
+    case I::ButtonPrompts: return stv::host::prompts::style_name(g_settings.prompt_style);
     case I::StickDeadzone: return std::to_string((g_deadzone * 100 + 16383) / 32767) + "%";
     case I::Crosshair: return stv::host::crosshair::style_name(g_crosshair_style);
     case I::PlayerName: return g_settings.player_name;
@@ -3653,13 +3667,13 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::Announcer: return "ULTRA KILL! HE'S ON FIRE! / HOW OFTEN THE SHOW SHOUTS";
     case I::RoomClearShow: return "MARQUEE BANNER, ROOM STATS AND CONFETTI CANNONS";
     case I::ItemNames: return "NAMES EVERY WEAPON, POWER-UP AND PRIZE YOU PICK UP";
-    case I::VisualPreset: return "LEFT / RIGHT: LOW, MEDIUM, HIGH OR ULTRA (EVERYTHING ON, MAXED)";
-    case I::OutfitP1: case I::OutfitP2: return "LEFT / RIGHT: CHANGE SUIT";
+    case I::VisualPreset: return "{LR} LOW, MEDIUM, HIGH OR ULTRA (EVERYTHING ON, MAXED)";
+    case I::OutfitP1: case I::OutfitP2: return "{LR} CHANGE SUIT";
     case I::Character: return "PICK EACH PLAYER'S CONTESTANT AND STYLE";
     case I::PrizeBursts: return "CASH AND SPARKLES BURST FROM COLLECTED PRIZES";
     case I::InstantReplay: return "REPLAYS THE ROOM'S BIGGEST KILL BURST IN SLOW MOTION";
     case I::HostMode: return g_host_mode.value_or(g_enhanced) != g_enhanced && g_record_local
-        ? "HOSTING THIS MODE STARTS A NEW GAME" : "LEFT / RIGHT: CHOOSE THE MODE GUESTS WILL PLAY";
+        ? "HOSTING THIS MODE STARTS A NEW GAME" : "{LR} CHOOSE THE MODE GUESTS WILL PLAY";
     case I::MainMenu: return "CHOOSE ORIGINAL ARCADE OR CUSTOM WIDESCREEN / ENDS THIS GAME";
     case I::RestartGame: return "ENDS THIS GAME / CONFIRMATION REQUIRED";
     case I::OperatorMenu: case I::SoundTest: return "OPENS THE ORIGINAL ARCADE OPERATOR MENU";
@@ -3676,7 +3690,8 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::StickDeadzone: return "RAISE TO STOP DRIFT / LOWER FOR SENSITIVITY";
     case I::Crosshair: return "WIDESCREEN RIGHT STICK AIM / CIRCLES EACH PLAYER";
     case I::ResetControls: return "RESTORE KEYBOARD AND CONTROLLER DEFAULTS";
-    default: return "LEFT / RIGHT ADJUSTS / SETTINGS SAVE AUTOMATICALLY";
+    case I::ButtonPrompts: return "AUTO SHOWS THE KEYBOARD OR PAD YOU LAST USED (XBOX UNTIL A PAD IS KNOWN)";
+    default: return "{LR} ADJUSTS / SETTINGS SAVE AUTOMATICALLY";
     }
 }
 
@@ -3726,6 +3741,7 @@ bool crosshair_angle(int p, const stv::host::crosshair::Tracker& tracker, double
 }
 
 void paint(HWND wnd) {
+    sync_prompts();
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(wnd, &ps);
     RECT rc;
@@ -3978,7 +3994,7 @@ void paint(HWND wnd) {
         bool browser_lines = false;
         int footer_lines = 0;
         if (g_connecting) {
-            lines={"SMASH T.V.", "[ CONNECTING CONTESTANTS ]", g_status, "B / ESC   CANCEL"};
+            lines={"SMASH T.V.", "[ CONNECTING CONTESTANTS ]", g_status, "{B} CANCEL"};
         } else if (g_confirm != ConfirmAction::None) {
             const bool close_room = g_confirm == ConfirmAction::Disconnect && g_epic_room && (g_host_solo || g_net.host);
             const char* action = g_confirm == ConfirmAction::Quit ? "Quit to desktop" :
@@ -3991,14 +4007,14 @@ void paint(HWND wnd) {
             lines.push_back("");
             lines.push_back(g_confirm_yes ? "  Cancel" : "> Cancel");
             lines.push_back(std::string(g_confirm_yes ? "> " : "  ") + action);
-            lines.push_back("Up / Down: choose    A / Enter: select    B / Esc: back");
+            lines.push_back("{UD} CHOOSE   {A} SELECT   {B} BACK");
         } else if (g_mode_menu) {
             lines = {"SMASH T.V.", "[ MAIN MENU ]", ""};
             const std::string rows[] = {std::string("GAME  - < ") + stv::host::game_mode_label(g_enhanced) + " >",
                                         "START", "MULTIPLAYER", "OPTIONS", "GLOBAL LEADERBOARDS", "ACHIEVEMENTS", "COMPENDIUM", "EXIT"};
             for (int i = 0; i < 8; ++i) lines.push_back(std::string(i == g_mode_selection ? "> " : "  ") + rows[i]);
             lines.push_back("");
-            lines.push_back("ARROWS / D-PAD   ENTER / A TO SELECT");
+            lines.push_back("{UD} MOVE   {A} SELECT");
         } else if (g_room_scores_open) {
             lines.push_back(g_enhanced ? "ROOM HIGH SCORES  /  WIDESCREEN" : "ROOM HIGH SCORES  /  ARCADE");
             for (const auto& row : room_scores()) {
@@ -4009,11 +4025,11 @@ void paint(HWND wnd) {
                 lines.push_back(text);
             }
             if (lines.size()==1) lines.push_back("No shared scores recorded yet.");
-            lines.push_back("B / ESC   BACK");
+            lines.push_back("{B} BACK");
         } else if (g_pad_controls) {
             lines.push_back("PAD CONTROLS - PLAYER " + std::to_string(g_pad_player + 1));
-            lines.push_back(g_pad_capture ? "Press this player's button; RB clears; START cancels"
-                                         : "Up/down: action; left/right: player; A: bind; B: back; X: defaults");
+            lines.push_back(g_pad_capture ? "PRESS THIS PLAYER'S BUTTON   {RB} CLEAR   {START:ESC} CANCEL"
+                                         : "{UD} ACTION   {LR} PLAYER   {A} BIND   {B} BACK   {X:BKSP} DEFAULTS");
             lines.push_back("Left stick moves, right stick fires; binding a stick direction replaces");
             lines.push_back("that stick's analog role. A duplicate binding swaps actions.");
             lines.push_back("");
@@ -4034,8 +4050,8 @@ void paint(HWND wnd) {
             lines.push_back(g_name_draft + (g_name_draft.size() < 10 ? "_" : ""));
             lines.push_back(std::string(g_name_cursor, ' ') + "^");
             lines.push_back("Type a name, or use the controller:");
-            lines.push_back("Left/right: position   Up/down: change letter");
-            lines.push_back("Enter / A: save   Esc / B: cancel   Backspace / X: delete");
+            lines.push_back("{LR} POSITION   {UD} CHANGE LETTER");
+            lines.push_back("{A} SAVE   {B} CANCEL   {X:BKSP} DELETE");
         } else if (g_password_prompt != PasswordPrompt::None) {
             lines.push_back(g_password_prompt==PasswordPrompt::Host ? "HOST PUBLIC GAME" : "LOCKED GAME");
             lines.push_back(g_password_prompt==PasswordPrompt::Host ? "Optional password (leave blank for open play)" : "Enter the room password");
@@ -4043,8 +4059,8 @@ void paint(HWND wnd) {
             if (g_password_cursor<masked.size()) masked.replace(g_password_cursor,1,"["+g_password_draft.substr(g_password_cursor,1)+"]");
             else masked += "_";
             lines.push_back("> " + masked);
-            lines.push_back("Keyboard: type    Pad: up/down letter, left/right position");
-            lines.push_back("Enter / A: continue    Esc / B: back");
+            lines.push_back("TYPE, OR {UD} LETTER   {LR} POSITION");
+            lines.push_back("{A} CONTINUE   {B} BACK");
         } else if (g_join_edit) {
             lines.push_back("JOIN BY ADDRESS");
             std::string address;
@@ -4074,8 +4090,8 @@ void paint(HWND wnd) {
             if (g_pc_menu.selected_item() == stv::host::PcMenuItem::OutfitP1) g_outfit_preview = 0;
             if (g_pc_menu.selected_item() == stv::host::PcMenuItem::OutfitP2) g_outfit_preview = 1;
             lines.push_back(menu_help(g_pc_menu.selected_item()));
-            lines.push_back("D-PAD / ARROWS: MOVE   A / ENTER: SELECT");
-            lines.push_back("B / ESC   BACK");
+            lines.push_back("{UD} MOVE   {LR} CHANGE   {A} SELECT");
+            lines.push_back("{B} BACK");
             footer_lines = 3;
         }
         if (!g_menu_status.empty()) {
@@ -4121,7 +4137,9 @@ void paint(HWND wnd) {
                                          nullptr,footer_lines,draw_crosshair_preview);
         }
     } else if (g_paused || g_m.stop || !g_status.empty()) {
-        const char* msg = !g_status.empty() ? g_status.c_str() : "PAUSED (P)   START / F1: pause menu";
+        static std::string paused;
+        paused = stv::host::prompts::plain(!g_status.empty() ? g_status : "PAUSED (P)   {START} PAUSE MENU");
+        const char* msg = paused.c_str();
         TextOutA(dc, 8, 8, msg, int(std::strlen(msg)));
     } else if (!g_toast.empty() && GetTickCount64() < g_toast_until) {
         const int banner_h=std::clamp(ch/14,20,54);
@@ -4302,6 +4320,11 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         InvalidateRect(wnd, nullptr, FALSE);
         return;
     }
+    if (g_char_select.is_open()) {
+        if (g_char_select.key(wp, g_settings.character, g_settings.outfit, GetTickCount64())) save_preferences();
+        InvalidateRect(wnd, nullptr, FALSE);
+        return;
+    }
     if (g_ach_browser.is_open()) {
         g_ach_browser.key(wp);
         InvalidateRect(wnd, nullptr, FALSE);
@@ -4323,11 +4346,6 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         return;
     }
     if (g_mode_menu) {
-    if (g_char_select.is_open()) {
-        if (g_char_select.key(wp, g_settings.character, g_settings.outfit, GetTickCount64())) save_preferences();
-        InvalidateRect(wnd, nullptr, FALSE);
-        return;
-    }
         if (wp == VK_UP || wp == VK_DOWN) g_mode_selection = (g_mode_selection + (wp == VK_UP ? 7 : 1)) % 8;
         if (g_mode_selection == 0 && (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_RETURN)) {
             if (select_profile(!g_enhanced)) {
@@ -4503,6 +4521,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 g_toast_until = GetTickCount64() + 5000;
                 break;
             case I::MainMenu: g_confirm = ConfirmAction::MainMenu; break;
+            case I::Character: g_char_select.open(); break;
             case I::RestartGame: g_confirm = ConfirmAction::Restart; break;
             case I::Quit: g_confirm = ConfirmAction::Quit; break;
             case I::Disconnect: g_confirm = ConfirmAction::Disconnect; break;
@@ -4514,6 +4533,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 g_crosshair_style = stv::host::crosshair::kDefaultStyle;
                 save_keys(); save = true; g_pad_router.suppress_until_neutral(); break;
             case I::SwapPads: g_swap_pads = !g_swap_pads; break;
+            case I::ButtonPrompts: g_settings.prompt_style = (g_settings.prompt_style + (event.delta ? event.delta : 1) + 4) % 4; break;
             case I::StickDeadzone:
                 g_deadzone = std::clamp(g_deadzone + event.delta * 4000, 4000, 24000); save_keys(); break;
             case I::Crosshair: {
@@ -4524,7 +4544,6 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::WindowScale:
                 g_settings.window_scale = (g_settings.window_scale + event.delta + 7) % 7; resize_pc_window(); break;
             case I::Scaling:
-            case I::Character: g_char_select.open(); break;
                 g_scale_mode = static_cast<stv::host::ScaleMode>((int(g_scale_mode) + event.delta + 3) % 3); break;
             case I::Fullscreen: toggle_fullscreen(); break;
             case I::FullscreenMode: g_settings.exclusive_fullscreen = !g_settings.exclusive_fullscreen; break;
@@ -4755,6 +4774,13 @@ void poll_pad_controls() {
         }
         firing[slot]=state.aim!=0;
         now_connected[slot]=state.connected;
+        if (state.connected && (state.buttons || state.move || state.fire)) {   // pad touched: its family's prompts
+            bool ps = false;
+#ifdef STV_SDL_PADS
+            ps = sdl_active && g_sdl_pads->playstation(slot);
+#endif
+            note_prompt_device(ps ? stv::host::prompts::Device::PlayStation : stv::host::prompts::Device::Xbox);
+        }
         const auto next = g_pad_router.update(slot, state, GetForegroundWindow() == g_wnd, now);
         if (event == stv::host::PadEvent::None || next == stv::host::PadEvent::Open) event = next;
     }
@@ -4935,6 +4961,7 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_KEYDOWN:
+        note_prompt_device(stv::host::prompts::Device::Keyboard);
         if (g_connecting) {
             if (wp == VK_ESCAPE) g_cancel_connect = true;
             return 0;

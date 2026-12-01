@@ -92,6 +92,13 @@ public:
 
     std::vector<PadNotice> take_notices() { return std::exchange(notices_, {}); }
     bool connected(int slot) const { return devices_[slot].id != 0; }
+    // A PlayStation pad (PS3/PS4/PS5): menus show its button symbols in automatic prompt mode.
+    bool playstation(int slot) const {
+        auto* pad = devices_[slot].pad;
+        if (!pad) return false;
+        const auto type = SDL_GetGamepadType(pad);
+        return type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
+    }
 
     AnalogPad read(int slot) const {
         const auto& device = devices_[slot];

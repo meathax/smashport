@@ -107,7 +107,8 @@ inline MenuRenderAudit draw_pc_menu(HDC dc,int cw,int ch,std::vector<std::string
         }
         // Fit the complete fallback label, including a long help message.
         SIZE extent{};
-        GetTextExtentPoint32A(dc,line.c_str(),int(line.size()),&extent);
+        const std::string shown=prompts::plain(line);
+        GetTextExtentPoint32A(dc,shown.c_str(),int(shown.size()),&extent);
         const int state=SaveDC(dc);
         const int width=text.right-text.left;
         if (extent.cx>width) {
@@ -118,7 +119,7 @@ inline MenuRenderAudit draw_pc_menu(HDC dc,int cw,int ch,std::vector<std::string
             text.left=0;
             text.right=extent.cx;
         }
-        DrawTextA(dc,line.c_str(),int(line.size()),&text,
+        DrawTextA(dc,shown.c_str(),int(shown.size()),&text,
                   (i==0 || section ? DT_CENTER : DT_LEFT) | DT_SINGLELINE | DT_NOPREFIX);
         RestoreDC(dc,state);
         if (decorate && row_visible) decorate(dc,line,RECT{bx + 28, y, bx + bw - 28, y + lh});

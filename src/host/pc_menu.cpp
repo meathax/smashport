@@ -216,6 +216,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     case PcMenuPage::Controls:
         add(Item::KeyboardBindings, "Keyboard bindings", Kind::Command);
         add(Item::PadBindings, "Controller bindings", Kind::Command);
+        add(Item::ButtonPrompts, "Button prompts", Kind::Adjustment);
         add(Item::SwapPads, "Controller order", Kind::Adjustment);
         add(Item::StickDeadzone, "Stick dead zone", Kind::Adjustment);
         add(Item::Crosshair, "Aim crosshair", Kind::Adjustment);

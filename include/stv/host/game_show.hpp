@@ -1,4 +1,5 @@
 #pragma once
+#include "stv/host/button_prompts.hpp"
 #include <cstdlib>
 // Widescreen game-show presentation: combo meter, prize cash
 // bursts, the room-clear show and the instant-replay studio monitor.
@@ -1709,8 +1710,14 @@ public:
         const long long f = (long long)(cursor_ - double(from_));
         std::snprintf(tc, sizeof tc, "%02lld:%02lld:%02lld", f / 3600, f / 60 % 60, f % 60);
         text_small(c, tc, r.x + r.w - 6 - small_width(tc, 1), r.y + 5, 1, dim, kInk);
-        static constexpr const char* kSkip = "A / ENTER - SKIP";
-        text_small(c, kSkip, r.x + r.w - 6 - small_width(kSkip, 1), r.y + r.h - 10, 1, dim, kInk);
+        {   // skip prompt: the active device's confirm glyph (button_prompts.hpp), then SKIP
+            const auto ic = prompts::icon({"A", "ENTER"}, prompts::active(), 9);
+            const int tw = small_width("SKIP", 1), x = r.x + r.w - 6 - tw - ic.w - 3, y = r.y + r.h - 12;
+            for (int j = 0; j < ic.h; ++j)
+                for (int i = 0; i < ic.w; ++i)
+                    if (ic.at(i, j) != prompts::kNone) c.put(x + i, y + j, ic.at(i, j));
+            text_small(c, "SKIP", x + ic.w + 3, y + 2, 1, dim, kInk);
+        }
         // Thin progress bar along the bottom edge.
         const double span = double(to_ - from_);
         const int len = span > 0 ? int(double(r.w - 12) * std::clamp((cursor_ - double(from_)) / span, 0.0, 1.0)) : 0;

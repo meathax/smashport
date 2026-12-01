@@ -57,7 +57,7 @@ enum class PcMenuItem : std::uint8_t {
     SoundChannels, Reverb, StereoWidth, HiFiAudio, KillTick,
     CombatFeedback, CameraShake, ZoomPunch, HitFlash, EdgeEffects, WeaponSignatures,
     ReduceShake, ReduceFlashing, ReduceMotion, FrameRate, WeaponVariants, VariantNotify, Crosshair,
-    ScorePopups, RoomClearShow, PrizeBursts, InstantReplay, UpdateCheck, Announcer, ItemNames, OutfitP1, OutfitP2, Game, Character, Count
+    ScorePopups, RoomClearShow, PrizeBursts, InstantReplay, UpdateCheck, Announcer, ItemNames, OutfitP1, OutfitP2, Game, Character, ButtonPrompts, Count
 };
 
 constexpr std::size_t PcMenuItemCount = static_cast<std::size_t>(PcMenuItem::Count);

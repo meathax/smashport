@@ -64,6 +64,7 @@ struct PcSettings {
     std::array<int, 2> character{};   // playable character per player (characters.hpp; 0 = the contestant)
     int announcer = 2;             // call-outs: 0 off, 1 rarely, 2 normal, 3 frequent
     bool swap_pads = false;
+    int prompt_style = 0;   // button prompts: 0 auto (last device; Xbox until known), 1 Xbox, 2 PlayStation, 3 keyboard
     std::string player_name = "PLAYER";
     bool operator==(const PcSettings&) const = default;
 };

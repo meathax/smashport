@@ -179,7 +179,7 @@ public:
         }
         std::snprintf(line, sizeof line, "%d / %d", sel_ + 1, kAchievementCount);
         text({x0 + m, y1 - foot, x0 + w / 4, y1 - u * 2}, line, false, steel, dark);
-        text({x0 + w / 4, y1 - foot, x1 - m, y1 - u * 2}, "ARROWS  BROWSE    PGUP / PGDN  PAGE    B / ESC  BACK", false,
+        text({x0 + w / 4, y1 - foot, x1 - m, y1 - u * 2}, prompts::active() == prompts::Device::Keyboard ? "{DPAD} BROWSE   {LT:PGUP/PGDN} PAGE   {B} BACK" : "{DPAD} BROWSE   {B} BACK", false,
              steel, dark, DT_RIGHT);
     }
 

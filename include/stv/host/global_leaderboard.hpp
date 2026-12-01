@@ -440,7 +440,7 @@ public:
             status += "      " + std::to_string(waiting) + (waiting == 1 ? " SCORE" : " SCORES") + " WAITING TO UPLOAD";
         text({in_l + pad, fy + fl / 8, in_r - pad, fy + fl * 3 / 4}, status, false, status_ink, panel, DT_LEFT);
         text({in_l + pad, fy + fl + fl / 8, in_r - pad, fy + fl + fl * 5 / 8},
-             "< > MODE    LB/RB PERIOD    LT/RT PAGE    Y FIND ME    X REFRESH    B BACK",
+             "{LR} MODE   {LB:Q}{RB:E} PERIOD   {LT:PGUP}{RT:PGDN} PAGE   {Y:F} FIND ME   {X:R} REFRESH   {B} BACK",
              false, dim, panel, DT_CENTER);
         if (gdi) DeleteObject(gdi);
     }
