@@ -42,6 +42,7 @@
 #include "stv/host/outfits.hpp"
 #include "stv/host/characters.hpp"
 #include "stv/host/character_select_win.hpp"
+#include "stv/host/options_board_win.hpp"
 #include "stv/host/room_splits.hpp"
 #include "stv/host/update_check.hpp"
 #include "stv/host/aim_crosshair.hpp"
@@ -3740,6 +3741,62 @@ bool crosshair_angle(int p, const stv::host::crosshair::Tracker& tracker, double
     return stv::host::crosshair::aim_angle(u16((s.aim << 10) | (s.fire << 4)), angle);
 }
 
+// The PC menu page as a game-show board (options_board_win.hpp): same rows, values and help as
+// the line menu, with an icon per submenu/command, sections on the pause page and a breadcrumb.
+stv::host::BoardIcon menu_icon(stv::host::PcMenuItem item) {
+    using I = stv::host::PcMenuItem;
+    using B = stv::host::BoardIcon;
+    switch (item) {
+    case I::Options: return B::Gear;          case I::Video: return B::Monitor;      case I::Audio: return B::Speaker;
+    case I::Controls: return B::Pad;          case I::Game: return B::Joystick;      case I::Enhance: return B::Spark;
+    case I::Multiplayer: case I::LocalCoop: return B::People;                        case I::Character: return B::Head;
+    case I::Resume: return B::Play;           case I::MainMenu: return B::House;     case I::Quit: return B::Door;
+    case I::RestartGame: return B::Restart;   case I::OperatorMenu: case I::SoundTest: return B::Wrench;
+    case I::Connections: case I::HostGame: case I::DirectHost: case I::FindRooms: case I::DirectJoin:
+    case I::PublicHost: case I::PublicBrowser: return B::Antenna;
+    case I::UpdateCheck: return B::Download;  case I::RoomScores: return B::Trophy;  case I::Back: return B::Back;
+    case I::KeyboardBindings: case I::PadBindings: case I::ButtonPrompts: return B::Pad;
+    default: return B::None;
+    }
+}
+bool build_board_view(stv::host::BoardView& v) {
+    using I = stv::host::PcMenuItem;
+    using P = stv::host::PcMenuPage;
+    using K = stv::host::BoardRow::Kind;
+    const P page = g_pc_menu.page();
+    v = {};
+    v.title = g_pc_menu.title();
+    v.crumb = page == P::Main ? "" : page == P::Options ? (g_pc_menu.in_game() ? "PAUSE" : "MAIN MENU") : "OPTIONS";
+    static constexpr stv::host::BoardIcon kPageIcon[] = {
+        stv::host::BoardIcon::Play, stv::host::BoardIcon::Monitor, stv::host::BoardIcon::Speaker, stv::host::BoardIcon::Pad,
+        stv::host::BoardIcon::People, stv::host::BoardIcon::Spark, stv::host::BoardIcon::Gear, stv::host::BoardIcon::Antenna,
+        stv::host::BoardIcon::Joystick};
+    v.icon = kPageIcon[std::min<std::size_t>(std::size_t(page), std::size(kPageIcon) - 1)];
+    for (const auto& row : g_pc_menu.rows(menu_context())) {
+        if (page == P::Main) {
+            auto section = [&](const char* s) { stv::host::BoardRow r; r.label = s; r.kind = K::Section; v.rows.push_back(r); };
+            if (row.item == I::Resume) section("BACK TO THE SHOW");
+            if (row.item == I::Video) section("MAKE IT YOURS");
+            if (row.item == I::RestartGame || (!g_started && row.item == I::OperatorMenu)) section("ARCADE & SESSION");
+        }
+        stv::host::BoardRow r;
+        r.label = row.label;
+        r.enabled = row.enabled;
+        r.selected = row.selected;
+        r.reason = row.unavailable_reason;
+        r.kind = row.kind == stv::host::PcMenuRowKind::Submenu ? K::Submenu : row.kind == stv::host::PcMenuRowKind::Adjustment ? K::Adjust
+               : row.kind == stv::host::PcMenuRowKind::Back ? K::Back : K::Command;
+        r.value = row.item == I::Vsync && g_settings.unlocked_fps ? std::string("off (unlocked)") : menu_value(row.item);
+        r.icon = menu_icon(row.item);
+        r.tag = r.label;
+        for (char& c : r.tag) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+        v.rows.push_back(std::move(r));
+    }
+    v.help = menu_help(g_pc_menu.selected_item());
+    v.footer = page == P::Main ? "{UD} MOVE   {A} SELECT   {B} BACK TO THE SHOW" : "{UD} MOVE   {LR} CHANGE   {A} SELECT   {B} BACK";
+    return !v.rows.empty();
+}
+
 void paint(HWND wnd) {
     sync_prompts();
     PAINTSTRUCT ps;
@@ -3992,6 +4049,8 @@ void paint(HWND wnd) {
         std::vector<std::string> lines;
         g_outfit_preview = -1;
         bool browser_lines = false;
+        static stv::host::BoardView board_view;   // the options pages as a game-show board
+        bool board_ready = false;
         int footer_lines = 0;
         if (g_connecting) {
             lines={"SMASH T.V.", "[ CONNECTING CONTESTANTS ]", g_status, "{B} CANCEL"};
@@ -4093,6 +4152,7 @@ void paint(HWND wnd) {
             lines.push_back("{UD} MOVE   {LR} CHANGE   {A} SELECT");
             lines.push_back("{B} BACK");
             footer_lines = 3;
+            board_ready = build_board_view(board_view);
         }
         if (!g_menu_status.empty()) {
             lines.push_back("");
@@ -4116,7 +4176,7 @@ void paint(HWND wnd) {
                 stv::host::arcade_online_badge(dc,cw,ch,g_menu_font,online_census(),GetTickCount64());
             }
             else if(g_menu_font_ready)
-                stv::host::arcade_title_controls(dc,cw,ch,g_menu_font,g_mode_selection,g_enhanced);
+                stv::host::arcade_title_controls(dc,cw,ch,g_menu_font,g_mode_selection,g_enhanced,GetTickCount64());
             else
                 stv::host::draw_pc_menu(dc,cw,ch,std::move(lines),nullptr,&layout.controls);
             if(g_menu_font_ready&&g_settings.update_check&&g_update_check.available()) {
@@ -4133,6 +4193,10 @@ void paint(HWND wnd) {
             stv::host::RoomBoard board;
             if (browser_lines && g_menu_font_ready && g_confirm == ConfirmAction::None && room_board(board))
                 stv::host::draw_room_board(dc,cw,ch,g_menu_font,board,GetTickCount64());
+            else if (board_ready && g_menu_font_ready && g_confirm == ConfirmAction::None) {
+                board_view.status = g_menu_status;
+                stv::host::draw_options_board(dc,cw,ch,g_menu_font,board_view,GetTickCount64(),draw_crosshair_preview);
+            }
             else stv::host::draw_pc_menu(dc,cw,ch,std::move(lines),g_menu_font_ready?&g_menu_font:nullptr,
                                          nullptr,footer_lines,draw_crosshair_preview);
         }

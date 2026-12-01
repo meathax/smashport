@@ -7,6 +7,7 @@
 #include <vector>
 #include "stv/net/lobby.hpp"
 #include "stv/host/button_prompts.hpp"
+#include "stv/host/board_icons_win.hpp"
 
 namespace stv::host {
 
@@ -87,7 +88,8 @@ public:
             if(c==' ') {cursor+=5;continue;}
             const auto& g=bank[c-33];
             // Glyphs sit on the baseline; the short hyphen is centred instead, so it does not read as '_'.
-            const int top=base+(c=='-'?(text_h-g.height)/2:text_h-g.height);
+            // ...and the apostrophe and quote hang from the cap line, so PLAYER'S does not read PLAYER,S.
+            const int top=base+(c=='-'?(text_h-g.height)/2:(c=='\''||c=='"')?0:text_h-g.height);
             for(int y=0;y<g.height;++y) for(int x=0;x<g.width;++x)
                 if(g.mask[y*g.width+x]) pixels[(top+y)*width+cursor+x]=dib(ink);
             cursor+=g.width+1;
@@ -143,35 +145,90 @@ inline ArcadeTitleLayout arcade_title_layout(int client_width, int client_height
     return layout;
 }
 
-inline void arcade_title_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& font,int selection,bool enhanced) {
+// Main-menu entries: label, icon and the one-line pitch shown for the selected entry.
+struct MainMenuEntry { const char* label; BoardIcon icon; const char* pitch; };
+inline constexpr MainMenuEntry kMainMenu[7] = {
+    {"START", BoardIcon::Play, "STEP INTO THE ARENA"},
+    {"MULTIPLAYER", BoardIcon::People, "ONLINE ROOMS, LAN AND LOCAL CO-OP"},
+    {"OPTIONS", BoardIcon::Gear, "CHARACTER, VIDEO, AUDIO AND CONTROLS"},
+    {"GLOBAL LEADERBOARDS", BoardIcon::Trophy, "WORLD RANKINGS FOR BOTH MODES"},
+    {"ACHIEVEMENTS", BoardIcon::Star, "YOUR HALL OF FAME"},
+    {"COMPENDIUM", BoardIcon::Book, "EVERY PRIZE ON THE WALL"},
+    {"EXIT", BoardIcon::Door, "LEAVE THE STUDIO"}};
+
+// Shared body of both main-menu styles, drawn into the panel (x, y, w, h). paper is the panel
+// face (dark board, or the translucent glass key over the live arena).
+inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int w, int h, int selection, bool enhanced,
+                           unsigned long long ms, COLORREF paper, const char* title, bool pitch_line) {
+    auto fill = [&](int l, int t, int r, int b, COLORREF c) {
+        RECT box{l, t, r, b}; SetDCBrushColor(dc, c); FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    };
+    const COLORREF steel = RGB(84, 159, 158), red = RGB(127, 26, 28), hot = RGB(170, 36, 34), gold = RGB(255, 212, 78);
+    const COLORREF white = RGB(221, 235, 233), ink = RGB(4, 8, 12), cyan = RGB(106, 204, 221);
+    const COLORREF bulb_on = RGB(255, 250, 220), bulb_off = RGB(200, 110, 30);
+    const int unit = std::max(1, h / 200);
+    fill(x, y, x + w, y + h, paper);
+    fill(x, y, x + w, y + unit, steel); fill(x, y + h - unit, x + w, y + h, steel);
+    fill(x, y, x + unit, y + h, steel); fill(x + w - unit, y, x + w, y + h, steel);
+    // Marquee header with chasing bulbs.
+    const int pad = w / 16, head = h * 13 / 100;
+    fill(x + unit, y + unit, x + w - unit, y + head, red);
+    fill(x + unit, y + head, x + w - unit, y + head + unit, gold);
+    const int bulb = std::max(2, head / 11), step = bulb * 3, chase = int(ms / 110);
+    for (int i = 0, bx = x + 2 * unit + bulb; bx < x + w - 2 * unit - bulb; ++i, bx += step) {
+        fill(bx, y + unit + bulb / 2, bx + bulb, y + unit + bulb / 2 + bulb, (i + chase) % 3 == 0 ? bulb_on : bulb_off);
+        fill(bx, y + head - bulb - bulb / 2, bx + bulb, y + head - bulb / 2, (i + chase + 1) % 3 == 0 ? bulb_on : bulb_off);
+    }
+    font.draw(dc, {x + pad, y + head * 3 / 10, x + w - pad, y + head * 7 / 10}, title, true, gold, red, DT_CENTER);
+    const bool blink = (ms / 450) & 1;
+    // Game mode selector: a card with the monitor icon and the mode between arrows.
+    const int top = y + head + h * 3 / 100, mode_h = h * 15 / 100;
+    const bool mode_on = selection == 0;
+    const COLORREF mpaper = mode_on ? (blink ? hot : red) : paper;
+    if (mode_on) { fill(x + unit, top, x + w - unit, top + mode_h, mpaper); fill(x + unit, top, x + 4 * unit, top + mode_h, gold); }
+    const int msz = std::max(9, (mode_h * 6 / 10) / 9 * 9);
+    draw_board_icon(dc, BoardIcon::Monitor, x + pad, top + (mode_h - msz) / 2, msz, mode_on ? gold : steel, mode_on ? RGB(255, 240, 180) : cyan);
+    const int ml = x + pad + msz + pad / 2;
+    font.draw(dc, {ml, top + unit * 2, x + w - pad, top + mode_h * 2 / 5}, "GAME MODE", false, mode_on ? RGB(255, 190, 170) : steel, mpaper);
+    font.draw(dc, {ml, top + mode_h / 2, x + w - pad, top + mode_h - unit * 2},
+              std::string("< ") + game_mode_label(enhanced) + " >", true, gold, mpaper);
+    // Actions: icon + label plates.
+    const int foot = h * 8 / 100, pitch = pitch_line ? h * 6 / 100 : 0;
+    const int first = top + mode_h + h * 2 / 100, avail = y + h - foot - pitch - unit * 2 - first;
+    const int row = avail / 7;
+    const int isz = std::max(9, (row * 6 / 10) / 9 * 9);
+    for (int i = 0; i < 7; ++i) {
+        const int t = first + i * row;
+        const bool on = selection == i + 1;
+        const COLORREF plate = on ? (blink ? hot : red) : paper;
+        if (on) {
+            fill(x + unit, t, x + w - unit, t + row - unit, plate);
+            fill(x + unit, t, x + 4 * unit, t + row - unit, gold);
+        }
+        draw_board_icon(dc, kMainMenu[i].icon, x + pad, t + (row - unit - isz) / 2, isz, on ? gold : steel, on ? RGB(255, 240, 180) : cyan);
+        font.draw(dc, {x + pad + isz + pad / 2, t + row / 5, x + w - pad, t + row * 4 / 5}, kMainMenu[i].label, true, on ? gold : white, plate);
+        if (on) {   // chevron at the right edge
+            const int cx = x + w - pad, cy = t + (row - unit) / 2, a = std::max(3, row / 6);
+            for (int k = 0; k < a; ++k) { fill(cx - a + k, cy - a + k, cx - a + k + unit, cy - a + k + unit, gold); fill(cx - a + k, cy + a - k, cx - a + k + unit, cy + a - k + unit, gold); }
+        }
+    }
+    if (pitch_line)
+        font.draw(dc, {x + pad, y + h - foot - pitch, x + w - pad, y + h - foot - unit}, selection == 0 ? "ORIGINAL ARCADE OR CUSTOM WIDESCREEN"
+                  : kMainMenu[std::clamp(selection - 1, 0, 6)].pitch, false, cyan, paper, DT_CENTER);
+    fill(x + unit, y + h - foot, x + w - unit, y + h - unit, ink);
+    fill(x + unit, y + h - foot, x + w - unit, y + h - foot + unit, gold);
+    font.draw(dc, {x + pad, y + h - foot + foot / 5, x + w - pad, y + h - foot / 5}, selection == 0 ? "{LR} CHANGE MODE   {UD} MOVE" : "{UD} MOVE   {A} SELECT",
+              false, white, ink, DT_CENTER);
+}
+
+inline void arcade_title_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& font,int selection,bool enhanced,unsigned long long ms=0) {
     const auto layout=arcade_title_layout(cw,ch);
     const int x=layout.controls.left,w=layout.controls.right-layout.controls.left;
     const int h=layout.controls.bottom-layout.controls.top,y=layout.controls.top;
     const int unit=std::max(1,h/130);
-    auto fill=[&](int l,int t,int r,int b,COLORREF c) {
-        RECT box{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    };
-    const COLORREF steel=RGB(84,159,158), dark=RGB(9,21,30), red=RGB(127,26,28), gold=RGB(255,212,78);
-    fill(x+3*unit,y+3*unit,x+w+3*unit,y+h+3*unit,RGB(4,8,12));
-    fill(x,y,x+w,y+h,steel);fill(x+unit,y+unit,x+w-unit,y+h-unit,dark);
-    const int pad=w/18, head=h/7;
-    fill(x+unit,y+unit,x+w-unit,y+head,red);
-    font.draw(dc,{x+pad,y+head/5,x+w-pad,y+head*4/5},"MAIN MENU",true,gold,red,DT_CENTER);
-    const int top=y+head+h/25, mode_h=h/7;
-    if(selection==0)fill(x+unit,top,x+w-unit,top+mode_h,red);
-    font.draw(dc,{x+pad,top+unit,x+w-pad,top+mode_h/3},enhanced ? "CUSTOM MODE" : "CLASSIC ARCADE EXPERIENCE",false,steel,selection==0?red:dark);
-    font.draw(dc,{x+pad,top+mode_h/2,x+w-pad,top+mode_h-unit},
-              std::string("< ") + game_mode_label(enhanced) + " >",true,gold,selection==0?red:dark);
-    const char* actions[]={"START","MULTIPLAYER","OPTIONS","GLOBAL LEADERBOARDS","ACHIEVEMENTS","COMPENDIUM","EXIT"};
-    const int first=top+mode_h+h/32,row=h*7/100;
-    for(int i=0;i<7;++i) {
-        const int t=first+i*row;
-        const bool on=selection==i+1;
-        if(on){fill(x+unit,t,x+w-unit,t+row-1,red);fill(x+unit,t,x+4*unit,t+row-1,gold);}
-        font.draw(dc,{x+pad,t+row/5,x+w-pad,t+row*4/5},actions[i],true,on?gold:RGB(221,235,233),on?red:dark);
-    }
-    font.draw(dc,{x+pad,y+h-h/10,x+w-pad,y+h-h/25},
-              selection==0?"{LR} CHANGE":"{A} SELECT",false,steel,dark,DT_CENTER);
+    RECT shadow{x+3*unit,y+3*unit,x+w+3*unit,y+h+3*unit};
+    SetDCBrushColor(dc,RGB(4,8,12));FillRect(dc,&shadow,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    main_menu_body(dc,font,x,y,w,h,selection,enhanced,ms,RGB(9,21,30),"MAIN MENU",true);
 }
 
 // GPU live-arena main menu. RGB(255,0,255) is a transparent overlay key and
@@ -194,31 +251,8 @@ inline void arcade_scene_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& fon
     auto fill=[&](int l,int t,int r,int b,COLORREF c) {
         RECT box{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
-    const COLORREF steel=RGB(84,159,158), red=RGB(127,26,28), gold=RGB(255,212,78), glass=kOverlayGlass;
-    const COLORREF white=RGB(221,235,233);
-    fill(x,y,x+w,y+h,glass);
-    fill(x,y,x+w,y+unit,steel);fill(x,y+h-unit,x+w,y+h,steel);
-    fill(x,y,x+unit,y+h,steel);fill(x+w-unit,y,x+w,y+h,steel);
-    const int pad=w/16, head=h*12/100;
-    fill(x+unit,y+unit,x+w-unit,y+head,red);
-    fill(x+unit,y+head,x+w-unit,y+head+unit,gold);
-    font.draw(dc,{x+pad,y+head/5,x+w-pad,y+head*4/5},"SMASH T.V.",true,gold,red,DT_CENTER);
-    const int top=y+head+h*3/100, mode_h=h*15/100;
-    if(selection==0){fill(x+unit,top,x+w-unit,top+mode_h,red);fill(x+unit,top,x+4*unit,top+mode_h,gold);}
-    const COLORREF mpaper=selection==0?red:glass;
-    font.draw(dc,{x+pad,top+unit*2,x+w-pad,top+mode_h*2/5},enhanced?"CUSTOM MODE":"CLASSIC ARCADE EXPERIENCE",false,steel,mpaper);
-    font.draw(dc,{x+pad,top+mode_h/2,x+w-pad,top+mode_h-unit*2},
-              std::string("< ")+game_mode_label(enhanced)+" >",true,gold,mpaper);
-    const char* actions[]={"START","MULTIPLAYER","OPTIONS","GLOBAL LEADERBOARDS","ACHIEVEMENTS","COMPENDIUM","EXIT"};
-    const int first=top+mode_h+h*2/100,row=h*8/100;
-    for(int i=0;i<7;++i) {
-        const int t=first+i*row;
-        const bool on=selection==i+1;
-        if(on){fill(x+unit,t,x+w-unit,t+row-unit,red);fill(x+unit,t,x+4*unit,t+row-unit,gold);}
-        font.draw(dc,{x+pad,t+row/5,x+w-pad,t+row*4/5},actions[i],true,on?gold:white,on?red:glass);
-    }
-    font.draw(dc,{x+pad,y+h-h*8/100,x+w-pad,y+h-h*3/100},
-              selection==0?"{LR} CHANGE":"{A} SELECT",false,steel,glass,DT_CENTER);
+    const COLORREF red=RGB(127,26,28), gold=RGB(255,212,78), glass=kOverlayGlass;
+    main_menu_body(dc,font,x,y,w,h,selection,enhanced,ms,glass,"SMASH T.V.",false);
     // broadcast bug: blinking ON AIR light, top right
     const int bh=std::max(14,ch/22),bw=bh*4,bx=cw-std::max(12,cw/28)-bw,by=ch*8/100;
     fill(bx,by,bx+bw,by+bh,red);
