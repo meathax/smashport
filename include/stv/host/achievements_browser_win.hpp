@@ -15,10 +15,6 @@
 
 namespace stv::host {
 
-// One unlockable reward (contestant outfit) shown in the browser's REWARDS strip:
-// a 24x40 0x00RRGGBB picture of the contestant in that suit.
-struct RewardChip { std::vector<std::uint32_t> px; const char* name = ""; int need = 0; bool got = false; };
-
 class AchievementsBrowser {
 public:
     void open() { open_ = true; sel_ = 0; top_ = 0; }
@@ -42,8 +38,7 @@ public:
         }
     }
 
-    void draw(HDC dc, int cw, int ch, const ArcadeMenuFont* font, const AchievementProfile& p, unsigned long long ms,
-              const std::vector<RewardChip>* rewards = nullptr) {
+    void draw(HDC dc, int cw, int ch, const ArcadeMenuFont* font, const AchievementProfile& p, unsigned long long ms) {
         if (!open_ || cw < 200 || ch < 150) return;
         auto fill = [&](int l, int t, int r, int b, COLORREF c) {
             RECT box{l, t, r, b}; SetDCBrushColor(dc, c); FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
@@ -100,47 +95,7 @@ public:
         fill(x0 + m, bar_t, x1 - m, bar_t + bar_h, ink);
         fill(x0 + m + u, bar_t + u, x0 + m + u + int(double(w - 2 * m - 2 * u) * pts / std::max(1, all_pts)), bar_t + bar_h - u, gold);
 
-        // REWARDS strip: every outfit as a contestant chip, the next one pulsing.
-        int band_b = bar_t + bar_h;
-        if (rewards && !rewards->empty()) {
-            const int nr = int(rewards->size());
-            int next = -1;
-            for (int i = 0; i < nr; ++i) if (!(*rewards)[std::size_t(i)].got) { next = i; break; }
-            const int line_t = bar_t + bar_h + u * 3;
-            text({x0 + m, line_t, x0 + w / 3, line_t + strip_h}, "REWARDS", false, gold, dark);
-            if (next >= 0) {
-                const auto& nx = (*rewards)[std::size_t(next)];
-                std::snprintf(line, sizeof line, "NEXT: %s OUTFIT - %d MORE POINTS", nx.name, std::max(1, nx.need - pts));
-            } else std::snprintf(line, sizeof line, "EVERY OUTFIT UNLOCKED!");
-            text({x0 + w / 3, line_t, x1 - m, line_t + strip_h}, line, false, next >= 0 ? white : gold, dark, DT_RIGHT);
-            const int chip_t = line_t + strip_h + u * 2, chip_h = std::max(64, h / 4);
-            const int cgap = std::max(4, m / 3), chip_w = (w - 2 * m - cgap * (nr - 1)) / nr;
-            const int label_h = std::max(14, chip_h / 6);
-            for (int i = 0; i < nr; ++i) {
-                const auto& rc = (*rewards)[std::size_t(i)];
-                const int cl = x0 + m + i * (chip_w + cgap), cr = cl + chip_w, cb = chip_t + chip_h;
-                const bool pulse = i == next && ((ms / 300) & 1);
-                fill(cl + u * 2, chip_t + u * 2, cr + u * 2, cb + u * 2, ink);
-                fill(cl, chip_t, cr, cb, rc.got ? gold : pulse ? red : locked_rim);
-                const COLORREF bg = rc.got ? purple : locked_bg;
-                fill(cl + u, chip_t + u, cr - u, cb - u, bg);
-                // Contestant picture, integer-scaled to fit above the label.
-                const int ph = chip_h - label_h - u * 4, scale = std::max(1, std::min(ph / 40, (chip_w - u * 4) / 24));
-                const int iw = 24 * scale, ih = 40 * scale, ix = cl + (chip_w - iw) / 2, iy = chip_t + u * 2 + std::max(0, (ph - ih) / 2);
-                if (rc.px.size() == 24u * 40u) {
-                    BITMAPINFO bi{};
-                    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = 24; bi.bmiHeader.biHeight = -40;
-                    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-                    SetStretchBltMode(dc, COLORONCOLOR);
-                    StretchDIBits(dc, ix, iy, iw, ih, 0, 0, 24, 40, rc.px.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
-                }
-                if (!rc.got) {   // locked: the target count, no overlay cutting the contestant
-                    std::snprintf(line, sizeof line, "%d PTS", rc.need);
-                    text({cl + u, cb - label_h - u, cr - u, cb - u}, line, false, pulse ? gold : blue, bg, DT_CENTER);
-                } else text({cl + u, cb - label_h - u, cr - u, cb - u}, rc.name, false, gold, bg, DT_CENTER);
-            }
-            band_b = cb_of(chip_t, chip_h);
-        }
+        const int band_b = bar_t + bar_h;
 
         // Card list.
         const int foot = std::max(18, h / 18);

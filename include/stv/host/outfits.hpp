@@ -3,9 +3,9 @@
 // time. The retail player palettes NUP1/NUP2 (L8 FFFC6160 / FFFC6570, 64
 // colours each, loaded by GETFPAL into the torso object's OPAL) differ in the
 // suit ramp (entries 4..10) and the skin/accent entries; only the seven suit
-// entries are replaced, so skin, gun and outline stay retail. Outfits unlock by
-// achievement points (of 1000), spaced so every few goals earns the next suit and
-// the last one needs a perfect 1000. Game state and replays are never touched.
+// entries are replaced, so skin, gun and outline stay retail. Every style is free to
+// pick in OPTIONS > CHARACTER (character_select_win.hpp); `need` is unused history.
+// Game state and replays are never touched.
 #include "stv/gsp/object_lifecycle.hpp"
 
 #include <algorithm>
@@ -54,13 +54,10 @@ inline int player_bank(std::span<const std::uint16_t> ram, int p) {
     const unsigned pal = word(node + 0x110);
     return int((pal & 0xf00u) | ((pal >> 8) & 0xc0u));
 }
-inline bool unlocked(int outfit, int achievements) { return outfit == 0 || (valid(outfit) && kOutfits[std::size_t(outfit)].need <= achievements); }
-// Next outfit (delta +-1) the player has unlocked, wrapping.
-inline int cycle(int current, int delta, int achievements) {
+// Next style (delta +-1), wrapping. Every style is available.
+inline int cycle(int current, int delta) {
     const int n = int(kOutfits.size());
-    int o = std::clamp(current, 0, n - 1);
-    for (int k = 0; k < n; ++k) { o = (o + (delta < 0 ? n - 1 : 1)) % n; if (unlocked(o, achievements)) return o; }
-    return 0;
+    return (std::clamp(current, 0, n - 1) + (delta < 0 ? n - 1 : 1)) % n;
 }
 
 }  // namespace stv::host::outfit

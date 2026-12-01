@@ -119,6 +119,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     case PcMenuPage::Options:
         if (!context.title_options) offline(Item::LocalCoop, "Local co-op", Kind::Command);
         if (!context.title_options) add(Item::Multiplayer, "Multiplayer", Kind::Submenu);
+        add(Item::Character, "Character", Kind::Command);
         add(Item::Game, "Game", Kind::Submenu);
         add(Item::Video, "Video", Kind::Submenu);
         add(Item::Enhance, "Enhance", Kind::Submenu);
@@ -145,8 +146,6 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
 
         break;
     case PcMenuPage::Game:   // in-game notifications, HUD show elements and contestant outfits
-        add(Item::OutfitP1, "Outfit: player 1", Kind::Adjustment);
-        add(Item::OutfitP2, "Outfit: player 2", Kind::Adjustment);
         add(Item::ItemNames, "Pickup name labels", Kind::Adjustment, true, "Widescreen only");
         add(Item::VariantNotify, "Pickup notification cards", Kind::Adjustment);
         add(Item::Announcer, "Announcer call-outs", Kind::Adjustment, true, "Widescreen only");

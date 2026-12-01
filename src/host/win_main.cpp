@@ -40,6 +40,8 @@
 #include "stv/host/operator_settings.hpp"
 #include "stv/host/variant_toast.hpp"
 #include "stv/host/outfits.hpp"
+#include "stv/host/characters.hpp"
+#include "stv/host/character_select_win.hpp"
 #include "stv/host/room_splits.hpp"
 #include "stv/host/update_check.hpp"
 #include "stv/host/aim_crosshair.hpp"
@@ -251,6 +253,7 @@ stv::host::AchievementsBrowser g_ach_browser;   // main menu Hall of Fame
 stv::host::CompendiumBrowser g_compendium;     // main menu prize wall of every weapon variant
 #ifdef STV_SDL_PADS
 std::unique_ptr<stv::host::SdlPads> g_sdl_pads;
+stv::host::CharacterSelect g_char_select;      // OPTIONS > CHARACTER: contestant and style per player
 #endif
 
 // Remappable keyboard actions (PC menu > Controls); saved in keys.cfg.
@@ -522,14 +525,34 @@ int g_outfit_preview = -1;   // player whose outfit row is selected in the menu
 
 const std::vector<u32>& display_pens(const Machine& m) {
     namespace of = stv::host::outfit;
-    if (!of::valid(g_settings.outfit[0]) && !of::valid(g_settings.outfit[1])) return m.pens;
+// A player's character (characters.hpp) or, for the contestant, their outfit style.
+int player_character(int p) {
+    const int c = g_settings.character[std::size_t(p & 1)];
+    return stv::host::character::valid(c) ? c : 0;
+}
+    namespace pc = stv::host::character;
+    bool any = false;
+    for (int p = 0; p < 2; ++p) any |= player_character(p) > 0 || of::valid(g_settings.outfit[std::size_t(p)]);
+    if (!any) return m.pens;
     static std::vector<u32> pens;
     pens = m.pens;
-    for (int p = 0; p < 2; ++p) of::apply(pens, of::player_bank(m.ram, p), g_settings.outfit[std::size_t(p)]);
+    for (int p = 0; p < 2; ++p) {
+        const int bank = of::player_bank(m.ram, p), c = player_character(p);
+        if (c > 0) pc::apply_palette(pens, bank, c);
+        else of::apply(pens, bank, g_settings.outfit[std::size_t(p)]);
+    }
     return pens;
 }
 
 // Keep the latest clean picture of each player's sprite (their own palette's
+// Point the DMA at each player's character art (presentation only; see characters.hpp).
+void apply_characters(Machine& m) {
+    for (int p = 0; p < 2; ++p) {
+        const int c = player_character(p);
+        m.player_gfx[std::size_t(p)] = c > 0 ? stv::host::character::gfx(m, c) : nullptr;
+        m.player_gfx_bank[std::size_t(p)] = m.player_gfx[std::size_t(p)] ? stv::host::outfit::player_bank(m.ram, p) : -1;
+    }
+}
 // pixels only) for the outfit preview in the options menu.
 void save_outfit_sprites();   // defined below
 void capture_outfit_sprite(const Machine& m) {
@@ -1346,6 +1369,7 @@ void run_one_frame() {
     g_frame_done = false;
     if (!g_started) {
         g_started = true;
+    apply_characters(g_m);
         g_sched->start(g_pc);
         g_sched->run();
     } else {
@@ -3630,15 +3654,8 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::RoomClearShow: return "MARQUEE BANNER, ROOM STATS AND CONFETTI CANNONS";
     case I::ItemNames: return "NAMES EVERY WEAPON, POWER-UP AND PRIZE YOU PICK UP";
     case I::VisualPreset: return "LEFT / RIGHT: LOW, MEDIUM, HIGH OR ULTRA (EVERYTHING ON, MAXED)";
-    case I::OutfitP1: case I::OutfitP2: {
-        static std::string text;
-        const int have = g_achievements.points();
-        text = "LEFT / RIGHT: CHANGE SUIT";
-        for (const auto& o : stv::host::outfit::kOutfits)
-            if (o.need > have) { text += " / NEXT: " + std::string(o.name) + " AT " + std::to_string(o.need) + " POINTS"; return text.c_str(); }
-        text += " / EVERY OUTFIT UNLOCKED";
-        return text.c_str();
-    }
+    case I::OutfitP1: case I::OutfitP2: return "LEFT / RIGHT: CHANGE SUIT";
+    case I::Character: return "PICK EACH PLAYER'S CONTESTANT AND STYLE";
     case I::PrizeBursts: return "CASH AND SPARKLES BURST FROM COLLECTED PRIZES";
     case I::InstantReplay: return "REPLAYS THE ROOM'S BIGGEST KILL BURST IN SLOW MOTION";
     case I::HostMode: return g_host_mode.value_or(g_enhanced) != g_enhanced && g_record_local
@@ -4066,16 +4083,11 @@ void paint(HWND wnd) {
             lines.push_back(g_menu_status);
             if (footer_lines) footer_lines += 2;
         }
-        if (g_ach_browser.is_open() && g_confirm == ConfirmAction::None) {
-            static std::vector<stv::host::RewardChip> rewards;
-            rewards.resize(stv::host::outfit::kOutfits.size());
-            const int have = g_achievements.points();
-            for (std::size_t i = 0; i < rewards.size(); ++i) {
-                const auto& o = stv::host::outfit::kOutfits[i];
-                rewards[i].name = o.name; rewards[i].need = o.need; rewards[i].got = o.need <= have;
-                outfit_sprite_rgb(g_net.on && g_net.mr ? *g_net.mr : g_m, 0, int(i), rewards[i].got ? 0x34104au : 0x101c26u, rewards[i].px);
-            }
-            g_ach_browser.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_achievements.profile(), GetTickCount64(), &rewards);
+        if (g_char_select.is_open() && g_confirm == ConfirmAction::None) {
+            g_char_select.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_net.on && g_net.mr ? *g_net.mr : g_m,
+                               g_settings.character, g_settings.outfit, GetTickCount64());
+        } else if (g_ach_browser.is_open() && g_confirm == ConfirmAction::None) {
+            g_ach_browser.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_achievements.profile(), GetTickCount64());
         } else if (g_compendium.is_open() && g_confirm == ConfirmAction::None) {
             g_compendium.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_achievements.profile(), GetTickCount64());
         } else if (g_global_lb.is_open() && g_confirm == ConfirmAction::None) {
@@ -4311,6 +4323,11 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         return;
     }
     if (g_mode_menu) {
+    if (g_char_select.is_open()) {
+        if (g_char_select.key(wp, g_settings.character, g_settings.outfit, GetTickCount64())) save_preferences();
+        InvalidateRect(wnd, nullptr, FALSE);
+        return;
+    }
         if (wp == VK_UP || wp == VK_DOWN) g_mode_selection = (g_mode_selection + (wp == VK_UP ? 7 : 1)) % 8;
         if (g_mode_selection == 0 && (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_RETURN)) {
             if (select_profile(!g_enhanced)) {
@@ -4507,6 +4524,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::WindowScale:
                 g_settings.window_scale = (g_settings.window_scale + event.delta + 7) % 7; resize_pc_window(); break;
             case I::Scaling:
+            case I::Character: g_char_select.open(); break;
                 g_scale_mode = static_cast<stv::host::ScaleMode>((int(g_scale_mode) + event.delta + 3) % 3); break;
             case I::Fullscreen: toggle_fullscreen(); break;
             case I::FullscreenMode: g_settings.exclusive_fullscreen = !g_settings.exclusive_fullscreen; break;
@@ -4581,7 +4599,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::ItemNames: g_settings.item_names = !g_settings.item_names; break;
             case I::OutfitP1: case I::OutfitP2: {
                 auto& o = g_settings.outfit[std::size_t(event.item == I::OutfitP2)];
-                o = stv::host::outfit::cycle(o, event.delta ? event.delta : 1, g_achievements.points());
+                o = stv::host::outfit::cycle(o, event.delta ? event.delta : 1);
                 break;
             }
             case I::PrizeBursts: g_settings.prize_bursts = !g_settings.prize_bursts; break;
@@ -5598,7 +5616,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             audio_status();
             if (audio && !paused) { g_audio.pump(); audio_status(); }
             observe_audio_output();
-            if (ran && g_net.mr) present_frame(*g_net.mr);
+            if (ran && g_net.mr) { apply_characters(*g_net.mr); present_frame(*g_net.mr); }
             QueryPerformanceCounter(&now);
             if (!g_net.ended && !simulation_clock.due(u64(now.QuadPart))) {
                 g_camera_phase = paused ? 1.0f : float(std::clamp(1.0 - simulation_clock.remaining_seconds(u64(now.QuadPart)) / simulation_clock.kSeconds, 0.0, 1.0));

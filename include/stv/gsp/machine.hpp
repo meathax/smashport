@@ -256,6 +256,11 @@ struct Machine {
     u32 variant_draw_tint(u32 node) const;
     u16 variant_pen(u16 vram_word, u32 tint);
     u32 dma_tint{};             // transient: tint of the DMA record being drawn
+    // Contestant character art (host characters.hpp), presentation only: a full copy of
+    // gfx carrying player p's character frames, read by every DMA blit drawn in that
+    // player's palette bank (pen & 0xfc0). Null/-1 = retail art. Never serialized.
+    std::array<std::shared_ptr<const std::vector<u8>>, 2> player_gfx{};
+    std::array<int, 2> player_gfx_bank{-1, -1};
     // Variant pickup emblem (variant_emblems.hpp) for the DMA record being drawn: rows, or null.
     // Pens are resolved from the record's own palette bank; the frame keeps its retail pens. Only
     // effects scale with variant_grade(): 1 slow glint; 2 adds stripe pulse and sparks; 3 (very rare)

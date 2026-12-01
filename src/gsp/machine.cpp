@@ -836,8 +836,12 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
     // during a draw (variant_pen only touches its own cache): keep them local.
     const u8* const atlas_px=atlas ? atlas->data() : nullptr;
     const usize atlas_size=atlas ? atlas->size() : 0;
-    const u8* const gfx_px=gfx.data();
-    const usize gfx_size=gfx.size();
+    const std::vector<u8>* source=&gfx;   // a player's character art replaces retail in its bank
+    for(int p=0;p<2;++p)
+        if(player_gfx[usize(p)] && player_gfx_bank[usize(p)]>=0 && int(pal & 0x0fc0u)==player_gfx_bank[usize(p)])
+            source=player_gfx[usize(p)].get();
+    const u8* const gfx_px=source->data();
+    const usize gfx_size=source->size();
     const usize vw=vram_w;
     u16* const vram_px=vram.data();
     u8* const cov_px=sprite_coverage.empty() ? nullptr : sprite_coverage.data();

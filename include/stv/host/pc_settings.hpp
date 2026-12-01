@@ -60,7 +60,8 @@ struct PcSettings {
     // Widescreen game-show presentation (host overlay only, never game state).
     bool score_popups = true, room_clear_show = true, prize_bursts = true, instant_replay = true;
     bool item_names = true;   // Widescreen: name label for every collected item
-    std::array<int, 2> outfit{};   // contestant outfit per player (outfits.hpp; 0 = classic)
+    std::array<int, 2> outfit{};   // contestant style per player (outfits.hpp; 0 = classic), all selectable
+    std::array<int, 2> character{};   // playable character per player (characters.hpp; 0 = the contestant)
     int announcer = 2;             // call-outs: 0 off, 1 rarely, 2 normal, 3 frequent
     bool swap_pads = false;
     std::string player_name = "PLAYER";
