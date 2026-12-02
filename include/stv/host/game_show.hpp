@@ -1634,14 +1634,12 @@ public:
             else if (state_ == State::Playing) {
                 const double prev = cursor_;
                 cursor_ += ms * hz / 1000.0 * rate_;
-                // Each kill stops the clip for a beat, punches the zoom and
-                // drops a spark where the victim stood.
+                // Each kill stops the clip for a beat and drops a spark where the
+                // victim stood. No zoom kick, channel split or white flash on kills
+                // (user 2026-12-02: they read as screen shake in the slow-motion replay).
                 for (const auto& k : kills_) {
                     if (k.frame <= prev || k.frame > cursor_ || k.frame < from_) continue;
                     freeze_ = std::max(freeze_, kKillFreeze);
-                    flash_ = std::max(flash_, .45f);
-                    chroma_ = std::max(chroma_, .85f);
-                    kick_ = 1.f;
                     if (sparks_.size() < 24) sparks_.push_back({k.x, k.y, 0});
                 }
             }

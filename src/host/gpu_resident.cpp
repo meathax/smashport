@@ -178,9 +178,21 @@ struct ResidentEffects::Impl {
  mutable uint64_t pacedOut{};
  bool presentPacing{};   // opt-in: interactive play waits for the display
  ULONGLONG lastPresentAttempt{};
+ // Frame-latency accounting: each Present must consume exactly one release of
+ // the waitable object. A paint that presents without a prior wait (menus,
+ // toasts, message-pump WM_PAINT) takes a slot if one is free, else it is
+ // owed, and the next paced wait repays it before another frame is queued.
+ // Without this the object's count grows and frames are presented in pairs
+ // (0 ms then two refreshes), which shows as judder on a VSync display.
+ bool latencyCredit{};unsigned latencyDebt{};
+ void settleLatency(){
+  if(!presentPacing||!frameLatency||oneShot)return;
+  if(latencyCredit){latencyCredit=false;return;}
+  if(WaitForSingleObject(frameLatency,0)!=WAIT_OBJECT_0&&latencyDebt<2)++latencyDebt;
+ }
  // A swap chain cannot enter exclusive fullscreen once it carries the
  // frame-latency waitable flag, so the chain is recreated when the mode changes.
- void closeLatency(){if(frameLatency){CloseHandle(frameLatency);frameLatency=nullptr;}}
+ void closeLatency(){if(frameLatency){CloseHandle(frameLatency);frameLatency=nullptr;}latencyCredit=false;latencyDebt=0;}
  void releaseChain(){leaveExclusive();swap.Reset();swap2.Reset();closeLatency();chainLatency=false;target.Reset();screen.Reset();window=nullptr;cw=ch=0;}
  // The display retires a frame at its own rate. An occluded/background window
  // may never retire one, so a slow fallback keeps presenting instead of
@@ -998,10 +1010,10 @@ struct ResidentEffects::Impl {
   retryPresent=false;lastOverlay=ui;
   if(gpuTiming)gpuDisplay.start(device.Get(),ctx.Get());
   resizeTarget(hwnd,width,height);applyExclusive(hwnd,width,height);float black[4]={0,0,0,1};ctx->ClearRenderTargetView(target.Get(),black);ensurePreset(s.filter);
-  syncMotion=s.sync_presentation();
+  syncMotion=s.vsync;
   if(!menuScene && motionLag>=0)particlePass(motionLag);
   // Exclusive fullscreen tears natively; ALLOW_TEARING is invalid there.
-  useTearing=supportsTearing&&!s.sync_presentation()&&!inExclusive;
+  useTearing=supportsTearing&&!s.vsync&&!inExclusive;
   if(menuScene)drawMenuScene(width,height);
   else{
   const bool crtActive=s.filter>=5&&active==s.filter&&chain;
@@ -1232,7 +1244,7 @@ struct ResidentEffects::Impl {
   if(gpuTiming)gpuDisplay.stop(ctx.Get());
   if(!swap)return true;
   lastPresentAttempt=GetTickCount64();
-  auto hr=swap->Present((syncMotion||inExclusive) && !oneShot ? 1 : 0,(oneShot ? 0u : DXGI_PRESENT_DO_NOT_WAIT)|(useTearing?DXGI_PRESENT_ALLOW_TEARING:0));retryPresent=hr==DXGI_ERROR_WAS_STILL_DRAWING;if(retryPresent)++presentRetries;if(retryPresent||hr==DXGI_STATUS_OCCLUDED)return false;check(hr,"Present");return true;
+  auto hr=swap->Present((syncMotion||inExclusive) && !oneShot ? 1 : 0,(oneShot ? 0u : DXGI_PRESENT_DO_NOT_WAIT)|(useTearing?DXGI_PRESENT_ALLOW_TEARING:0));retryPresent=hr==DXGI_ERROR_WAS_STILL_DRAWING;if(retryPresent)++presentRetries;if(retryPresent||hr==DXGI_STATUS_OCCLUDED)return false;check(hr,"Present");settleLatency();return true;
  }
  void finish(){D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};ComPtr<ID3D11Query> q;check(device->CreateQuery(&d,&q),"completion query");ctx->End(q.Get());ctx->Flush();auto start=GetTickCount64();for(;;){auto hr=ctx->GetData(q.Get(),nullptr,0,0);check(hr,"completion");if(hr==S_OK)break;if(GetTickCount64()-start>10000)throw std::runtime_error("GPU completion timeout");SwitchToThread();}}
  void capture(std::vector<uint32_t>& pixels,bool display){auto source=display?screen.Get():output.Get();if(!source)throw std::runtime_error("No image to capture");D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;ComPtr<ID3D11Texture2D> readback;check(device->CreateTexture2D(&d,nullptr,&readback),"diagnostic readback");ctx->CopyResource(readback.Get(),source);D3D11_MAPPED_SUBRESOURCE mapped{};check(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&mapped),"diagnostic capture");pixels.resize(size_t(d.Width)*d.Height);for(UINT y=0;y<d.Height;y++)memcpy(pixels.data()+size_t(y)*d.Width,(char*)mapped.pData+size_t(y)*mapped.RowPitch,size_t(d.Width)*4);ctx->Unmap(readback.Get(),0);reads+=pixels.size()*4;}
@@ -1304,7 +1316,14 @@ bool ResidentEffects::present_tearing() const{return impl_&&impl_->useTearing;}
 bool ResidentEffects::present_ready() const{return !impl_||!impl_->presentPacing||impl_->presentReady();}
 bool ResidentEffects::wait_present(unsigned timeout_ms){
     if(!impl_||!impl_->presentPacing||!impl_->frameLatency)return true;
-    if(WaitForSingleObject(impl_->frameLatency,timeout_ms)==WAIT_OBJECT_0)return true;
+    if(impl_->latencyCredit)return true;
+    const ULONGLONG start=GetTickCount64();
+    for(;;){
+        const ULONGLONG spent=GetTickCount64()-start;
+        if(WaitForSingleObject(impl_->frameLatency,spent<timeout_ms?DWORD(timeout_ms-spent):0)!=WAIT_OBJECT_0)break;
+        if(impl_->latencyDebt){--impl_->latencyDebt;continue;}
+        impl_->latencyCredit=true;return true;
+    }
     // Occluded/background windows may never retire a frame; keep the game
     // presenting at a slow rate instead of freezing until it is visible again.
     return impl_->lastPresentAttempt && GetTickCount64()-impl_->lastPresentAttempt>250;

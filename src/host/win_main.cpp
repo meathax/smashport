@@ -2658,7 +2658,7 @@ stv::host::PcMenuContext menu_context() {
     context.reduce_shake = g_settings.reduce_shake;
     context.reduce_flashing = g_settings.reduce_flashing;
     context.reduce_motion = g_settings.reduce_motion;
-    context.set_available(stv::host::PcMenuItem::Vsync, g_dwm_flush != nullptr && !g_settings.unlocked_fps);
+    context.set_available(stv::host::PcMenuItem::Vsync, g_dwm_flush != nullptr || g_settings.unlocked_fps);
     context.set_available(stv::host::PcMenuItem::WindowScale, !g_fullscreen);
     // DXR traces actor shadows itself and the renderer disables the 2.5D contact pass.
     context.set_available(stv::host::PcMenuItem::ContactShadows, !g_settings.hardware_rt);
@@ -2769,9 +2769,11 @@ void start_join() {
 // A scripted replay (STV_HOST_INPUTS, or STV_NET_INPUTS online) starts from power-on
 // CMOS like the lockstep harness and leaves the player's saved CMOS alone.
 bool scripted_run() {
-    static const bool cached = GetEnvironmentVariableW(L"STV_HOST_INPUTS", nullptr, 0) != 0 ||
-                               GetEnvironmentVariableW(L"STV_NET_INPUTS", nullptr, 0) != 0;
-    return cached;
+    // Read each time: a size query allocates nothing, and the host tests switch
+    // the scripted state inside one process (a cached answer let a scripted run
+    // write preferences and CMOS).
+    return GetEnvironmentVariableW(L"STV_HOST_INPUTS", nullptr, 0) != 0 ||
+           GetEnvironmentVariableW(L"STV_NET_INPUTS", nullptr, 0) != 0;
 }
 
 // Weapon variants are part of the Widescreen rules (ruleset 4): every
@@ -3821,7 +3823,7 @@ std::string menu_value(stv::host::PcMenuItem item) {
     case I::PixelFilter: return stv::host::video_filter_name(static_cast<stv::host::VideoFilterMode>(g_settings.filter));
     case I::RunAhead: return g_settings.run_ahead ? std::to_string(g_settings.run_ahead) + (g_settings.run_ahead == 1 ? " frame" : " frames") : "Off";
     case I::FrameRate: return g_settings.unlocked_fps ? "UNLOCKED" : "display sync";
-    case I::Vsync: if (g_settings.unlocked_fps) return "off (unlocked)";
+    case I::Vsync: if (g_settings.unlocked_fps) return g_settings.vsync ? "on (display refresh)" : "off (tearing)";
                    return g_settings.vsync ? "on (desktop sync)" : "off";
     case I::ShowFps: return g_settings.show_fps ? "on" : "off";
     case I::VariantNotify: return g_settings.variant_notify ? "on" : "off";
@@ -4040,7 +4042,7 @@ bool build_board_view(stv::host::BoardView& v) {
         r.reason = row.unavailable_reason;
         r.kind = row.kind == stv::host::PcMenuRowKind::Submenu ? K::Submenu : row.kind == stv::host::PcMenuRowKind::Adjustment ? K::Adjust
                : row.kind == stv::host::PcMenuRowKind::Back ? K::Back : K::Command;
-        r.value = row.item == I::Vsync && g_settings.unlocked_fps ? std::string("off (unlocked)") : menu_value(row.item);
+        r.value = menu_value(row.item);
         r.icon = menu_icon(row.item);
         r.tag = r.label;
         for (char& c : r.tag) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
@@ -4232,6 +4234,9 @@ void paint(HWND wnd) {
         const ULONGLONG tick=GetTickCount64();
         if(g_mode_menu&&!was_main_menu)g_menu_input_tick=tick;
         was_main_menu=g_mode_menu;
+        // Only the top main menu fades; pages opened from it stay solid and hold the idle clock.
+        if(g_char_select.is_open()||g_ach_browser.is_open()||g_compendium.is_open()||g_global_lb.is_open()||
+           g_confirm!=ConfirmAction::None||!g_menu_status.empty())g_menu_input_tick=tick;
         const float hud=menu_hud_alpha(tick);
         g_resident_effects.set_overlay_alpha(hud*hud*(3-2*hud));
     }
@@ -4405,8 +4410,7 @@ void paint(HWND wnd) {
                 }
                 std::string label = std::string(row.selected ? "> " : "  ") + row.label;
                 const auto value = menu_value(row.item);
-                if (row.item == I::Vsync && g_settings.unlocked_fps) label += " - off (unlocked)";
-                else if (!row.enabled) label += std::string(" - ") + row.unavailable_reason;
+                if (!row.enabled) label += std::string(" - ") + row.unavailable_reason;
                 else if (!value.empty()) label += " - " + value;
                 else if (row.kind == stv::host::PcMenuRowKind::Submenu) label += " - >>";
                 lines.push_back(label);
@@ -5827,7 +5831,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                              "\"simulation_hz\": %.9f, \"simulation_rate_numerator\": %llu, \"simulation_rate_denominator\": %llu, "
                              "\"simulation_seconds\": %.9f, \"simulation_clock_rebases\": %llu, \"simulation_clock_suspensions\": %llu, \"simulation_max_late_ms\": %.3f, "
                              "\"audio_output_samples\": %llu, \"audio_output_ratio\": %.9f, ",
-                             g_settings.sync_presentation() ? (g_compositor_failed ? "uncapped_compositor_error" : "compositor_synced") : "uncapped",
+                             g_settings.sync_presentation() ? (g_compositor_failed ? "uncapped_compositor_error" : "compositor_synced") : g_settings.vsync ? "unlocked_vsync" : "uncapped",
                              (unsigned long long)g_present.count, (unsigned long long)g_present.failures,
                              (unsigned long long)g_frame_captures, elapsed > 0 ? double(g_present.count) / elapsed : 0.0,
                              IsWindowVisible(g_wnd) && !IsIconic(g_wnd) ? "true" : "false",

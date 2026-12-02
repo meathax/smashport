@@ -40,10 +40,13 @@ struct PcSettings {
     // variable-refresh displays; it changes Alt-Tab behaviour.
     bool exclusive_fullscreen = false;
     bool vsync = true;     // default: Display sync follows the desktop compositor
-    // Display sync (default): presentation waits for the display. Unlocked
-    // presents as fast as the GPU allows in the borderless window (flip-model
-    // tearing). The game still advances at the arcade rate either way.
+    // Display sync (default): presentation follows the desktop compositor.
+    // Unlocked presents straight to the swap chain: with VSync on, one
+    // interpolated picture per display refresh (no tearing); with VSync off, as
+    // fast as the GPU allows (flip-model tearing). The game still advances at
+    // the arcade rate either way.
     bool unlocked_fps = false;
+    // Compositor-gated presentation (DwmFlush); swap-chain VSync follows vsync.
     bool sync_presentation() const noexcept { return !unlocked_fps && vsync; }
     bool show_fps = false;
     int volume = 100;

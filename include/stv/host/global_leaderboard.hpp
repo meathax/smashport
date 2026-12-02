@@ -82,7 +82,7 @@ inline constexpr LeaderboardBoardName kWidescreenBoard = widescreen_board_name(k
 // Build label sent with every submission. The Worker accepts scores only from
 // the release labels listed in its GAMES "versions" rule, so bump this with
 // each public release and add the new label there before publishing.
-inline constexpr const char* kLeaderboardClientVersion = "l8-player-1.0.10";
+inline constexpr const char* kLeaderboardClientVersion = "l8-player-1.0.11";
 inline constexpr const char* kLeaderboardBoards[2] = {"arcade", kWidescreenBoard.text};
 inline constexpr const char* kLeaderboardBoardLabels[2] = {"ARCADE  4:3", "WIDESCREEN  16:9"};
 inline constexpr const char* kLeaderboardPeriods[3] = {"all", "week", "day"};
