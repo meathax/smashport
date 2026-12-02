@@ -104,7 +104,7 @@ void render_ray_effects(std::span<uint32_t> pixels,int width,int height,const Ra
             auto index=size_t(y)*width+x;if(h.t>=depth[index])continue;depth[index]=h.t;
             RayVec point{origin.x,origin.y-h.t,origin.z-h.t};
             point.x+=h.normal.x*.02f;point.y+=h.normal.y*.02f;point.z+=h.normal.z*.02f;
-            auto d=subtract(sun,point);float lambert=std::max(0.f,dot(h.normal,d)/std::sqrt(dot(d,d)));
+            auto d=subtract(sun,point);float lambert=std::max(0.f,dot(h.normal,d)/std::sqrt(std::max(1e-6f,dot(d,d))));
             float gain=.28f+.72f*lambert*(tracing&&!visible(point,sun)?0.f:1.f),warm=0;
             if(tracing)for(const auto& light:selected){d=subtract(light.position,point);float dist2=dot(d,d);
                 float contribution=std::max(0.f,1-dist2/(light.radius*light.radius))*light.power*std::max(0.f,dot(h.normal,d)/std::sqrt(std::max(1.f,dist2)));

@@ -216,16 +216,20 @@ public:
         if (!in) return;
         std::stringstream text;
         text << in.rdbuf();
-        if (!profile_.parse(text.str())) std::fprintf(stderr, "achievements: ignoring unreadable %s\n", path_.string().c_str());
+        if (!profile_.parse(text.str())) std::fprintf(stderr, "achievements: ignoring unreadable profile\n");
     }
     // Temp file then replace, so a crash never leaves a truncated profile.
     void save() {
         if (path_.empty() || !dirty_) return;
-        const auto temp = path_.string() + ".tmp";
+        auto temp = path_;
+        temp += ".tmp";
         {
             std::ofstream out(temp, std::ios::binary | std::ios::trunc);
             out << profile_.serialize();
-            if (!out) return;
+            out.flush();
+            const bool ok = bool(out);
+            out.close();
+            if (!ok || out.fail()) return;
         }
         std::error_code ec;
         std::filesystem::rename(temp, path_, ec);
@@ -717,13 +721,13 @@ private:
 // Running tally for achievements with a lifetime target (achievements browser).
 // Returns false for one-off or per-game goals that have no persistent count.
 struct AchievementProgress { std::uint64_t have = 0, need = 0; const char* unit = ""; };
-inline bool achievement_progress(const AchievementProfile& p, int id, AchievementProgress& out) {
+inline bool achievement_progress(const AchievementProfile& p, const AchievementTracker::Tallies& t, int id,
+                                 AchievementProgress& out) {
     using W = KillWeapon;
     auto set = [&](std::uint64_t have, std::uint64_t need, const char* unit = "") {
         out = {std::min(have, need), need, unit}; return true;
     };
     auto kills = [&](W w) { return p.kills[std::size_t(w)]; };
-    const auto t = AchievementTracker::tallies(p);
     switch (id) {
     case 6: return set(kills(W::Spread), 50);
     case 7: return set(kills(W::Rockets), 50);
@@ -752,5 +756,8 @@ inline bool achievement_progress(const AchievementProfile& p, int id, Achievemen
     std::uint64_t have, need;
     AchievementTracker::rule_progress(r, p, t, AchievementTracker::RunTally{}, have, need);
     return set(have, need);
+}
+inline bool achievement_progress(const AchievementProfile& p, int id, AchievementProgress& out) {
+    return achievement_progress(p, AchievementTracker::tallies(p), id, out);
 }
 } // namespace stv::host

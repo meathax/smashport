@@ -9,6 +9,7 @@
 #include <array>
 
 namespace ymfm { class ym2151; }
+namespace stv::snd { class YmChip; class HiResFm; class HiFiMixer; }
 
 namespace stv::snd {
 
@@ -87,6 +88,12 @@ struct Board {
     // Audio: optional mixer fed with the chip streams; the YM2151 stream is always
     // generated (MAME update_streams() before each access) so its state matches.
     Mixer* mixer{};
+    // Host presentation only: a hi-fi renderer fed the same chip events (hi-res
+    // FM from the generating chip's state, exact DAC/CVSD event times). It never
+    // changes the retail stream; prediction copies do not inherit it. Attach it
+    // after a ym_sync (the worker is idle) and align it with HiFiMixer::attach.
+    void set_hifi(HiFiMixer* m);
+    HiFiMixer* hifi_mixer() const { return hifi; }
     Hc55516 cvsd;
     uint64_t ym_samples{};
     // Host-owned, never saved: false only on a throwaway prediction fork whose
@@ -95,6 +102,15 @@ struct Board {
     // by the interface callbacks), so the fork only advances the sample index.
     bool ym_output{true};
     void ym_update(const Atto& t);                   // sound_stream::update() to time t
+    // Optional worker-thread YM2151 synthesis with identical output. The control
+    // chip (ym) keeps serving status reads, timers, IRQs and busy on the caller's
+    // thread: none of them depends on sample generation. An audio-only chip on
+    // the worker replays the same writes/resets/timer/mode/IRQ operations at the
+    // same sample positions and generates the samples. ym_sync() waits for it
+    // and feeds its samples to the mixer in order; call it before render_until.
+    void set_ym_async(bool on);
+    bool ym_async() const { return ya_ != nullptr; }
+    void ym_sync();
 
     // bus
     uint8_t read(uint16_t a);
@@ -139,7 +155,20 @@ struct Board {
     // YM2151
     struct YmIntf;
     std::unique_ptr<YmIntf> ymi;
-    std::unique_ptr<ymfm::ym2151> ym;
+    std::unique_ptr<YmChip> ym;
+    HiFiMixer* hifi{};
+    std::unique_ptr<HiResFm> hires_;
+    struct YmAudio;
+    std::unique_ptr<YmAudio> ya_;
+    enum YmOp : uint8_t { kOpAdvance, kOpWrite, kOpReset, kOpTimer, kOpMode, kOpCheckIrq, kOpSetCount };
+    void ym_log(YmOp op, uint32_t a = 0, uint64_t n = 0);
+    // Samples the control chip skipped (no output or async): its clock counter
+    // is caught up before engine_mode_write and in saved/copied state.
+    uint64_t ym_unclocked{};
+    void ym_catch_up_clocks();
+    // Test hook: {control chip, audio chip} low clock-counter bytes after a sync
+    // and catch-up. They must match (timer B's load phase reads this counter).
+    std::pair<uint8_t, uint8_t> ym_clock_counters();
     uint8_t ym_reset_state{1};
     Atto ym_busy_end;
     void ym_reset_w(int state);
@@ -150,7 +179,7 @@ struct Board {
     bool push_all(uint8_t mask);
     Fn lookup(uint16_t pc);
     void set_bank(uint8_t v);
-    std::vector<std::vector<Fn>> tables;    // 7 pages x 0x8000 (ram: 0x800)
+    // Dispatch tables are immutable and shared process-wide in board.cpp.
 };
 
 }  // namespace stv::snd

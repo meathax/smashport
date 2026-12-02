@@ -471,4 +471,139 @@ void render_achievement(const AchievementToast& t, const ToastLayout& l, bool ke
     text(px, l, x, ty, head.c_str(), l.blurb_scale, kGoldLit, tx, tr);
 }
 
+void LeaderboardToastQueue::push(std::string name, std::uint64_t score, int rank, bool wide) {
+    if (items_.size() >= kMaxQueued) items_.erase(items_.begin() + (items_.front().age_ms > 0 ? 1 : 0));
+    std::string digits = std::to_string(score), text;
+    for (std::size_t i = 0; i < digits.size(); ++i) {
+        if (i && (digits.size() - i) % 3 == 0) text.push_back(',');
+        text.push_back(digits[i]);
+    }
+    for (auto& c : name) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+    items_.push_back({std::move(name), std::move(text), rank, wide, 0});
+}
+
+bool LeaderboardToastQueue::advance(double dt_ms, bool open) {
+    if (items_.empty()) return false;
+    auto& t = items_.front();
+    if (!open) {   // a round is on: hide; a card cut short replays in full at the next break
+        if (t.age_ms >= kOpenMs + kHoldMs) items_.erase(items_.begin());
+        else t.age_ms = 0;
+        return false;
+    }
+    if (dt_ms <= 0) return false;
+    const bool started = t.age_ms <= 0;
+    t.age_ms += dt_ms;
+    if (t.age_ms >= life_ms()) items_.erase(items_.begin());
+    return started;
+}
+
+float LeaderboardToastQueue::shown(const LeaderboardToast& t) {
+    if (t.age_ms <= 0) return 0.f;
+    if (t.age_ms < kOpenMs) return ramp(float(t.age_ms / kOpenMs));
+    const double out = t.age_ms - kOpenMs - kHoldMs;
+    return out > 0 ? 1.f - ramp(float(out / kCloseMs)) : 1.f;
+}
+
+namespace {
+std::string leaderboard_header(const LeaderboardToast& t) {
+    return std::string(t.wide ? "WIDESCREEN" : "ARCADE") + " GLOBAL #" + std::to_string(t.rank);
+}
+// The TV icon fills the plate inside the bulb frame: 13 cells of an integer size.
+int leaderboard_cell(const ToastLayout& l) { return std::max(1, (l.height - 6 * l.unit) / 13); }
+int leaderboard_icon(const ToastLayout& l) { return 13 * leaderboard_cell(l); }
+}  // namespace
+
+ToastLayout leaderboard_layout(const LeaderboardToast& t, int unit, int max_width) {
+    ToastLayout l;
+    const std::string head = leaderboard_header(t);
+    const std::string line = t.name + "  " + t.score;
+    for (l.unit = std::max(1, unit);; --l.unit) {
+        l.title_scale = l.unit;          // small gold header
+        l.blurb_scale = l.unit + 1;      // name + score, the part that matters
+        l.pad = 5 * l.unit;
+        l.gap = 2 * l.unit;
+        l.height = 2 * l.pad + 8 * l.title_scale + l.gap + 8 * l.blurb_scale;
+        const int fixed = 4 * l.unit + leaderboard_icon(l) + 3 * l.unit + l.pad;
+        l.width = fixed + std::max(pixel_text_width(head.c_str(), l.title_scale), pixel_text_width(line.c_str(), l.blurb_scale));
+        if (l.width <= max_width || l.unit == 1) break;
+    }
+    return l;
+}
+
+void render_leaderboard(const LeaderboardToast& t, const ToastLayout& l, bool keyed, std::vector<std::uint32_t>& px) {
+    const int u = l.unit, W = l.width, H = l.height;
+    constexpr std::uint32_t kRed = 0xC8102E, kRedLit = 0xFF4A4A, kRedShade = 0x6A0612;
+    px.assign(std::size_t(W) * std::size_t(H), kPanelLo);
+    // Studio-blue plate with CRT scanlines.
+    for (int y = 0; y < H; ++y) {
+        std::uint32_t c = mix(kPanelHi, kPanelLo, H > 1 ? float(y) / float(H - 1) : 0.f);
+        if ((y / u) & 1) c = mix(c, 0x000000, 0.22f);
+        fill(px, l, 0, y, W, 1, c);
+    }
+    // A spotlight sweep as it lands.
+    const int sweep = int((t.age_ms - LeaderboardToastQueue::kOpenMs) * W / 550.0);
+    if (sweep > -H && sweep < W + H)
+        for (int y = 0; y < H; ++y)
+            for (int x = std::max(0, sweep - y); x < std::min(W, sweep - y + 6 * u); ++x)
+                px[std::size_t(y) * W + std::size_t(x)] = mix(px[std::size_t(y) * W + std::size_t(x)], 0xFFFFFF, 0.28f);
+    auto ring = [&](int k, std::uint32_t top, std::uint32_t bottom) {
+        fill(px, l, k * u, k * u, W - 2 * k * u, u, top);
+        fill(px, l, k * u, H - (k + 1) * u, W - 2 * k * u, u, bottom);
+        fill(px, l, k * u, k * u, u, H - 2 * k * u, top);
+        fill(px, l, W - (k + 1) * u, k * u, u, H - 2 * k * u, bottom);
+    };
+    ring(0, kOutline, kOutline);
+    ring(1, kRedLit, kRed);
+    ring(2, kRed, kRedShade);
+    // Chasing marquee bulbs, gold on the red frame.
+    const int phase = int(t.age_ms / 80.0), bulb = 2 * u, step = 5 * u;
+    int index = 0;
+    auto light = [&](int x, int y) {
+        const bool on = (index++ + phase) % 3 != 0;
+        fill(px, l, x, y, bulb, bulb, on ? kBulbGlow : kBulbOff);
+        if (on) fill(px, l, x + u / 2, y + u / 2, u, u, kBulbCore);
+    };
+    for (int x = 2 * u; x + bulb <= W - 2 * u; x += step) light(x, u);
+    for (int y = u + step; y + bulb <= H - 2 * u; y += step) light(W - u - bulb, y);
+    for (int x = W - 2 * u - bulb; x >= 2 * u; x -= step) light(x, H - u - bulb);
+    for (int y = H - u - bulb - step; y >= 2 * u; y -= step) light(u, y);
+    const std::uint32_t cut = keyed ? kToastKeyClear : kCard;
+    for (int row = 0; row < 2 * u; ++row) {
+        const int w = row < u ? 2 * u : u;
+        fill(px, l, 0, row, w, 1, cut); fill(px, l, W - w, row, w, 1, cut);
+        fill(px, l, 0, H - 1 - row, w, 1, cut); fill(px, l, W - w, H - 1 - row, w, 1, cut);
+    }
+    // Icon: a little TV set with antennae showing a gold star.
+    static constexpr const char* tv[13] = {
+        "...A.....A...", "....A...A....", ".....A.A.....", "OOOOOOOOOOOOO", "OHHHHHHHHHHHO",
+        "OHRRRRYRRRHKO", "OHRRRYYYRRHLO", "OHRRYYYYYRHKO", "OHRRRYYYRRHLO", "OHRRRYRYRRHLO",
+        "OHHHHHHHHHHHO", "OLLLLLLLLLLLO", ".OO.......OO."};
+    const int cell = leaderboard_cell(l), icon = 13 * cell, ix = 4 * u, iy = (H - icon) / 2;
+    const bool blink = int(t.age_ms / 260.0) & 1;
+    for (int r = 0; r < 13; ++r)
+        for (int k = 0; k < 13; ++k) {
+            std::uint32_t c;
+            switch (tv[r][k]) {
+            case 'A': case 'H': c = kChromeHi; break;
+            case 'O': c = kOutline; break;
+            case 'L': c = kChromeLo; break;
+            case 'K': c = kGold; break;
+            case 'R': c = 0xD8203A; break;
+            case 'Y': c = blink ? kBulbCore : kGoldLit; break;
+            default: continue;
+            }
+            fill(px, l, ix + k * cell, iy + r * cell, cell, cell, c);
+        }
+    // Line 1: header; line 2: NAME (white) then the score (gold).
+    const int tx = ix + icon + 3 * u, sh = std::max(1, u / 2);
+    const std::string head = leaderboard_header(t);
+    text(px, l, tx + sh, l.pad + sh, head.c_str(), l.title_scale, kTitleShadow);
+    text(px, l, tx, l.pad, head.c_str(), l.title_scale, kTitle);
+    const int ly = l.pad + 8 * l.title_scale + l.gap;
+    const std::string line = t.name + "  " + t.score;
+    text(px, l, tx + sh, ly + sh, line.c_str(), l.blurb_scale, 0x000418);
+    text(px, l, tx, ly, t.name.c_str(), l.blurb_scale, 0xFFFFFF);
+    text(px, l, tx + pixel_text_width((t.name + "  ").c_str(), l.blurb_scale), ly, t.score.c_str(), l.blurb_scale, kGoldLit);
+}
+
 }  // namespace stv::host

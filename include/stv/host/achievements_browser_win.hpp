@@ -114,6 +114,7 @@ public:
         top_ = top_row * kCols;
         const HRGN clip = CreateRectRgn(x0 + u, list_t, x1 - u, list_b);
         SelectClipRgn(dc, clip);
+        const auto cached_tallies = AchievementTracker::tallies(p);
         for (int slot = 0; slot < page_ && top_ + slot < kAchievementCount; ++slot) {
             const int idx = top_ + slot, id = order[std::size_t(idx)];
             const int row = slot / kCols, col = slot % kCols;
@@ -148,7 +149,7 @@ public:
             text({tl, ct + u * 3, tr, ct + u * 3 + title_h}, def.title, true, got ? gold : white,
                  got ? purple : locked_bg);
             AchievementProgress prog;
-            const bool tally = !got && achievement_progress(p, id, prog) && prog.need > 1;
+            const bool tally = !got && achievement_progress(p, cached_tallies, id, prog) && prog.need > 1;
             const int desc_t = ct + u * 4 + title_h, desc_b = tally ? cb - card_h / 4 - u * 2 : cb - u * 3;
             const int scale = std::max(1, (card_h / 5) / 9);
             const int chars = std::max(16, (tr - tl) / (6 * scale));

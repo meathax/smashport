@@ -117,7 +117,7 @@ void AudioFx::process(float* lr, std::size_t frames) {
             l += side;
             r -= side;
         }
-        if (s_.reverb) {
+        if (s_.reverb && !pre_.empty()) {
             const float in = verb_lp_.run(verb_hp_.run(0.5f * (l + r))) * 0.03f;
             const float delayed = pre_[pre_i_];
             pre_[pre_i_] = in;

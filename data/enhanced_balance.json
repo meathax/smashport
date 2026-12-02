@@ -1,14 +1,14 @@
 {
-  "note": "Enemy motion and boss acceleration remain retail. Player movement is 7/5; player fire cadence is 6 ticks (non-stop 7, bubble retail 2). Widescreen ramps ordinary populations within each circuit (29 November 2026: 210->320%, 300->390%, 340->420%; co-op waves x1.3) and keeps the weapons-pass release rates and concurrent limits. Cobra finishing thresholds are retail and bosses absorb every 4th player-shot contact (every 3rd in co-op); Mutoid/tank ownership fixes are retained. Enemy-to-player kills use fair contact: the killer's drawn rectangle inset by an eighth per side and a centred player band.",
+  "note": "Enemy motion and boss acceleration remain retail. Player movement is 13/10; player fire cadence is 6 ticks (non-stop 7, bubble retail 2). Ruleset 14 (2 December 2026) unlocks ROBOTS.ASM:929 (03FFH -> 7FFFH) so robot waves scale smoothly past 1023, ramps ordinary populations across circuits (C1 220->320%, C2 255->340%, C3 340->430%, post-boss breather -30, mega-wave soft caps, Mr. Shrapnel +50%, Tanks +30%, co-op ordinary x1.45 / specialists x1.25, encore +20%/season), raises concurrent caps (C1 grunts 220% max 84, C3 grunts 260% max 88, robots 275% max 88, squads 275% max 80, orbs 180% max 50, C1 FMAX 180% max 20, C2/C3 MAXFAT 5->8) and release rates (4x retail, sleep <= 2), fixes GETCNT 6-segment variant ammo scaling, and scales boss endurance progressively by circuit, co-op, and encore season. Enemy-to-player kills use fair contact: the killer's drawn rectangle inset by an eighth per side and a centred player band.",
   "economy": {
     "credit_price": "retail",
-    "bonus_and_score_values": "Live Widescreen ordinary arenas (BOSSON clear): enemy kill awards through SCRADD2 pay two fifths of their BCD value (co-op one third, with 1.3x co-op waves and the retail two-player doubling), rounded down. Skill rewards: chains of 10+ kills (90-frame window) pay 100 per kill past nine (max 5,000); each cleared room pays, times the circuit number, 5,000 for no lost life and 10,000 for a clear within 3/4 of par (5,000 within par; par 30 s + 0.2 s per ordinary enemy). Prize pickups, keys, the circuit prize tally, boss-room kills and extra-life thresholds remain retail. Classic retains retail.",
+    "bonus_and_score_values": "Live Widescreen ordinary arenas (BOSSON clear): enemy kill awards through SCRADD2 pay three tenths of their BCD value solo (one quarter in co-op, where retail SCRADD2 doubles kills), rounded down; DOUBLE MONEY rooms double paid kill awards. Skill rewards: chains of 10+ kills (90-frame window) pay 200 per kill past nine (max 25,000); each cleared room pays, times the circuit number, 15,000 for no lost life and 25,000 for a clear within 3/4 of par (12,500 within par; par = 15 s + 4 frames per weighted enemy unit solo, 12.5 s + 2.5 frames co-op, with orbs x2, Mr. Shrapnel x8, tanks x15). Prize pickups, keys, the circuit prize tally, boss-room kills and extra-life thresholds remain retail. Classic retains retail.",
     "extra_life_thresholds": "retail",
-    "icon_cadence_and_type_weights": "Live Widescreen scenes only: weapons and power-ups are spaced 25% further apart (29 November 2026): wait between pickups 140 -> 163 ticks and empty-roll wait 240 -> 263 ticks. Every ordinary (non-boss) room table gives one of its twenty slots to the grenade gun, taken from shoes while more than one remains and otherwise from the most numerous of blades, helper, ring and smart bomb. The ten pickup families and their variants keep equal rates; prizes, cash, keys and boss tables remain retail.",
+    "icon_cadence_and_type_weights": "Live Widescreen scenes only: Ruleset 14 tunes weapon/power-up waits to 145 ticks between pickups (retail 140) and 235 ticks on empty rolls (retail 240), with wider arena/boss collection windows (222/405 ticks). Every ordinary (non-boss) room table gives one of its twenty slots to the grenade gun, taken from shoes while more than one remains and otherwise from the most numerous of blades, helper, ring and smart bomb. Non-extra-man, non-key pickups split evenly across the 11 item families, with tier-weighted variant drops (docs/DROP_RATES.md); prizes, cash, keys, extra-man chance and boss tables remain retail.",
     "prize_values": "retail",
     "continue_penalty": "Live Widescreen only: the nth continue of a game deducts 15% / 25% / 35% (third and later) of the player's score, rounded down to 10,000, at least 100,000 and at most 1,500,000, never below zero. A join with score 0 (fresh game) resets the count. Extra-life thresholds (PNEXTREP) are untouched, so a deduction cannot re-award a life. Classic retains retail.",
-    "weapon_damage_and_duration": "Special weapon charges per segment: spray, grenade and non-stop x1.5, bubble x1.25, rounded (29 November 2026). Bosses absorb every 4th player-shot contact (every 3rd in co-op). Variant ammo, durations and blast counts as WEAPON_VARIANTS.md.",
-    "rationale": "Increased eligible enemy totals and faster releases provide more encounters and scoring opportunities with longer pickup collection windows for ordinary and boss arenas."
+    "weapon_damage_and_duration": "Special weapon charges per segment: spray, grenade and non-stop x1.5, bubble x1.25, rounded. Variant ammo scaling hooks GETCNT across all six meter segments (85/75/62/50% by tier for recipe weapons; legacy 20 unified). Progressive boss armor keeps 3/5 (C1 Mutoid), 5/9 (C2 Scarface), 1/2 (C3 Cobra), and 4/9 (C3 Final Mutoid) player-shot contacts solo (1/2, 4/9, 2/5, 5/14 in co-op), plus +20% effective boss endurance per encore season. Variant effects and durations as WEAPON_VARIANTS.md.",
+    "rationale": "Expanded concurrent caps, unlocked robot waves, fast releases and progressive boss armor match the 300-item Widescreen toolkit while keeping clear pacing tight and extra-life economy aligned with retail."
   },
   "hooks": [
     {
@@ -87,7 +87,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "ROBOTS.ASM:211",
+      "owner": "ROBOTS.ASM:211",
       "role": "Grunt kill award, CALLA SCRADD2 (ROBOTS.ASM:211). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -95,7 +95,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "ROBOTS.ASM:1209",
+      "owner": "ROBOTS.ASM:1209",
       "role": "Grunt smart-bomb kill award, CALLA SCRADD2 (ROBOTS.ASM:1209). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -103,7 +103,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "HULKS.ASM:1403",
+      "owner": "HULKS.ASM:1403",
       "role": "Hulk smart-bomb kill award, CALLA SCRADD2 (HULKS.ASM:1403). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -111,7 +111,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "HULKS.ASM:1487",
+      "owner": "HULKS.ASM:1487",
       "role": "Hulk kill award, CALLA SCRADD2 (HULKS.ASM:1487). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -119,7 +119,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "LZRORB.ASM:700",
+      "owner": "LZRORB.ASM:700",
       "role": "Orb smart-bomb kill award, CALLA SCRADD2 (LZRORB.ASM:700). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -127,7 +127,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "LZRORB.ASM:733",
+      "owner": "LZRORB.ASM:733",
       "role": "Orb kill award, CALLA SCRADD2 (LZRORB.ASM:733). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -135,7 +135,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "SNAKE.ASM:116",
+      "owner": "SNAKE.ASM:116",
       "role": "Snake kill award, CALLA SCRADD2 (SNAKE.ASM:116). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -143,7 +143,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "SNAKE.ASM:443",
+      "owner": "SNAKE.ASM:443",
       "role": "Snake smart-bomb kill award, CALLA SCRADD2 (SNAKE.ASM:443). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -151,7 +151,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "TANK.ASM:1027",
+      "owner": "TANK.ASM:1027",
       "role": "Tank kill award, CALLA SCRADD2 (TANK.ASM:1027). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -159,7 +159,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "TANK.ASM:2189",
+      "owner": "TANK.ASM:2189",
       "role": "Tank torso kill award, CALLA SCRADD2 (TANK.ASM:2189). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -167,7 +167,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "FATMAN.ASM:382",
+      "owner": "FATMAN.ASM:382",
       "role": "Mr. Shrapnel kill award, CALLA SCRADD2 (FATMAN.ASM:382). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -175,7 +175,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "FATMAN.ASM:403",
+      "owner": "FATMAN.ASM:403",
       "role": "Mr. Shrapnel kill award, CALLA SCRADD2 (FATMAN.ASM:403). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -183,7 +183,7 @@
       "instruction": "CALLA {L1}",
       "operands": [["IMM", null, 4293040800]],
       "policy": "kill_points_half",
-      "source": "GAL.ASM:1053",
+      "owner": "GAL.ASM:1053",
       "role": "Galaga smart-bomb kill award, CALLA SCRADD2 (GAL.ASM:1053). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
@@ -192,7 +192,7 @@
       "operands": [["IMM", null, 17686256], ["R", "A0", null]],
       "policy": "wave_start_skill",
       "source": "ROBO.ASM:1250",
-      "role": "ROBO GOTIT after the wave info copy into WAVE_RAM. Live Widescreen: co-op (STATUS 3) scales grunt/robot/orb release counts by 1.3 (robots at most 1023); records the room start frame, lives and ordinary budget for the room-clear bonus. Classic retains retail."
+      "role": "ROBO GOTIT after the wave info copy into WAVE_RAM. Live Widescreen (Ruleset 14): co-op (STATUS 3) scales ordinary counts x1.45 and tanks/Mr. Shrapnel x1.25; each encore season adds +20% (robots unlocked to 0x7fff); records room start frame, lives and weighted budget for the room-clear par bonus. Classic retains retail."
     },
     {
       "pc": "0xffec2600",

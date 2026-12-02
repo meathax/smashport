@@ -142,7 +142,7 @@ inline uint16_t rd168(Cpu& c, int r) {
 inline void wr_reg(Cpu& c, int r, uint16_t v) {
     switch (r & 15) {
     case 0: c.setd(v); break; case 1: c.x = v; break; case 2: c.y = v; break; case 3: c.u = v; break;
-    case 4: c.s = v; break; case 5: c.pc = v; break; case 8: c.a = uint8_t(v); break;
+    case 4: c.s = v; c.lds = true; break; case 5: c.pc = v; break; case 8: c.a = uint8_t(v); break;
     case 9: c.b = uint8_t(v); break; case 10: c.cc = uint8_t(v); break; case 11: c.dp = uint8_t(v); break;
     default: break;
     }

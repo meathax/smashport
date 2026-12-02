@@ -125,8 +125,13 @@ std::string discover_lan_host(uint16_t port, int timeout_ms) {
     b.sin_port = htons(port);
     b.sin_addr.s_addr = htonl(INADDR_BROADCAST);
     std::string found;
-    for (int waited = 0; waited < timeout_ms && found.empty(); waited += 100) {
-        if (waited % 500 == 0) {
+    const ULONGLONG start_ms = GetTickCount64();
+    ULONGLONG next_probe_ms = start_ms;
+    while (found.empty()) {
+        const ULONGLONG now_ms = GetTickCount64();
+        if (now_ms - start_ms >= ULONGLONG(std::max(0, timeout_ms))) break;
+        if (now_ms >= next_probe_ms) {
+            next_probe_ms = now_ms + 500;
             sendto(s, "STVDISC1", 8, 0, reinterpret_cast<const sockaddr*>(&b), sizeof b);
             // also every attached network, not just the default-route adapter
             for (const auto ip : local_broadcast_addresses()) {

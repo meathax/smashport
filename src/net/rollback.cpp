@@ -249,9 +249,9 @@ constexpr u32 kSendWindow = 256 * 1024;   // unacknowledged bytes in flight
 }  // namespace
 
 // A hash mismatch on either side starts a resync; the host is authoritative.
-void RollbackSession::desync_seen(u32 f) {
+void RollbackSession::desync_seen(u32 f, u32 remote_hash) {
     ++stats_.desyncs;
-    if (on_desync) on_desync(f, hashes_[f], 0);
+    if (on_desync) on_desync(f, hashes_[f], remote_hash);
     if (local_ == 1) {
         if (!tx_pending_ && !tx_active_) tx_pending_ = true, ++epoch_;
     } else {
@@ -306,12 +306,13 @@ void RollbackSession::client_apply_resync() {
         rx_blob_.clear(); rx_chunks_.clear();
         return;
     }
-    rx_blob_ = states_[b % kRing];
+    rx_blob_.clear();
+    rx_chunks_.clear();
     resync_floor_ = b;
     epoch_ = rx_epoch_;
     resync_wait_ = false;
     ++stats_.resyncs;
-    if (on_resync) on_resync(b, rx_blob_);
+    if (on_resync) on_resync(b, states_[b % kRing]);
 }
 
 void RollbackSession::pump() {
@@ -400,7 +401,15 @@ void RollbackSession::receive_state() {
                 resync_wait_ = true;   // the host started a resync
             }
         }
-        if (!resyncing()) remote_hashes_.insert(remote_hashes_.end(), hs.begin(), hs.end());
+        if (!resyncing()) {
+            for (const auto& entry : hs) {
+                if (entry.first < resync_floor_) continue;
+                if (entry.first < checked_.size() && checked_[entry.first]) continue;
+                const bool dup = std::any_of(remote_hashes_.begin(), remote_hashes_.end(),
+                                             [&](const auto& existing) { return existing.first == entry.first; });
+                if (!dup) remote_hashes_.push_back(entry);
+            }
+        }
     }
     if (redo != ~0u && !resimulate_from(redo))
         throw std::runtime_error("rollback: invalid local snapshot");
@@ -422,11 +431,12 @@ void RollbackSession::receive_state() {
             if (checked_[it->first]) { it = remote_hashes_.erase(it); continue; }
             checked_[it->first] = 1;
             ++stats_.hashes_checked;
-            const bool bad = hashes_[it->first] != it->second;
+            const u32 remote_hash = it->second;
+            const bool bad = hashes_[it->first] != remote_hash;
             const u32 g = it->first;
             it = remote_hashes_.erase(it);
             if (bad) {
-                desync_seen(g);
+                desync_seen(g, remote_hash);
                 break;
             }
         } else {

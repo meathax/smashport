@@ -904,7 +904,8 @@ private:
         // Meter: under this player's score panel, else under the HUD corner.
         const Box& b = f.panel[std::size_t(p)];
         const int mx = b.valid ? (p ? b.x + b.w - 34 : b.x + 2) : (p ? f.width - 40 : 6);
-        const int my = b.valid ? b.y + b.h + 4 : 84;
+        // +22 clears the score digits and the red bar under them (the panel box ends above both).
+        const int my = b.valid ? b.y + b.h + 22 : 102;
         if (cb.count >= kTiers[0].kills) {
             const auto& t = kTiers[std::size_t(std::max(0, tier_of(cb.count)))];
             const std::string s = "x" + std::to_string(cb.count);
@@ -1696,58 +1697,12 @@ public:
         const int w = fw * 78 / 100, h = fh * 78 / 100;
         return {(fw - w) / 2, (fh - h) / 2 + 4, w, h};
     }
-    // Labels drawn in the show canvas over the window (frame pixels).
-    void render_labels(Canvas& c, bool reduce_flashing) const {
+    // Clean replay: no text, tally, timecode, skip prompt, progress bar, body count or stamps (user request
+    // 2026-12-01: the overlays made the slow-motion replay too busy). Only the victim sparks remain.
+    void render_labels(Canvas& c, [[maybe_unused]] bool reduce_flashing) const {
         if (state_ != State::Playing) return;
         const View v = view();
         const Rect r = v.win;
-        const std::uint32_t cyan = 0x7ff6ffu, dim = 0x3aa6c4u, red = 0xff4058u;
-        const bool blink = reduce_flashing || (int(ms_ / 500.0) & 1) == 0;
-        if (blink) c.fill(r.x + 6, r.y + 6, 3, 3, red);
-        text_small(c, "REPLAY", r.x + 12, r.y + 5, 1, cyan, kInk);
-        if (v.slow > .5f) text_small(c, "SLO-MO 0.25x", r.x + 12, r.y + 12, 1, 0xffe27au, kInk);   // kSlow
-        char tc[24];
-        const long long f = (long long)(cursor_ - double(from_));
-        std::snprintf(tc, sizeof tc, "%02lld:%02lld:%02lld", f / 3600, f / 60 % 60, f % 60);
-        text_small(c, tc, r.x + r.w - 6 - small_width(tc, 1), r.y + 5, 1, dim, kInk);
-        {   // skip prompt: the active device's confirm glyph (button_prompts.hpp), then SKIP
-            const auto ic = prompts::icon({"A", "ENTER"}, prompts::active(), 9);
-            const int tw = small_width("SKIP", 1), x = r.x + r.w - 6 - tw - ic.w - 3, y = r.y + r.h - 12;
-            for (int j = 0; j < ic.h; ++j)
-                for (int i = 0; i < ic.w; ++i)
-                    if (ic.at(i, j) != prompts::kNone) c.put(x + i, y + j, ic.at(i, j));
-            text_small(c, "SKIP", x + ic.w + 3, y + 2, 1, dim, kInk);
-        }
-        // Thin progress bar along the bottom edge.
-        const double span = double(to_ - from_);
-        const int len = span > 0 ? int(double(r.w - 12) * std::clamp((cursor_ - double(from_)) / span, 0.0, 1.0)) : 0;
-        c.fill(r.x + 6, r.y + r.h - 3, r.w - 12, 1, 0x1c3a48u);
-        c.fill(r.x + 6, r.y + r.h - 3, len, 1, cyan);
-        // Body count climbing through the clip, with a broadcast stamp on the peak.
-        int seen = 0;
-        for (const auto& k : kills_) if (k.frame >= from_ && k.frame <= cursor_) ++seen;
-        if (seen > 0 && v.slow > .35f) {
-            char n[16]; std::snprintf(n, sizeof n, "x%d", seen);
-            const int scale = 2, w = text_width(n, scale), bx = r.x + 8, by = r.y + r.h - 24;
-            c.fill(bx - 3, by - 3, w + 10, 8 * scale + 6, kInk);
-            c.fill(bx, by, w + 4, 8 * scale, 0x7c0c18u);
-            text8(c, n, bx + 2, by, scale, 0xffe27au, 0x7c0c18u);
-        }
-        if (stamp_ms_ > 0 && v.slow > .5f) {
-            const char* text = money_ ? "BIG MONEY!"
-                             : group_ >= 20 ? "UNBELIEVABLE!"
-                             : group_ >= 12 ? "TOTAL CARNAGE!"
-                             : group_ >= 6 ? "MASSACRE!" : nullptr;
-            if (text) {
-                const bool hot = stamp_ms_ > 1200.0 || reduce_flashing;
-                const int scale = 2, w = text_width(text, scale), h = 8 * scale;
-                const int bx = r.x + (r.w - w) / 2, by = r.y + 22;
-                const std::uint32_t col = money_ ? 0xffd23au : hot ? 0xffffffu : 0xff4058u;
-                c.fill(bx - 4, by - 4, w + 12, h + 8, kInk);
-                c.fill(bx - 2, by - 2, w + 8, h + 4, 0x2a0b3cu);
-                text8(c, text, bx, by, scale, col, 0x2a0b3cu);
-            }
-        }
         // Sparks where the victims fell, mapped into the window's crop.
         const float uw = std::max(1e-4f, v.u1 - v.u0), vh = std::max(1e-4f, v.v1 - v.v0);
         for (const auto& sp : sparks_) {

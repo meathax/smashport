@@ -113,6 +113,36 @@ ToastLayout achievement_layout(const AchievementToast&, int unit, int max_width,
 void render_achievement(const AchievementToast&, const ToastLayout&, bool keyed, int scroll_px,
                         std::vector<std::uint32_t>& pixels);
 
+// Global leaderboard card: a small game-show plate naming the player and score
+// the online board just ranked. Shown only while no round is in progress (between
+// rooms, game over, attract); a round that starts mid-card rewinds it to wait for
+// the next break. Presentation only.
+struct LeaderboardToast {
+    std::string name, score;   // score already formatted (1,234,560)
+    int rank = 0;
+    bool wide = false;         // widescreen board (else arcade)
+    double age_ms = 0;         // 0 = waiting for a break
+};
+class LeaderboardToastQueue {
+public:
+    static constexpr double kOpenMs = 160, kHoldMs = 4500, kCloseMs = 220;
+    static constexpr std::size_t kMaxQueued = 6;
+    void push(std::string name, std::uint64_t score, int rank, bool wide);
+    // dt_ms of host time; open = no round in progress. Returns true on the frame
+    // a card first appears (the presenter plays the jingle).
+    bool advance(double dt_ms, bool open);
+    void clear() { items_.clear(); }
+    bool pending() const { return !items_.empty(); }
+    bool visible() const { return !items_.empty() && items_.front().age_ms > 0; }
+    const LeaderboardToast* front() const { return items_.empty() ? nullptr : &items_.front(); }
+    static float shown(const LeaderboardToast& t);
+    static double life_ms() { return kOpenMs + kHoldMs + kCloseMs; }
+private:
+    std::vector<LeaderboardToast> items_;
+};
+ToastLayout leaderboard_layout(const LeaderboardToast&, int unit, int max_width);
+void render_leaderboard(const LeaderboardToast&, const ToastLayout&, bool keyed, std::vector<std::uint32_t>& pixels);
+
 inline constexpr std::uint32_t kToastKeyClear = 0xFF00FF, kToastKeyGlass = 0xFF0080;
 inline constexpr std::uint32_t kToastP1 = 0x4DA6FF, kToastP2 = 0xFF5050;
 

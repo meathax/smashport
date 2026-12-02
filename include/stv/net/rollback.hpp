@@ -142,7 +142,7 @@ private:
     bool advance_frame(PlayerInput local, bool publish_input);
     void send_state(u32 input_end);
     void receive_state();
-    void desync_seen(u32 f);
+    void desync_seen(u32 f, u32 remote_hash);
     void host_resync_step();
     void client_apply_resync();
 

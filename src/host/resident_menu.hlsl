@@ -50,18 +50,20 @@ float3 monitorLocal(float3 p,float c,float r){float3 ctr;float yaw;monitorAt(c,r
 
 // What each monitor shows. The centre one is the programme feed; the rest cut
 // between camera crops of the captured frames (wide, push-in, surveillance,
-// thermal, quad split, VHS replay), instruments (scoreboard, scope, radar,
-// vitals, ratings, bars, static), the host's catch phrases in the ROM font and
+// quad split, VHS replay), studio furniture (prize tally, prize wheel,
+// APPLAUSE sign, on-air countdown clock, stand-by card, vitals, ratings, bars,
+// static), the host's catch phrases in the ROM font and
 // the watcher: the unseen host's eye, a face in the static and messages typed
 // to the contestants. Every so often the host takes over the whole wall.
 // pick: captured frame (0..1).
 static const float ASP=SCR.x/SCR.y;            // screen aspect (x per y)
 static const float TAKE_PERIOD=53,TAKE_START=46,TAKE_END=51.5;
 static const float HOF_START=20,HOF_END=27.5;   // hall of fame: the top ten in order across the wall
-bool isFeedCh(float ch){return ch<=1||ch==7||ch==8||ch==9||ch==14;}
+bool isFeedCh(float ch){return ch<=1||ch==7||ch==9||ch==14;}
 float phraseCh(){return phrases>.5?18:16;}   // catch phrase, or a typed message before the ROM font is bound
 float channelOf(float c,float r,out float cut,out float pick){
  float seed=h21(float2(c,r)*3.7+1.1);
+ if(mpad1>.5){cut=9;pick=frac((c+2+r*5)*.618034+.05);return mpad1-1;}   // STV_MENU_CHANNEL review aid
  float period=c==0&&r==1?8:5.5+seed*5;float slot=floor(time/period+seed);
  cut=(time/period+seed-slot)*period;          // seconds since this monitor cut
  // golden-ratio spread: neighbouring monitors land on different frames
@@ -81,16 +83,17 @@ float channelOf(float c,float r,out float cut,out float pick){
  if(c==0&&r==1)return 0;
  float h=h21(float2(c+slot*1.31,r-slot*.77));
  if(hasImage>1.5){                           // mostly camera feeds of the show
-  if(h<.28)return 0;if(h<.37)return 1;if(h<.43)return 7;if(h<.48)return 9;
-  if(h<.52)return 8;if(h<.56)return 14;if(h<.59)return 10;if(h<.67)return phraseCh();
-  if(h<.70)return 16;if(h<.72)return 15;if(h<.76)return 12;if(h<.80)return 13;
-  return 2+floor((h-.80)/.20*4.99);}
- return h<.12?10:h<.26?phraseCh():h<.32?16:h<.38?15:h<.46?12:h<.54?13:2+floor((h-.54)/.46*4.99);
+  if(h<.26)return 0;if(h<.33)return 1;if(h<.39)return 7;if(h<.44)return 9;
+  if(h<.48)return 9;if(h<.52)return 14;if(h<.55)return 10;if(h<.63)return phraseCh();
+  if(h<.66)return 16;if(h<.68)return 15;if(h<.72)return 12;if(h<.75)return 13;
+  if(h<.79)return 4;if(h<.83)return 5;if(h<.87)return 11;if(h<.91)return 3;
+  if(h<.94)return 19;return h<.97?2:6;}
+ return h<.12?10:h<.26?phraseCh():h<.32?16:h<.37?15:h<.44?12:h<.51?13:h<.60?4:h<.69?5:h<.77?11:h<.85?3:h<.91?19:h<.96?2:6;
 }
 static const int GLY[42]={0x0000000,0x0E8FE31,0x1E8FA3E,0x0F8420F,0x1E8C63E,0x1F87A1F,0x1F87A10,0x0F84E2F,0x118FE31,0x1F2109F,0x0710A4C,0x1197251,0x108421F,0x11DD631,0x11CD671,0x0E8C62E,0x1E8FA10,0x0E8D64D,0x1E8FA51,0x0F8383E,0x1F21084,0x118C62E,0x118C544,0x118D771,0x1151151,0x1151084,0x1F1111F,0x0421004,0x0000004,0x0E11004,0x0E9D72E,0x046108E,0x1E0BA1F,0x1E0B83E,0x1297C42,0x1F8783E,0x0E87A2E,0x1F11108,0x0E8BA2E,0x0E8BC2E,0x0222082,0x0020080};
-static const int MLEN[19]={15,10,11,13,9,14,5,11,14,14,12,12,3,3,9,6,7,4,3};
-static const int MSG[304]={23,5,0,1,18,5,0,23,1,20,3,8,9,14,7,0,19,20,1,25,0,20,21,14,5,4,0,0,0,0,0,0,19,9,7,14,1,12,0,12,15,19,20,0,0,0,0,0,4,15,0,14,15,20,0,1,4,10,21,19,20,0,0,0,14,15,0,5,19,3,1,16,5,0,0,0,0,0,0,0,18,1,20,9,14,7,19,0,18,9,19,9,14,7,0,0,19,13,9,12,5,0,0,0,0,0,0,0,0,0,0,0,8,5,0,19,5,5,19,0,25,15,21,0,0,0,0,0,3,1,13,0,31,33,0,15,6,6,12,9,14,5,0,0,8,5,0,9,19,0,23,1,20,3,8,9,14,7,0,0,11,5,5,16,0,16,12,1,25,9,14,7,0,0,0,0,25,15,21,0,1,18,5,0,12,9,22,5,0,0,0,0,3,1,13,0,0,0,0,0,0,0,0,0,0,0,0,0,18,5,3,0,0,0,0,0,0,0,0,0,0,0,0,0,40,40,0,18,5,16,12,1,25,0,0,0,0,0,0,0,22,9,20,1,12,19,0,0,0,0,0,0,0,0,0,0,18,1,20,9,14,7,19,0,0,0,0,0,0,0,0,0,12,9,22,5,0,0,0,0,0,0,0,0,0,0,0,0,2,16,13,0,0,0,0,0,0,0,0,0,0,0,0,0};
-// message ids: 0 WE ARE WATCHING; 1 STAY TUNED; 2 SIGNAL LOST; 3 DO NOT ADJUST; 4 NO ESCAPE; 5 RATINGS RISING; 6 SMILE; 7 HE SEES YOU; 8 CAM 13 OFFLINE; 9 HE IS WATCHING; 10 KEEP PLAYING; 11 YOU ARE LIVE; 12 CAM; 13 REC; 14 << REPLAY; 15 VITALS; 16 RATINGS; 17 LIVE; 18 BPM
+static const int MLEN[24]={15,10,11,13,9,14,5,11,14,14,12,12,3,3,9,6,7,4,3,8,15,8,6,6};
+static const int MSG[384]={23,5,0,1,18,5,0,23,1,20,3,8,9,14,7,0,19,20,1,25,0,20,21,14,5,4,0,0,0,0,0,0,19,9,7,14,1,12,0,12,15,19,20,0,0,0,0,0,4,15,0,14,15,20,0,1,4,10,21,19,20,0,0,0,14,15,0,5,19,3,1,16,5,0,0,0,0,0,0,0,18,1,20,9,14,7,19,0,18,9,19,9,14,7,0,0,19,13,9,12,5,0,0,0,0,0,0,0,0,0,0,0,8,5,0,19,5,5,19,0,25,15,21,0,0,0,0,0,3,1,13,0,31,33,0,15,6,6,12,9,14,5,0,0,8,5,0,9,19,0,23,1,20,3,8,9,14,7,0,0,11,5,5,16,0,16,12,1,25,9,14,7,0,0,0,0,25,15,21,0,1,18,5,0,12,9,22,5,0,0,0,0,3,1,13,0,0,0,0,0,0,0,0,0,0,0,0,0,18,5,3,0,0,0,0,0,0,0,0,0,0,0,0,0,40,40,0,18,5,16,12,1,25,0,0,0,0,0,0,0,22,9,20,1,12,19,0,0,0,0,0,0,0,0,0,0,18,1,20,9,14,7,19,0,0,0,0,0,0,0,0,0,12,9,22,5,0,0,0,0,0,0,0,0,0,0,0,0,2,16,13,0,0,0,0,0,0,0,0,0,0,0,0,0,1,16,16,12,1,21,19,5,0,0,0,0,0,0,0,0,16,12,5,1,19,5,0,19,20,1,14,4,0,2,25,0,19,13,1,19,8,0,20,22,0,0,0,0,0,0,0,0,15,14,0,1,9,18,0,0,0,0,0,0,0,0,0,0,16,18,9,26,5,19,0,0,0,0,0,0,0,0,0,0};
+// message ids: 0 WE ARE WATCHING; 1 STAY TUNED; 2 SIGNAL LOST; 3 DO NOT ADJUST; 4 NO ESCAPE; 5 RATINGS RISING; 6 SMILE; 7 HE SEES YOU; 8 CAM 13 OFFLINE; 9 HE IS WATCHING; 10 KEEP PLAYING; 11 YOU ARE LIVE; 12 CAM; 13 REC; 14 << REPLAY; 15 VITALS; 16 RATINGS; 17 LIVE; 18 BPM; 19 APPLAUSE; 20 PLEASE STAND BY; 21 SMASH TV; 22 ON AIR; 23 PRIZES
 
 float glyphAt(float2 p,int code){ // 5x5 glyph, p in glyph pixels, y down
  if(p.x<0||p.y<0||p.x>=5||p.y>=5)return 0;
@@ -128,9 +131,6 @@ static const float3 B[7]={float3(.75,.75,.75),float3(.75,.75,0),float3(0,.75,.75
 float3 bars(float2 uv){
  if(uv.y<.72)return B[clamp(int(uv.x*7),0,6)];
  return uv.y<.8?B[6-clamp(int(uv.x*7),0,6)]*.4:float3(1,1,1)*step(frac(uv.x*4),.25)*.9;}
-float3 thermal(float t){t=saturate(t);
- return t<.25?lerp(float3(0,0,.08),float3(.3,0,.55),t*4):t<.5?lerp(float3(.3,0,.55),float3(.9,.08,.2),t*4-1):
-        t<.75?lerp(float3(.9,.08,.2),float3(1,.6,0),t*4-2):lerp(float3(1,.6,0),float3(1,1,.85),t*4-3);}
 float luma(float3 c){return dot(c,float3(.3,.59,.11));}
 float boxLine(float2 uv,float2 c,float2 h,float w){float2 d=abs(uv-c);return step(max(d.x/h.x,d.y/h.y),1)*(1-step(max(d.x/(h.x-w),d.y/(h.y-w*ASP)),1));}
 float heartbeat(float t){t=frac(t);
@@ -224,24 +224,49 @@ float3 screenImage(float ch,float2 uv,float seed,float pick,float cut){
  if(ch==18)return phraseCard(uv,seed,pick,cut);
  if(ch==0){return feedAt(uv,pick);}
  if(ch==1){ // a different camera: slow zoom/pan across the feed
-  float z=.45+.15*sin(time*.11+seed*6);float2 o=float2(.5+.3*sin(time*.07+seed*9),.5+.25*cos(time*.09+seed*4));
+  float z=.62+.12*sin(time*.11+seed*6);float2 o=float2(.5+.18*sin(time*.07+seed*9),.5+.15*cos(time*.09+seed*4));
   return feedAt(o+(uv-.5)*z,pick);}
  if(ch==2)return bars(uv);
  if(ch==3){ // prize scoreboard: six seven-segment digits
-  float v=floor(fmod(time*173+seed*91711,1000000));float2 p=float2(uv.x*7.2-.35,(.7-uv.y)*5.2);
+  // the prize tally rolls up after each cut, then holds and flashes the total
+  float total=(floor(seed*9)+1)*100000+floor(h11(seed*13)*99)*1000;float e=saturate(cut/3.2);
+  float v=floor(total*(1-pow(1-e,3)));float done=step(1,e)*step(.5,frac(time*2.2));
+  float2 p=float2(uv.x*7.2-.35,(.78-uv.y)*5.2);
   int i=clamp(int(floor(p.x)),0,5);float dv=floor(v/pow(10,5-i));int d=int(dv-floor(dv/10)*10);
   float m=digit(float2(frac(p.x)*1.25-.1,p.y),d);float on=(p.x>=0&&p.x<6)?smoothstep(.13,.07,m):0;
-  float3 bg=float3(.25,.02,.02)*(.6+.4*uv.y);return lerp(bg,float3(1,.82,.3)*1.6,on)+float3(1,.8,.3)*.25*smoothstep(.3,.0,m)*(p.x>=0&&p.x<6);}
- if(ch==4){ // oscilloscope
-  float2 g=abs(frac(uv*float2(10,8))-.5);float grid=smoothstep(.47,.5,max(g.x,g.y))*.25;
-  float y=.5+.22*sin(uv.x*23+time*4+seed*7)*sin(time*1.3+uv.x*3)+.06*sin(uv.x*91-time*9);
-  float tr=exp(-abs(uv.y-y)*90);return float3(.05,.9,.25)*(tr*1.6+grid)+float3(0,.06,.02);}
- if(ch==5){ // arena radar
-  float2 p=uv-.5;p.x*=1.4;float r=length(p);float a=atan2(p.y,p.x);float sw=frac((a/6.2832)-time*.35);
-  float ring=smoothstep(.04,0,.5-abs(frac(r*6)-.5))*.3+smoothstep(.006,0,min(abs(p.x),abs(p.y)))*.12;float3 c=float3(0,.08,.04)+float3(.1,1,.4)*(pow(1-sw,10)*.9+ring);
-  [unroll]for(int i=0;i<6;++i){float2 b=float2(h21(float2(i,seed)),h21(float2(seed,i)))-.5;b*=.7;float ba=frac(atan2(b.y,b.x)/6.2832-time*.35);
-   c+=float3(.4,1,.5)*smoothstep(.02,.0,length(p-b))*pow(1-ba,3)*2;}
-  return c*step(r,.48);}
+  float3 bg=float3(.25,.02,.02)*(.6+.4*uv.y)+float3(.3,.08,.02)*done;
+  float3 col=lerp(bg,float3(1,.82,.3)*(1.6+done*.6),on)+float3(1,.8,.3)*.25*smoothstep(.3,.0,m)*(p.x>=0&&p.x<6);
+  return col+label(uv,23,float2(.5,.16),.013,9,.5)*float3(1,.85,.5)*1.3;}
+ if(ch==4){ // the floor manager's APPLAUSE sign: a red lightbox flashed on cue
+  float cue=frac(time*.45+seed);float on=step(.3,cue)*step(.04,frac(cue*3.3))*(.85+.15*step(.5,frac(time*17)));
+  float u=.0155;float t=label(uv,19,float2(.5,.5),u,16,.5);float g=0;
+  [unroll]for(int i=0;i<8;++i){float a=i*.7854;g+=label(uv+float2(cos(a),sin(a)*ASP)*.011,19,float2(.5,.5),u,16,.5);}
+  float2 d=abs(uv-.5);float panel=step(d.x,.45)*step(d.y,.21);float rim=panel*(1-step(d.x,.43)*step(d.y,.18));
+  float3 col=float3(.03,.01,.01)+panel*float3(.1,.015,.015)*(1+on*2)+rim*float3(.32,.28,.26)*(.7+.3*uv.y);
+  col+=t*lerp(float3(.22,.03,.03),float3(1.7,.55,.4),on)+g*.14*on*float3(1,.15,.08);
+  col+=float3(.6,.06,.03)*on*exp(-length(d*float2(1.3,3))*3.5)*.45;
+  return col;}
+ if(ch==5){ // the prize wheel: spun at each cut, it slows and settles on a wedge
+  float2 p=(uv-float2(.5,.53))*float2(ASP,1);float r=length(p);float R=.36;
+  float spin=6.2832*((3+seed*2)*(1-exp(-cut*.85))+seed);
+  float ab=atan2(p.x,-p.y);float a=frac((ab+spin)/6.2832);float k=floor(a*12);float w=frac(a*12);
+  float3 col=float3(.02,.02,.07)+float3(.07,.03,.12)*saturate(1-r*1.4);
+  float rays=smoothstep(.4,.6,abs(frac(ab/6.2832*16+time*.02)-.5)*2);col+=float3(.05,.02,.08)*rays*step(R+.05,r);
+  float3 wc=fmod(k,3)<1?float3(.9,.12,.12):fmod(k,3)<2?float3(1,.75,.15):float3(.15,.35,.95);
+  if(k==0)wc=float3(.92,.92,.96);                                            // the jackpot wedge
+  wc*=.6+.4*saturate(r/R)+.25*exp(-pow((w-.35)*5,2));
+  float sep=smoothstep(.007,.003,min(w,1-w)*6.2832*r/12);
+  float mk=smoothstep(.018,.01,length(float2((w-.5)*6.2832*r/12,r-R*.8)));
+  float3 wheel=lerp(wc,float3(.95,.85,.5),sep*.8)+mk*1.2;
+  col=lerp(col,wheel,step(r,R));
+  float rim=step(R,r)*step(r,R+.045);col=lerp(col,float3(.35,.22,.06)*(.7+.5*(1-uv.y)),rim);
+  float bi=floor(frac(ab/6.2832)*24+.5);float ba=bi/24*6.2832;
+  float bd=length(p-float2(sin(ba),-cos(ba))*(R+.0225));float bon=step(.5,frac(bi/2+time*(cut<4?3:.8)));
+  col+=float3(1,.85,.5)*(smoothstep(.012,.007,bd)*(bon?2:.3)+exp(-bd*70)*(bon?.3:.03));
+  col=lerp(col,float3(1,.8,.3)*(1.2-r*8),smoothstep(.052,.046,r));            // brass hub
+  float2 q=p-float2(0,-R-.01);float tri=step(-.07,q.y)*step(q.y,0)*step(abs(q.x),(q.y+.07)*.45);
+  col=lerp(col,float3(.95,.95,1),tri);                                       // the pointer
+  return col;}
  if(ch==7){ // security camera: night-vision crop, tracking box, CAM/REC, timecode
   float2 o=float2(.5+.15*sin(time*.05+seed*7),.5+.12*cos(time*.04+seed*3));
   float l=luma(feedAt(o+(uv-.5)*.6,pick));
@@ -254,9 +279,6 @@ float3 screenImage(float ch,float2 uv,float seed,float pick,float cut){
   col+=float3(1,.1,.05)*smoothstep(.016,.008,length((uv-float2(.78,.1))*float2(ASP,1)))*rec*2;
   float tc=floor(fmod(time*30+seed*99999,1000000));col+=numberAt(uv,tc,6,float2(.07,.9),.009)*float3(.8,1,.8);
   return col;}
- if(ch==8){ // thermal camera
-  float2 o=float2(.5+.1*sin(time*.06+seed*3),.5);float l=luma(feedAt(o+(uv-.5)*.8,pick));
-  l=l*.85+.12*fbm(float3(uv*6,time*.3+seed));return thermal(l)*1.1;}
  if(ch==9){ // quad split of four cameras
   float2 q=floor(uv*2);float2 s=frac(uv*2);float pk=frac(pick+(q.x+q.y*2)*.2718);
   float3 col=feedAt(s,pk)*.95;
@@ -272,6 +294,30 @@ float3 screenImage(float ch,float2 uv,float seed,float pick,float cut){
   col+=label(uv,14,float2(.07,.1),.01,16,0)*step(frac(time*1.1),.7);
   return col;}
  if(ch==10)return hostEye(uv,seed,cut);
+ if(ch==11){ // studio countdown clock: a ring of second LEDs round a seven-segment count to air
+  float2 p=(uv-float2(.5,.54))*float2(ASP,1);float sec=floor(fmod(time+seed*60,60));uint rem=uint(59-sec);
+  float li=fmod(floor(frac(atan2(p.x,-p.y)/6.2832)*60+.5),60);float la=li/60*6.2832;
+  float ld=length(p-float2(sin(la),-cos(la))*.34);float big=fmod(li,5)<.5?1.5:1;float lon=step(li,sec);
+  float3 col=float3(.012,.008,.015)+float3(.035,.02,.03)*step(length(p),.39);
+  col+=float3(1,.1,.05)*(smoothstep(.011*big,.006*big,ld)*(lon*1.8+.1)+exp(-ld*55)*lon*.25);
+  float m=9;
+  [unroll]for(int i=0;i<2;++i){float2 dp=float2((p.x-(i==0?-.135:.015))/.12,(.12-p.y)/.12);
+   if(dp.x>-.2&&dp.x<1.2)m=min(m,digit(dp,int(i==0?rem/10u:rem%10u)));}
+  float hot=rem<10?1:.55;col+=float3(1,.3,.1)*1.6*hot*smoothstep(.13,.07,m)+float3(1,.25,.1)*.2*hot*smoothstep(.35,0,m);
+  float air=rem<10?step(.5,frac(time*2)):.18;
+  col+=label(uv,22,float2(.5,.1),.012,9,.5)*float3(1,.15,.08)*(.4+1.6*air);
+  return col;}
+ if(ch==19){ // test card: the show will be right back
+  float2 p=(uv-.5)*float2(ASP,1);float r=length(p);
+  float2 g=abs(frac(uv*float2(14,10))-.5);float3 col=float3(.16,.18,.22)+smoothstep(.44,.48,max(g.x,g.y))*.35;
+  float3 inner=uv.y<.43?B[clamp(int((uv.x-.2)/.6*7),0,6)]:float3(1,1,1)*(floor(saturate((uv.x-.2)/.6)*6)/5*.8+.06);
+  inner+=float3(1,1,1)*.6*(step(abs(p.x),.002)+step(abs(p.y),.002));
+  col=lerp(col,inner,step(r,.4));col=lerp(col,float3(.9,.9,.9),smoothstep(.008,.003,abs(r-.4)));
+  float band=step(abs(uv.y-.5),.065)*step(abs(uv.x-.5),.46);col=lerp(col,float3(.01,.01,.01),band);   // caption across the card
+  col+=label(uv,20,float2(.5,.5),.0095,16,.5)*float3(1,1,1)*.95*band;
+  float2 pd=abs(uv-float2(.5,.08));col=lerp(col,float3(.02,.02,.03),step(pd.x,.17)*step(pd.y,.045));
+  col+=label(uv,21,float2(.5,.08),.011,9,.5)*float3(1,.82,.3)*1.4;
+  return col;}
  if(ch==15){ // a face surfacing in the static
   float n=snow(uv,float2(220,160));float2 p=(uv-.5)*float2(ASP,1);
   float rev=pow(saturate(sin(time*.37+seed*5)),5);
@@ -330,11 +376,14 @@ float3 monitorGlowCalc(float c,float r){ // average picture colour, used as its 
  if(isFeedCh(ch)&&hasImage<.5)ch=phraseCh();
  float3 g;
  if(isFeedCh(ch)){g=(feedAt(float2(.3,.4),pick)+feedAt(float2(.7,.55),pick)+feedAt(float2(.5,.25),pick)+feedAt(float2(.5,.75),pick))*.25+.04;
-  if(ch==7)g=float3(.25,1,.35)*luma(g)*1.1;else if(ch==8)g=thermal(luma(g))*.6;}
+  if(ch==7)g=float3(.25,1,.35)*luma(g)*1.1;}
  else if(ch==2)g=float3(.4,.38,.34);
  else if(ch==3)g=float3(.4,.12,.05);
- else if(ch==4||ch==12)g=float3(.04,.3,.1);
- else if(ch==5)g=float3(.03,.25,.1);
+ else if(ch==12)g=float3(.04,.3,.1);
+ else if(ch==4)g=float3(.4,.05,.03)*step(.3,frac(time*.45+h21(float2(c,r)+.3)));
+ else if(ch==5)g=float3(.35,.22,.18);
+ else if(ch==11)g=float3(.2,.03,.02);
+ else if(ch==19)g=float3(.32,.32,.35);
  else if(ch==10)g=float3(.22,.08,.05)*saturate(cut*3);
  else if(ch==18)g=float3(.42,.24,.08);
  else if(ch==13)g=float3(.2,.1,.06);

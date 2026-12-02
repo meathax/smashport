@@ -53,7 +53,7 @@
         "fullscreen": "1",
         "scaling": "1",
         "filter": "0",
-        "vsync": "0",
+        "vsync": "1",
         "fps": "0",
         "volume": "100",
         "muted": "0"
@@ -142,7 +142,7 @@
         { "label": "Off", "set": { "vsync": "0" } },
         { "label": "On", "set": { "vsync": "1" } }
       ],
-      "defaults": { "vsync": "0" }
+      "defaults": { "vsync": "1" }
     },
     {
       "id": "fps",

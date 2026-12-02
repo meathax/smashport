@@ -25,8 +25,8 @@ StructuredBuffer<uint> tiles : register(t2);
 RWTexture2D<float4> lighting : register(u0);
 RWTexture2D<uint> outputImage : register(u1);
 bool blocked(float3 o,float3 d) {
+ float3 inv=1/float3(abs(d.x)>1e-5?d.x:1e-5,abs(d.y)>1e-5?d.y:1e-5,abs(d.z)>1e-5?d.z:1e-5);
  for(uint b=0;b<nboxes;b++) {
-  float3 inv=1/(d+float3(0.00001,0.00001,0.00001));
   float3 a=(boxes[b*2].xyz-o)*inv,c=(boxes[b*2+1].xyz-o)*inv;
   float3 lo=min(a,c),hi=max(a,c);
   if(max(max(lo.x,lo.y),max(lo.z,.002))<min(min(hi.x,hi.y),min(hi.z,.998)))return true;
@@ -51,7 +51,7 @@ float visibility(float3 p,float3 light) {
  float gain=tracing?lerp(.72,1,visibility(p,float3(width*.25,-80,180))):1;
  float warm=0;
  for(uint i=0;i<nlights;i++) {
-  float3 d=lights[i*2].xyz-p;float r=lights[i*2].w;
+  float3 d=lights[i*2].xyz-p;float r=max(lights[i*2].w,1e-4);
   float fall=saturate(1-dot(d,d)/(r*r))*lights[i*2+1].x;
   if(fall>.01)warm+=fall*visibility(p,lights[i*2].xyz);
  }
@@ -79,7 +79,7 @@ float noise(float2 p) {
  for(uint j=begin;j<end;j++) {
   Particle p=particles[tiles[j]];
   float2 delta=float2(id.xy)+.5-p.shape.xy;
-  float size=p.shape.z;uint kind=(uint)p.shape.w;
+  float size=max(p.shape.z,1e-4);uint kind=(uint)p.shape.w;
   if(any(abs(delta)>size+1))continue;
   float alpha=p.color.a;float3 color=p.color.rgb;
   if(kind==0) { // one native pixel, no streak or halo
@@ -165,8 +165,12 @@ struct Backend {
   std::copy_n(particles.begin(),data.count,data.particles);
   unsigned rows=(h+15)/16;std::vector<std::vector<uint32_t>> bins(data.tileWidth*rows);
   for(unsigned i=0;i<data.count;i++) {
-   const auto& p=particles[i];int x0=std::clamp(int(std::floor((p.x-p.size-1)/16)),0,int(data.tileWidth)-1),x1=std::clamp(int((p.x+p.size+1)/16),0,int(data.tileWidth)-1);
-   int y0=std::clamp(int(std::floor((p.y-p.size-1)/16)),0,int(rows)-1),y1=std::clamp(int((p.y+p.size+1)/16),0,int(rows)-1);
+   const auto& p=particles[i];
+   int rx0=int(std::floor((p.x-p.size-1)/16)),rx1=int(std::floor((p.x+p.size+1)/16));
+   int ry0=int(std::floor((p.y-p.size-1)/16)),ry1=int(std::floor((p.y+p.size+1)/16));
+   if(rx1<0||rx0>=int(data.tileWidth)||ry1<0||ry0>=int(rows))continue;
+   int x0=std::max(0,rx0),x1=std::min(int(data.tileWidth)-1,rx1);
+   int y0=std::max(0,ry0),y1=std::min(int(rows)-1,ry1);
    for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++)bins[y*data.tileWidth+x].push_back(i);
   }
   std::vector<uint32_t> tiles(bins.size()*2);

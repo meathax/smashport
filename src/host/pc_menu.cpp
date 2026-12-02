@@ -119,7 +119,6 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     case PcMenuPage::Options:
         if (!context.title_options) offline(Item::LocalCoop, "Local co-op", Kind::Command);
         if (!context.title_options) add(Item::Multiplayer, "Multiplayer", Kind::Submenu);
-        add(Item::Character, "Character", Kind::Command);
         add(Item::Game, "Game", Kind::Submenu);
         add(Item::Video, "Video", Kind::Submenu);
         add(Item::Enhance, "Enhance", Kind::Submenu);
@@ -210,6 +209,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::Reverb, "Reverb", Kind::Adjustment);
         add(Item::StereoWidth, "Stereo", Kind::Adjustment);
         add(Item::HiFiAudio, "Hi-fi output", Kind::Adjustment);
+        add(Item::HiResAudio, "Hi-res sound", Kind::Adjustment);
         add(Item::KillTick, "Kill tick", Kind::Adjustment);
         offline(Item::SoundTest, "Sound test (operator menu)", Kind::Command);
         break;

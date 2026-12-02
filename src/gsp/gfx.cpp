@@ -35,12 +35,12 @@ u32 pixel_op(int rop, u32 dst, u32 mask, u32 src) {
     case 6: return ~dst & mask;               case 7: return ~(src | dst) & mask;
     case 8: return (src | dst) & mask;        case 9: return dst & mask;
     case 10: return (src ^ dst) & mask;       case 11: return (~src & dst) & mask;
-    case 12: return mask;                     case 13: return (~src & dst) & mask;
+    case 12: return mask;                     case 13: return (~src | dst) & mask;
     case 14: return ~(src & dst) & mask;      case 15: return src ^ mask;
     case 16: return (src + dst) & mask;
     case 17: { s32 t = s32(src + (dst & mask)); return t > s32(mask) ? mask : u32(t); }
     case 18: return (dst - src) & mask;
-    case 19: { s32 t = s32(src - (dst & mask)); return t < 0 ? 0 : u32(t); }
+    case 19: { s32 t = s32((dst & mask) - src); return t < 0 ? 0 : u32(t); }
     case 20: dst &= mask; return src > dst ? src : dst;
     case 21: dst &= mask; return src < dst ? src : dst;
     default: return src;

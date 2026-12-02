@@ -9,6 +9,14 @@ namespace stv::gsp {
 #include "stv/gsp/variant_emblems.inc"
 
 inline constexpr int kEmblemX = 2, kEmblemY = 3, kEmblemW = 12, kEmblemH = 11, kEmblemIcon = 19;
+// Retail floor icons DMA as a 20x19 box: a 16x16 framed face plus its drop-shadow dither on the
+// right and below (measured from ROM icon art). Captures stay 19x19 (column 19 is shadow dither only).
+inline constexpr int kEmblemIconW = 20, kEmblemFrame = 16;
+constexpr bool emblem_icon_box(int width, int height) {
+    return height == kEmblemIcon && (width == kEmblemIconW || width == kEmblemIcon);
+}
+// Last row/column of the framed face inside a DMA box of this width (fixtures use a 19x19 face).
+constexpr int emblem_frame_last(int width) { return (width == kEmblemIconW ? kEmblemFrame : width) - 1; }
 inline constexpr std::size_t kEmblemKeyCount = sizeof(kEmblemKeys) - 1;
 static_assert(sizeof(kEmblems) / sizeof(kEmblems[0]) == std::size_t(Variant::Count) - 1, "one emblem per variant");
 static_assert(sizeof(kEmblemRgb) / sizeof(kEmblemRgb[0]) == kEmblemKeyCount, "one colour per emblem key");

@@ -34,13 +34,19 @@ class Gen:
         self.next = (ins.pc + ins.length) & 0xFFFF
         self.dyn_pc = False
         self.at = False
+        self.need_sy = False
 
     # -- primitive steps ---------------------------------------------------
     def e(self, s):
         self.L.append(s)
+        if ("c.cyc" in s or "c.rd(" in s or "c.wr(" in s or
+                "if (" in s or "else" in s or "}" in s or "switch" in s):
+            self.need_sy = True
         if self.at:                  # the '@' statement just emitted: suspend check follows it
             self.at = False
-            self.L.append("SY;")
+            if self.need_sy:
+                self.L.append("SY;")
+                self.need_sy = False
 
     def sy(self):
         """Mark the next emitted statement as an '@' step."""

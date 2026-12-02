@@ -54,7 +54,7 @@ enum class PcMenuItem : std::uint8_t {
     Back, Options,
     RoomScores, PublicHost, PublicBrowser, Connections, HostMode, RunAhead, HardwareRT, RtBounce, VolumetricLight,
     Atmosphere, SpriteRim, ContactShadows, WetMaterials, HeatDistortion, EmissiveSpill, CinematicGrade,
-    SoundChannels, Reverb, StereoWidth, HiFiAudio, KillTick,
+    SoundChannels, Reverb, StereoWidth, HiFiAudio, HiResAudio, KillTick,
     CombatFeedback, CameraShake, ZoomPunch, HitFlash, EdgeEffects, WeaponSignatures,
     ReduceShake, ReduceFlashing, ReduceMotion, FrameRate, WeaponVariants, VariantNotify, Crosshair,
     ScorePopups, RoomClearShow, PrizeBursts, InstantReplay, UpdateCheck, Announcer, ItemNames, OutfitP1, OutfitP2, Game, Character, ButtonPrompts, Count

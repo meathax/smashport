@@ -60,6 +60,8 @@ private:
     void process_bit(bool bit, bool clock_state);
 };
 
+class HiFiMixer;
+
 class Mixer {
 public:
     explicit Mixer(uint32_t out_rate = 48000);
@@ -86,6 +88,7 @@ public:
     uint32_t out_rate() const { return out_rate_; }
 
 private:
+    friend class HiFiMixer;               // reads the position and pending levels to align
     struct Step { uint64_t index; float value; };   // value from stream sample `index` onwards
     float level_over(Fifo<Step>& steps, float& current, uint32_t rate, double t0, double t1);
 

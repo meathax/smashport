@@ -13,7 +13,7 @@ namespace stv::host {
 
 // Keep in step with STV_VER_STR in src/host/resources/smash.rc (checked by
 // stv_pc_settings_tests).
-inline constexpr const char* kPlayerVersion = "1.0.9";
+inline constexpr const char* kPlayerVersion = "1.0.10";
 inline constexpr const wchar_t* kUpdateHost = L"api.github.com";
 inline constexpr const wchar_t* kUpdatePath = L"/repos/meathax/smashport/releases/latest";
 

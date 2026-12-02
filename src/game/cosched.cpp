@@ -60,6 +60,13 @@ void CoScheduler::copy_prediction_timing(const CoScheduler& source) {
     main_abort_ = source.main_abort_;
     stop_ = source.stop_;
     fired_ps_ = source.fired_ps_;
+    sync_base_cache();
+}
+
+void CoScheduler::sync_base_cache() {
+    base_ps_ = u64(base_.sec) * 1000000000000ull + u64(base_.as / 1000000);
+    const int64_t k = base_.sec * 50 + base_.as / kStreamUpdateAs;
+    next_stream_ = Atto{(k + 1) / 50, ((k + 1) % 50) * kStreamUpdateAs};
 }
 
 void CoScheduler::save_state(std::vector<uint8_t>& out) const {
@@ -72,20 +79,21 @@ bool CoScheduler::load_state(const uint8_t*& p, const uint8_t* end) {
     i.pod(b); i.pod(t); i.pod(pc); i.pod(sync); i.pod(abort); i.pod(stop); i.vec(fired, 4096);
     if (!i.ok) return false;
     base_ = b; target_ = t; main_pc_ = pc; main_sync_ps_ = sync; main_abort_ = abort; stop_ = stop; fired_ps_ = std::move(fired);
+    sync_base_cache();
     p = i.p;
     return true;
 }
 
 void CoScheduler::abort_if_head(const Atto& t, bool dma_pending_counts) {
-    Atto others = min_atto(s_.next_event_time(), add_as(base_, kQuantumAs));
-    if (main_sync_ps_ != ~0ull) others = min_atto(others, from_ps(main_sync_ps_));
-    if (dma_pending_counts && m_.dma_done_ps != ~0ull && base_ < from_ps(m_.dma_done_ps))
-        others = min_atto(others, from_ps(m_.dma_done_ps));
-    for (u64 f : fired_ps_) others = min_atto(others, from_ps(f));
+    Atto others = min_atto(min_atto(s_.next_event_time(), add_as(base_, kQuantumAs)), next_stream_);
+    u64 min_ps = main_sync_ps_;
+    if (dma_pending_counts && m_.dma_done_ps != ~0ull && m_.dma_done_ps > base_ps_ && m_.dma_done_ps < min_ps)
+        min_ps = m_.dma_done_ps;
+    for (u64 f : fired_ps_)
+        if (f < min_ps) min_ps = f;
     for (u64 v : {m_.scan_next_ps, m_.vblank_next_ps, m_.vblank_end_ps})
-        if (base_ < from_ps(v)) others = min_atto(others, from_ps(v));
-    const int64_t k = base_.sec * 50 + base_.as / kStreamUpdateAs;
-    others = min_atto(others, Atto{(k + 1) / 50, ((k + 1) % 50) * kStreamUpdateAs});
+        if (v != ~0ull && v > base_ps_ && v < min_ps) min_ps = v;
+    if (min_ps != ~0ull) others = min_atto(others, from_ps(min_ps));
     if (t < others) {
         main_abort_ = true;
         m_.run_until_cycle = 0;
@@ -94,13 +102,13 @@ void CoScheduler::abort_if_head(const Atto& t, bool dma_pending_counts) {
 }
 
 Atto CoScheduler::next_main_timer() const {
-    Atto t = kNever;
-    if (main_sync_ps_ != ~0ull) t = from_ps(main_sync_ps_);
+    u64 min_ps = main_sync_ps_;
     for (u64 v : {m_.scan_next_ps, m_.vblank_next_ps, m_.vblank_end_ps, m_.dma_done_ps})
-        if (v != ~0ull && base_ < from_ps(v)) t = min_atto(t, from_ps(v));
-    for (u64 f : fired_ps_) t = min_atto(t, from_ps(f));
-    const int64_t k = base_.sec * 50 + base_.as / kStreamUpdateAs;   // periodic 50 Hz stream update
-    t = min_atto(t, Atto{(k + 1) / 50, ((k + 1) % 50) * kStreamUpdateAs});
+        if (v != ~0ull && v > base_ps_ && v < min_ps) min_ps = v;
+    for (u64 f : fired_ps_)
+        if (f < min_ps) min_ps = f;
+    Atto t = next_stream_;
+    if (min_ps != ~0ull) t = min_atto(t, from_ps(min_ps));
     return t;
 }
 
@@ -117,6 +125,7 @@ void CoScheduler::main_sound_write(u16 data) {
 void CoScheduler::start(u32 main_pc) {
     main_pc_ = main_pc;
     base_ = Atto{};
+    sync_base_cache();
     fired_ps_.clear();
     main_sync_ps_ = ~0ull;
     stop_ = false;
@@ -136,11 +145,11 @@ void CoScheduler::resume() {
 
 void CoScheduler::end_slice_now() {
     base_ = target_;
+    sync_base_cache();
     // main-side timers due by the new base fire now, as in execute_timers()
-    const u64 base_ps = u64(base_.sec) * 1000000000000ull + u64(base_.as / 1000000);
-    m_.fire_timers_through(base_ps);
-    if (main_sync_ps_ != ~0ull && main_sync_ps_ <= base_ps) main_sync_ps_ = ~0ull;
-    fired_ps_.erase(std::remove_if(fired_ps_.begin(), fired_ps_.end(), [&](u64 f) { return !(base_ < from_ps(f)); }),
+    m_.fire_timers_through(base_ps_);
+    if (main_sync_ps_ != ~0ull && main_sync_ps_ <= base_ps_) main_sync_ps_ = ~0ull;
+    fired_ps_.erase(std::remove_if(fired_ps_.begin(), fired_ps_.end(), [&](u64 f) { return f <= base_ps_; }),
                     fired_ps_.end());
     s_.fire_until(base_);
     if (on_base) on_base(base_);

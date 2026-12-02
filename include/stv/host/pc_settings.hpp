@@ -39,10 +39,11 @@ struct PcSettings {
     // the desktop compositor and can raise the display rate on high-refresh and
     // variable-refresh displays; it changes Alt-Tab behaviour.
     bool exclusive_fullscreen = false;
-    bool vsync = false;    // existing QPC/audio pacing remains the default
-    // Unlocked (default): present as fast as the GPU allows in the borderless
-    // window (flip-model tearing). The game still advances at the arcade rate.
-    bool unlocked_fps = true;
+    bool vsync = true;     // default: Display sync follows the desktop compositor
+    // Display sync (default): presentation waits for the display. Unlocked
+    // presents as fast as the GPU allows in the borderless window (flip-model
+    // tearing). The game still advances at the arcade rate either way.
+    bool unlocked_fps = false;
     bool sync_presentation() const noexcept { return !unlocked_fps && vsync; }
     bool show_fps = false;
     int volume = 100;
@@ -52,6 +53,7 @@ struct PcSettings {
     int reverb = 1;               // 0 off, 1 studio, 2 arena
     bool audio_wide = true;       // stereo widening
     bool audio_hifi = true;       // analog-style smoothing, bass and limiter
+    bool hires_audio = true;      // hi-res FM, band-limited DAC/CVSD, stereo YM, lookahead limiter
     bool kill_tick = true;        // Widescreen: quiet host tick per enemy death
     // Weapon variants are not a setting: Widescreen always plays them at the
     // balanced rate and Arcade never does (stv::gsp::kWidescreenVariantMode).
@@ -143,6 +145,7 @@ inline int detect_visual_preset(const PcSettings& s) {
 }
 
 // What a brand-new install starts with: ULTRA enhancements, borderless fullscreen,
+// display-synced frame rate,
 // every GAME-page element on.
 inline PcSettings first_run_settings() {
     PcSettings s;

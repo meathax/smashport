@@ -26,10 +26,10 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // 28 November 2026 equal drop rule (every pickup and variant at 1/30); 7 is the
 // 28 November 2026 final pressure pass (188/188/208% budgets); 8 is the
 // 29 November 2026 score rebalance (halved ordinary kill points, scaled
-// continue penalty); 9 spaces weapon/power-up pickups 25% further apart; 10 adds DOUBLE MONEY rooms, a later chaser and encore seasons (29 November 2026); 11 restores the retail extra-man drop chance and every extra-man form grants the life (29 November 2026); 12 re-rolls the DOUBLE MONEY room per floor and per game (30 November 2026); 13 adds the 280 crazy.md catalogue variants with tier-weighted drops (1 December 2026). Bump it whenever
+// continue penalty); 9 spaces weapon/power-up pickups 25% further apart; 10 adds DOUBLE MONEY rooms, a later chaser and encore seasons (29 November 2026); 11 restores the retail extra-man drop chance and every extra-man form grants the life (29 November 2026); 12 re-rolls the DOUBLE MONEY room per floor and per game (30 November 2026); 13 adds the 280 crazy.md catalogue variants with tier-weighted drops (1 December 2026); 14 is the final Widescreen balance pass (2 December 2026: 6-segment GETCNT variant ammo fix, unlocked robot >1023 wave counts, higher concurrent enemy caps and C2/C3 MAXFAT=8, smooth ascending C1-C3 ramp with mega-wave soft caps and specialist boosts, progressive per-boss endurance, tightened par timer, stronger skill bonuses, and calibrated 30%/25% kill awards). Bump it whenever
 // Widescreen gameplay rules change so a verifier only replays proofs recorded
 // under its own rules.
-inline constexpr std::uint8_t kWidescreenRuleset = 13;
+inline constexpr std::uint8_t kWidescreenRuleset = 14;
 
 class ReplayProof {
 public:
@@ -75,6 +75,7 @@ public:
     }
     void add(std::uint32_t p1, std::uint32_t p2, std::optional<std::uint16_t> switches) {
         if (!valid_) return;
+        if (frames_ >= kMaxFrames) { taint(); return; }
         const bool before = switches.has_value();
         const std::uint16_t sw = before ? *switches : std::uint16_t(0);
         ++frames_;
@@ -86,7 +87,7 @@ public:
                 return;
             }
         }
-        if (segments_.size() >= kMaxSegments || frames_ > kMaxFrames) { taint(); return; }
+        if (segments_.size() >= kMaxSegments) { taint(); return; }
         segments_.push_back({p1, p2, 1, sw, before});
     }
     bool valid() const { return valid_; }
@@ -164,7 +165,7 @@ public:
                 d.boot_cmos[i++] = std::uint16_t(w);
             }
         }
-        if (!read(p, end, value) || value > kMaxSegments) return false;
+        if (!read(p, end, value) || value > kMaxSegments || value > std::size_t(end - p) / 2) return false;
         std::uint32_t prev[4] = {0, 0, 0, 0};
         std::uint16_t prev_switches = 0;
         std::uint64_t frames = 0;
@@ -214,6 +215,7 @@ private:
         for (int shift = 0; shift < 64; shift += 7) {
             if (p >= end) return false;
             const std::uint8_t b = *p++;
+            if (shift == 63 && b > 1) return false;
             v |= std::uint64_t(b & 0x7f) << shift;
             if (!(b & 0x80)) return true;
         }

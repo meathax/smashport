@@ -68,7 +68,7 @@ inline bool enhanced_scene(const Machine& m) {
 }
 
 inline bool enhanced_combat(const Machine& m) {
-    return m.enhanced && game_scene_state(m) == 0x10 && enhanced_scene(m);
+    return m.enhanced && game_scene_state(m) == 0x10 && !fixed_page_background(scene_background(m));
 }
 
 // The widened TV studio owns contestants placed and scripted while a native

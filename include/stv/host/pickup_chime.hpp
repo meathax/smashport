@@ -17,12 +17,20 @@
 
 namespace stv::host {
 
+// At namespace scope: clang needs Note's default member initialisers complete before
+// the constexpr song tables inside PickupChime (MSVC accepts them nested).
+namespace chime_detail {
+enum class Wave : std::uint8_t { Pulse, Bass, Noise };
+struct Note { double at, len, hz, tau; float level; Wave wave = Wave::Pulse; double slide = 0; float pan = 0; };
+struct Song { const Note* notes; std::size_t count; double length; };
+}
+
 class PickupChime {
 public:
     static constexpr float kGain = 0.20f;
 
     void trigger(int tier = 0) {
-        tier_ = std::clamp(tier, 0, 4);
+        tier_ = std::clamp(tier, 0, 5);   // 5 = global leaderboard fanfare
         t_ = 0; on_ = true; phase_.fill(0); noise_ = 0x1234567u;
     }
     void stop() { on_ = false; }
@@ -77,9 +85,9 @@ public:
     }
 
 private:
-    enum class Wave : std::uint8_t { Pulse, Bass, Noise };
-    struct Note { double at, len, hz, tau; float level; Wave wave = Wave::Pulse; double slide = 0; float pan = 0; };
-    struct Song { const Note* notes; std::size_t count; double length; };
+    using Wave = chime_detail::Wave;
+    using Note = chime_detail::Note;
+    using Song = chime_detail::Song;
 
     static constexpr Note kRetail[] = {
         {0.000, 0.055, 783.99, 0.045, 0.80f},   // G5  "ba"
@@ -133,12 +141,23 @@ private:
         {2.050, 0.400, 8000.0, 0.200, 0.30f, Wave::Noise},                  // final crash
         {2.050, 0.400, 130.81, 0.250, 0.70f, Wave::Bass},
     };
-    static constexpr Song kSongs[5] = {
+    // Global leaderboard: game-show "ta-da-da-DAAA" with a cash-register ka-ching.
+    static constexpr Note kLeaderboard[] = {
+        {0.000, 0.060, 523.25, 0.050, 0.75f, Wave::Pulse, 0, -0.2f}, {0.070, 0.060, 659.25, 0.050, 0.80f, Wave::Pulse, 0, 0.2f},
+        {0.140, 0.060, 783.99, 0.050, 0.85f, Wave::Pulse, 0, -0.2f}, {0.210, 0.090, 1046.50, 0.070, 0.90f, Wave::Pulse, 0, 0.2f},
+        {0.330, 0.520, 1046.50, 0.260, 0.85f}, {0.330, 0.520, 1318.51, 0.260, 0.60f}, {0.330, 0.520, 1567.98, 0.260, 0.55f},
+        {0.330, 0.300, 130.81, 0.180, 0.70f, Wave::Bass},
+        {0.330, 0.060, 8000.0, 0.030, 0.30f, Wave::Noise},
+        {0.370, 0.350, 2637.02, 0.120, 0.40f, Wave::Pulse, 0, 0.5f},
+        {0.400, 0.350, 3520.00, 0.110, 0.32f, Wave::Pulse, 0, -0.5f},
+    };
+    static constexpr Song kSongs[6] = {
         {kRetail, std::size(kRetail), 0.186 + 0.300 + 0.20},
         {kNormal, std::size(kNormal), 0.165 + 0.420 + 0.22},
         {kStrong, std::size(kStrong), 0.200 + 0.520 + 0.30},
         {kPowerful, std::size(kPowerful), 0.430 + 0.650 + 0.35},
         {kUltra, std::size(kUltra), 2.050 + 0.400 + 0.35},
+        {kLeaderboard, std::size(kLeaderboard), 0.400 + 0.350 + 0.30},
     };
     std::array<double, 32> phase_{};
     double t_ = 0;

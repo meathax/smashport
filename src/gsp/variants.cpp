@@ -44,7 +44,7 @@ enum : u32 {
     H_TICK = 0xffe0a440, H_GETPRC = 0xffe0ac50, H_PICK = 0xffed6690, H_ICON = 0xffed6990,
     H_POW1ON = 0xffed25d0, H_POW2ON = 0xffed3ba0, H_SPRAYON = 0xffe31a80, H_PODON = 0xffe31cc0, H_EXTRA = 0xffe27880,
     H_GRENON = 0xffe31700, H_RINGON = 0xffe2fd40, H_NSTPON = 0xffe314c0, H_SHOEON = 0xffe30230, H_SMRTON = 0xffe30450,
-    H_EXTRA_DO = 0xffe27920, H_FILL = 0xffe28150, H_FIRE = 0xffe337a0, H_SPRAY_LOOP = 0xffe33c10,
+    H_EXTRA_DO = 0xffe27920, H_FILL = 0xffe287e0, H_FIRE = 0xffe337a0, H_SPRAY_LOOP = 0xffe33c10,
     H_GREN_LOOP = 0xffe34320, H_ROCKET_LOOP = 0xffe34450, H_NEED_END = 0xffe36c60, H_DOIT = 0xffe373d0,
     H_LPTP = 0xffe37400, H_LP_WALL = 0xffe374a0, H_POD_DOME = 0xffe36510, H_POD_OBJ = 0xffe36540,
     H_POD_BOOM = 0xffe365d0, H_GREN_OBJ = 0xffe35160, H_GREN_BOOM = 0xffe35c10, H_MISS = 0xffe346f0,
@@ -370,6 +370,27 @@ struct Ctx {
         each_enemy([&](u32 n, int, unsigned) { if (i++ == pick) { ex = cx(n); ey = cy(n); found = true; } });
         return found;
     }
+    // The biggest live target in the arena (ROBO.EQU types): a boss, then tank / torso /
+    // Mr. Shrapnel / hulk, then snake / orb / galaga / wall man, then anything else
+    // (grunts, mines). Equal weights go to the one nearest (x, y), so an ordinary
+    // grunt room still always has a target.
+    static int enemy_weight(unsigned type) {
+        if (boss_type(type)) return 3;
+        if (type == 0x0e || type == 0x11 || type == 0x10 || type == 0x06) return 2;
+        if (type == 0x12 || type == 0x04 || type == 0x09 || type == 0x08) return 1;
+        return 0;
+    }
+    bool heavy_enemy(s32 x, s32 y, s32& ex, s32& ey) {
+        int best_w = -1;
+        s64 best = 0;
+        each_enemy([&](u32 n, int, unsigned type) {
+            const int wt = enemy_weight(type);
+            const s32 dx = cx(n) - x, dy = cy(n) - y;
+            const s64 d = s64(dx) * dx + s64(dy) * dy;
+            if (wt > best_w || (wt == best_w && d < best)) { best_w = wt; best = d; ex = cx(n); ey = cy(n); }
+        });
+        return best_w >= 0;
+    }
     // Aim of the last trigger (SHOTS B_DIR) as a compass unit vector (x100).
     void aim(s32& ax, s32& ay) {
         const u16 bdir = w(kBDir);
@@ -491,6 +512,15 @@ struct Ctx {
                 s32 ex, ey;
                 const bool ok = r.target == 1 ? nearest_enemy(ox, oy, 260, ex, ey) : random_enemy(mix64(h0 + u64(j)), ex, ey);
                 if (ok) strike(r.emit, v, p, ox, oy, ex, ey, u16(ph + j));
+            }
+            break;
+        }
+        case 13: case 14: {   // the biggest target: 13 shoots it from the origin, 14 bursts from its position
+            s32 ex, ey;
+            if (!heavy_enemy(ox, oy, ex, ey)) break;
+            for (int j = 0; j < n; ++j) {
+                if (r.target == 13) strike(r.emit, v, p, ox, oy, ex, ey, u16(ph + j));
+                else burst(r.emit, v, p, ex, ey, ex - ox, ey - oy, u16(ph + j));
             }
             break;
         }
@@ -668,6 +698,9 @@ u32 Machine::variant_draw_tint(u32 node) const {
         if (!v) return 0;
         return variant_info(Variant(v)).tint;   // steady: the emblem draw decides any animation
     }
+    // MINE.ASM AMINE dies right after BEGINOBJ2, so a mine's OPLINK names a freed process;
+    // once a tagged weapon process reuses that slot the mine took the weapon's recolour.
+    if ((id & 0x1f00) == 0x1700) return 0;   // TYPMINE
     const int pk = proc_slot(rlong(self, node + OPLINK));
     if (pk < 0 || !variants.proc_var[std::size_t(pk)]) return 0;
     return variant_info(Variant(variants.proc_var[std::size_t(pk)])).tint;
@@ -734,9 +767,9 @@ int Machine::variant_emblem_begin(u32 node, u16 command, int width, int height, 
     const Variant v = Variant(variants.icon[std::size_t(k)]);
     const EmblemRow* e = variant_emblem(v);
     (void)dx;   // flipped icons mirror the emblem in dma_draw
-    if (!e || (command & 0x0f) != 0x02 || width != kEmblemIcon || height != kEmblemIcon || (pal & 0x3f)) return 1;
-    const std::size_t back = std::size_t(off) + std::size_t(kEmblemY) * std::size_t(rowbytes) + std::size_t(kEmblemX + 1);
-    const u8 bp = back < gfx.size() ? gfx[back] : 0;
+    if (!e || (command & 0x0f) != 0x02 || !emblem_icon_box(width, height) || (pal & 0x3f)) return 1;
+    const s64 back = s64(off) + s64(kEmblemY) * s64(rowbytes) + s64(kEmblemX + 1);
+    const u8 bp = back >= 0 && std::size_t(back) < gfx.size() ? gfx[std::size_t(back)] : 0;
     if (!bp) return 1;   // not a framed icon image
     const auto rgb = [&](u16 p) { const u16 w = u16(pal | p); return pens[(((w & 0xc000) >> 8) | (w & 0x0f3f)) & 0x0fff]; };
     const auto nearest = [&](u32 t, u16 skip) {
@@ -752,20 +785,35 @@ int Machine::variant_emblem_begin(u32 node, u16 command, int width, int height, 
         }
         return u16(pal | best);
     };
-    for (std::size_t i = 0; i < kEmblemKeyCount; ++i) dma_emblem_pen[i] = nearest(kEmblemRgb[i], 0);
+    const bool same_bank = emblem_cache_epoch == palette_epoch && emblem_cache_pal == pal;
+    if (!same_bank) {
+        for (std::size_t i = 0; i < kEmblemKeyCount; ++i) dma_emblem_pen[i] = nearest(kEmblemRgb[i], 0);
+        emblem_cache_epoch = palette_epoch;
+        emblem_cache_pal = pal;
+        emblem_cache_glow = false;
+        emblem_cache_tint = ~0u;
+    }
     dma_emblem_back = u16(pal | bp);
     dma_emblem = e->rows;
     dma_emblem_grade = variant_grade(v);
     if (dma_emblem_grade > 0) {
-        for (u16 p = 1; p < 64; ++p) {
-            const u32 c = rgb(p);
-            const u32 lift = (((c >> 16) & 255) + 2 * 255) / 3 << 16 | (((c >> 8) & 255) + 2 * 230) / 3 << 8 | ((c & 255) + 2 * 150) / 3;
-            dma_glow_bright[p] = nearest(lift, p);
-            dma_glow_red[p] = ((c >> 16) & 255) > 200 && ((c >> 8) & 255) < 60 && (c & 255) < 60;
+        if (!emblem_cache_glow) {
+            for (u16 p = 1; p < 64; ++p) {
+                const u32 c = rgb(p);
+                const u32 lift = (((c >> 16) & 255) + 2 * 255) / 3 << 16 | (((c >> 8) & 255) + 2 * 230) / 3 << 8 | ((c & 255) + 2 * 150) / 3;
+                dma_glow_bright[p] = nearest(lift, p);
+                dma_glow_red[p] = ((c >> 16) & 255) > 200 && ((c >> 8) & 255) < 60 && (c & 255) < 60;
+            }
+            dma_glow_hot = nearest(0xff4a00, 0);
+            dma_glow_gold = nearest(0xe7ad31, 0); dma_glow_peach = nearest(0xefad7b, 0);
+            dma_glow_white = nearest(0xffffff, 0);
+            emblem_cache_glow = true;
         }
-        dma_glow_hot = nearest(0xff4a00, 0);
-        dma_glow_gold = nearest(0xe7ad31, 0); dma_glow_peach = nearest(0xefad7b, 0);
-        dma_glow_white = nearest(0xffffff, 0); dma_glow_tint = nearest(variant_info(v).tint, 0);
+        const u32 vtint = variant_info(v).tint;
+        if (emblem_cache_tint != vtint) {
+            dma_glow_tint = nearest(vtint, 0);
+            emblem_cache_tint = vtint;
+        }
     }
     return 2;
 }
@@ -773,9 +821,19 @@ int Machine::variant_emblem_begin(u32 node, u16 command, int width, int height, 
 u16 Machine::variant_pen(u16 word, u32 tint) {
     if (variant_pen_cache.size() != 4096) variant_pen_cache.assign(4096, {});
     const u32 h = (u32(word) * 0x9e3779b1u) ^ (tint * 0x85ebca6bu);
+    const u32 key = u32(word) | (tint & 0x1000000u);
+    const u32 rgb_tint = tint & 0xffffffu;
+    u32 store_slot = h & 4095;
+    bool found_free = false;
     for (u32 probe = 0; probe < 4; ++probe) {
-        const auto& e = variant_pen_cache[(h + probe) & 4095];
-        if (e.epoch == palette_epoch && e.key == (u32(word) | (tint & 0x1000000u)) && e.tint == (tint & 0xffffff)) return e.value;
+        const u32 idx = (h + probe) & 4095;
+        const auto& e = variant_pen_cache[idx];
+        if (e.epoch == palette_epoch) {
+            if (e.key == key && e.tint == rgb_tint) return e.value;
+        } else if (!found_free) {
+            store_slot = idx;
+            found_free = true;
+        }
     }
     const u16 pen = u16(((word & 0xc000) >> 8) | (word & 0x0f3f));
     const u32 rgb = pens[pen & 0x0fff];
@@ -795,8 +853,7 @@ u16 Machine::variant_pen(u16 word, u32 tint) {
         if (d < best_d) { best_d = d; best = q; }
     }
     const u16 out = u16((best & 0x0f3f) | ((best & 0xc0) << 8));
-    auto& e = variant_pen_cache[h & 4095];
-    e = {palette_epoch, u32(word) | (tint & 0x1000000u), tint & 0xffffff, out};
+    variant_pen_cache[store_slot] = {palette_epoch, key, rgb_tint, out};
     return out;
 }
 
@@ -883,7 +940,7 @@ u32 Machine::variant_hook(u32 pc) {
             if (pl.clone_timer && !--pl.clone_timer) {
                 // Clone time is up: the helper leaves as after a hit (POW2 LSHIT).
                 x.each_active([&](u32 proc, int k) {
-                    if (!is_clone(s.proc_var[k]) || x.w(proc + PROCID) != LSRPID) return;
+                    if (!is_clone(s.proc_var[k]) || s.proc_owner[k] != p + 1 || x.w(proc + PROCID) != LSRPID) return;
                     const u32 tp = x.torso_proc(p);
                     if (proc_slot(tp) >= 0) { const u32 hob = x.l(tp + LSRPTR); if (obj_slot(hob) >= 0) x.ww(hob + OID, 0); x.wl(tp + LSRPTR, 0); }
                     x.wl(proc + PWAKE, LASERDIE);
@@ -1083,7 +1140,7 @@ u32 Machine::variant_hook(u32 pc) {
         switch (pc) {
         case H_POW1ON: pl.blade = vid(v); x.arm_aura(p, AuraSlot::Saws, vid(v), kItemGrace); break;
         case H_POW2ON:   // the helper pickup: rifle modifications or a companion; the retail helper still comes
-            if (v == V::HotLead || v == V::RicochetRounds) { pl.gun = vid(v); pl.gun_timer = v == V::HotLead ? 360 : 480; }
+            if (v == V::HotLead || v == V::RicochetRounds) { pl.gun = vid(v); pl.gun_timer = 600; }
             else if (fam(r, F::Rifle)) { pl.gun = vid(v); pl.gun_timer = r->time; }
             else if (fam(r, F::Helper)) x.arm_aura(p, AuraSlot::Helper, vid(v), r->time);
             break;
@@ -1145,7 +1202,7 @@ u32 Machine::variant_hook(u32 pc) {
             if (!r->clone) return 0;
         }
         if (is_clone(vid(v))) {
-            pl.clone = 1; pl.clone_timer = r ? r->time : 420;
+            pl.clone = 1; pl.clone_timer = r ? r->time : 600;
             const u32 hob = proc_slot(x.torso_proc(p)) >= 0 ? x.l(x.torso_proc(p) + LSRPTR) : 0;
             if (obj_slot(hob) >= 0) {   // a helper is already out: it becomes the clone
                 const int hk = proc_slot(x.l(hob + OPLINK));
@@ -1157,25 +1214,25 @@ u32 Machine::variant_hook(u32 pc) {
         }
         return 0;   // every extra-man drop grants the retail life (arcade free-life rate)
     }
-    case H_FILL: {   // FILLUP after GETCNT: A10 = player process
+    case H_FILL: {   // SCORE GETCNT before MOVE A0,*A10(SHOTCNT): runs on all 6 meter segments (FILLUP and METERS)
         const int p = x.player_of_proc(c.a[10]);
         if (p < 0) return 0;
         const unsigned type = x.w(c.a[10] + WPN_TYP);
         const Variant v = x.weapon(p, type);
         int pct = 100;
         switch (v) {
-        case V::WallOfLead: case V::NapalmGrenade: case V::TwinSeekers: pct = 30; break;
-        case V::ShrapnelSpread: pct = 40; break;
-        case V::ClusterGrenade: pct = 25; break;
-        case V::TunnelRocket: pct = 35; break;
-        case V::MortarBarrage: pct = 15; break;
-        case V::QuakeShell: x.ww(c.a[10] + SHOTCNT, 3); return 0;
+        case V::ShrapnelSpread: pct = 85; break;
+        case V::TunnelRocket: pct = 75; break;
+        case V::NapalmGrenade: pct = 70; break;
+        case V::WallOfLead: case V::ClusterGrenade: case V::TwinSeekers: pct = 65; break;
+        case V::MortarBarrage: pct = 55; break;
+        case V::QuakeShell: c.a[0] = 1u; return 0;   // 1 shell per meter bar x 6 bars = 6 Quake Shells
         default:
             if (const VariantRecipe* r = recipe_of(vid(v)); r && r->pct) { pct = r->pct; break; }
             return 0;
         }
-        const u16 shots = x.w(c.a[10] + SHOTCNT);
-        x.ww(c.a[10] + SHOTCNT, u16(std::max(1, shots * pct / 100)));
+        const u32 shots = c.a[0] & 0xffffu;
+        c.a[0] = std::max<u32>(1u, shots * u32(pct) / 100u);
         return 0;
     }
     // ------------------------------------------------------------ firing (STRT_WPN)
@@ -1391,8 +1448,8 @@ u32 Machine::variant_hook(u32 pc) {
         const s32 px = x.cx(c.a[8]), py = x.cy(c.a[8]);
         if (s.proc_var[k] == vid(V::ClusterGrenade)) {
             for (int d = 0; d < 8; d += 2) x.queue(VariantSpawnKind::Blast, V::ClusterGrenade, p, px + kDirX[d] / 5, py + kDirY[d] / 5);
-        } else if (s.proc_var[k] == vid(V::NapalmGrenade) && x.live_children(VariantChild::Patch, p) < 2) {
-            x.queue(VariantSpawnKind::Patch, V::NapalmGrenade, p, px, py, 90);
+        } else if (s.proc_var[k] == vid(V::NapalmGrenade) && x.live_children(VariantChild::Patch, p) < 4) {
+            x.queue(VariantSpawnKind::Patch, V::NapalmGrenade, p, px, py, 120);
         }
         return 0;
     }
@@ -1547,14 +1604,27 @@ u32 Machine::variant_hook(u32 pc) {
             const u16 sid = x.w(self + OID), so = x.w(other + OID);
             const bool enemy = (so & 0xe000) == 0x8000;
             const unsigned otype = (so >> 8) & 0x1f;
-            // Widescreen boss armour (29 November 2026): faster fire, longer weapons
-            // and variants out-damage retail, so every 4th player-shot contact on a
-            // boss (every 3rd in co-op, STATUS 3) is absorbed: about 1.33x / 1.5x
-            // boss endurance. The shot is still consumed.
+            // Widescreen progressive boss armour (Ruleset 14, 2 December 2026):
+            // faster fire, 360-degree aim, 1.5x special ammo and boss-filtered
+            // variants out-damage retail, so a deterministic Bresenham
+            // accumulator keeps num/den of player-shot contacts by boss, player
+            // count and encore season (+20% endurance/season). Shots are still consumed.
+            // Solo:  C1 Mutoid 3/5 (1.67x), C2 Scarface 5/9 (1.80x), C3 Cobra 1/2 (2.00x), C3 Final Mutoid 4/9 (2.25x).
+            // Co-op: C1 Mutoid 1/2 (2.00x), C2 Scarface 4/9 (2.25x), C3 Cobra 2/5 (2.50x), C3 Final Mutoid 5/14 (2.80x).
             if ((sid & 0xff00) == 0x4200 && enemy && bother && boss_type(otype) && enhanced) {
-                auto& n = s.player[0].boss_armor;
-                const bool coop = x.w(0x010ee600u) == 3, encore = enhanced_season(*this) != 0;
-                if (++n >= (coop ? (encore ? 2u : 3u) : (encore ? 3u : 4u))) { n = 0; bother = 0; }
+                const bool coop = x.w(0x010ee600u) == 3;
+                const unsigned circuit = std::min<unsigned>(x.w(kCircuit), 2u);
+                const unsigned season = enhanced_season(*this);
+                unsigned num, den;
+                if (circuit == 0) { num = coop ? 1u : 3u; den = coop ? 2u : 5u; }
+                else if (circuit == 1) { num = coop ? 4u : 5u; den = 9u; }
+                else if (otype == 0x0au) { num = coop ? 2u : 1u; den = coop ? 5u : 2u; }   // C3 Cobra
+                else { num = coop ? 5u : 4u; den = coop ? 14u : 9u; }                     // C3 Final Mutoid
+                if (season) den = den * (10u + 2u * season) / 10u;
+                auto& acc = s.player[0].boss_armor;
+                const unsigned next = unsigned(acc) + num;
+                if (next >= den) acc = u8(next - den);
+                else { acc = u8(next); bother = 0; }
             }
             if ((sid & 0xff00) == 0x4200 && enemy) {
                 const int k = proc_slot(x.l(self + OPLINK));
@@ -1573,6 +1643,14 @@ u32 Machine::variant_hook(u32 pc) {
                         s.proc_last[k] = u16(ko + 1);
                         if (s.proc_count[k] < 255) ++s.proc_count[k];
                         if (!secondary && p >= 0) x_hit(*r, vid(v), p, self, other, ko);
+                        // A companion's own shots carry its knockback (no kill burst: children never chain).
+                        else if (p >= 0 && r->knock && r->family == u8(VariantFamily::Helper) && kind == VariantChild::Fragment) {
+                            s32 kx = s32(x.l(self + OXVEL)), ky = s32(x.l(self + OYVEL));
+                            if (kx || ky) {
+                                set_length(kx, ky, s32(r->knock) << 16);
+                                x.wl(other + OXVAL, x.l(other + OXVAL) + u32(kx)); x.wl(other + OYVAL, x.l(other + OYVAL) + u32(ky));
+                            }
+                        }
                     }
                     if (bself == KILL_BULL && s.proc_count[k] <= r->pierce) bself = 0;
                     return;
@@ -1669,7 +1747,7 @@ u32 Machine::variant_hook(u32 pc) {
         const int k = proc_slot(c.a[13]);
         const int p = int(c.a[9] & 0xff) - 1;
         if (k < 0 || p < 0 || p > 1 || !s.proc_var[k]) return 0;
-        if (s.proc_var[k] == vid(V::Reflector)) c.a[10] = c.a[10] / 2;
+        if (s.proc_var[k] == vid(V::Reflector)) c.a[10] = std::max<u32>(60, c.a[10] * 9 / 10);
         else if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && r->pct) c.a[10] = std::max<u32>(60, c.a[10] * r->pct / 100);
         s.player[p].ring_timer = u16(std::min<u32>(c.a[10], 0xffff));
         return 0;
@@ -1678,8 +1756,8 @@ u32 Machine::variant_hook(u32 pc) {
         for (int p = 0; p < 2; ++p) {
             const u32 tp = x.torso_proc(p);
             if (proc_slot(tp) < 0 || x.l(tp + LEG_PRC) != c.a[0]) continue;
-            if (s.player[p].shoe == vid(V::Afterburner)) c.a[1] = c.a[1] * 3 / 5;
-            else if (s.player[p].shoe == vid(V::BulldozerBoots)) c.a[1] = 300;
+            if (s.player[p].shoe == vid(V::Afterburner)) c.a[1] = std::max<u32>(60, c.a[1] * 19 / 20);
+            else if (s.player[p].shoe == vid(V::BulldozerBoots)) c.a[1] = 480;
             else if (const VariantRecipe* r = recipe_of(s.player[p].shoe); r && r->pct) c.a[1] = std::max<u32>(60, c.a[1] * r->pct / 100);
         }
         return 0;

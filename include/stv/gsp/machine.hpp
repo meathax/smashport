@@ -305,6 +305,10 @@ struct Machine {
     std::array<u16, 64> dma_glow_bright{};   // pen -> nearest brighter pen of the same bank
     std::array<bool, 64> dma_glow_red{};   // pen is a stripe red (any pen of that colour)
     u16 dma_glow_hot{}, dma_glow_gold{}, dma_glow_peach{}, dma_glow_white{}, dma_glow_tint{};   // tint: the variant's own colour
+    u64 emblem_cache_epoch{};
+    u16 emblem_cache_pal{};
+    bool emblem_cache_glow{};
+    u32 emblem_cache_tint{};
     u64 palette_epoch{1};       // bumps on palette writes; invalidates the pen cache
     struct PenCacheEntry { u64 epoch{}; u32 key{}, tint{}; u16 value{}; };
     std::vector<PenCacheEntry> variant_pen_cache;
@@ -332,13 +336,21 @@ struct Machine {
     // displayed rows itself. `frame` is still written, so snapshots and the
     // software fallback stay identical.
     bool skip_presentation_pixels = false;
+    // Host-owned, never saved: on intermediate run-ahead frames whose `frame`
+    // rows are never shown or snapshotted, skip writing `frame` as well while
+    // keeping motion-history scanout intact.
+    bool skip_frame_pixels = false;
     // Work RAM outside the observed object pool and DCLIPL display queue
     // (object_pool_base .. kObservedRamEnd) is a plain store: inline it.
+    static constexpr u32 kDisplayQueueBase = 0x01033160u;  // DCLIPL display queue start (static_assert in machine.cpp)
     static constexpr u32 kObservedRamEnd = 0x01074b60u;   // display queue end (static_assert in machine.cpp)
     void ww(u32 bitaddr, u16 v) {
-        if (bitaddr - 0x01000000u < 0x00100000u && (bitaddr < object_pool_base || bitaddr >= kObservedRamEnd)) {
-            ram[(bitaddr - 0x01000000u) >> 4] = v;
-            return;
+        if (bitaddr - 0x01000000u < 0x00100000u) {
+            if (bitaddr < object_pool_base || bitaddr >= kObservedRamEnd ||
+                (!on_object && (bitaddr < kDisplayQueueBase || (!variants_active() && display_queue_coverage.empty())))) {
+                ram[(bitaddr - 0x01000000u) >> 4] = v;
+                return;
+            }
         }
         ww_slow(bitaddr, v);
     }

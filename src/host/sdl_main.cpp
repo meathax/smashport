@@ -110,6 +110,12 @@ struct Controls {
             u16 contacts = state.move | (state.fire << 4);
             for (int b = 0; b < 8; ++b)
                 if (key(keys[p][b]) || bindings.held(p * 8 + b, state)) contacts |= u16(1 << b);
+            auto cancel_opposite = [](u16 nibble) -> u16 {
+                if ((nibble & 3) == 3) nibble &= u16(~3);
+                if ((nibble & 12) == 12) nibble &= u16(~12);
+                return nibble;
+            };
+            contacts = cancel_opposite(contacts & 15) | u16(cancel_opposite((contacts >> 4) & 15) << 4);
             in0 |= u16(contacts << (8 * p));
             if (bindings.held(16 + p, state) || key(p ? SDL_SCANCODE_6 : SDL_SCANCODE_5)) in1 |= u16(1 << p);
             if (bindings.held(18 + p, state) || key(p ? SDL_SCANCODE_2 : SDL_SCANCODE_1)) in1 |= p ? 0x20 : 4;
@@ -147,6 +153,7 @@ int play(Options options) {
         !load_imported_roms(m, import / "chips.bin", error)) throw std::runtime_error(error);
     m.enhanced = options.wide;
     if (options.wide) {
+        m.variant_mode = stv::gsp::kWidescreenVariantMode;
         m.set_wide(1024, 137);
         if (!apply_enhanced(m, 137)) throw std::runtime_error("The enhanced table does not match retail L8");
     }

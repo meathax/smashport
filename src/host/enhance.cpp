@@ -288,6 +288,24 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
             }
         }
     }
+    // The rear door's leaves are OBJLST images (OFLAGS 0x0800), 25 lines tall,
+    // anchored to the jambs; the animation swaps in narrower images as they retract.
+    if(!margin){
+        unsigned guard=0;
+        for(uint32_t leaf=longword(0x01000040u);leaf && guard<420;leaf=longword(leaf),++guard){
+            if(leaf<0x010003a0u || (leaf-0x010003a0u)%0x1f0u)break;
+            if(!(word(leaf+0xb0)&0x0800))continue;
+            const int w=word(leaf+0xf0),h=word(leaf+0x100);
+            const float x=float(int16_t(word(leaf+0x70))-s.camera_x),y=float(int16_t(word(leaf+0x90))-s.camera_y);
+            if(h<20 || h>30 || w<1 || w>40 || y<oy+8 || y>oy+22)continue;
+            if(x>=geo.gateLeft-8 && x<=geo.gateLeft+4)geo.doorLeft=w;
+            else if(x+w>=geo.gateRight-4 && x+w<=geo.gateRight+8)geo.doorRight=w;
+        }
+    }
+    // The leaves move as a pair. Another flagged image at a jamb (something coming
+    // through) can only read wider than the leaf, so the narrower reading is the door.
+    if(geo.doorLeft>0 && geo.doorRight>0)geo.doorLeft=geo.doorRight=std::min(geo.doorLeft,geo.doorRight);
+    else geo.doorLeft=geo.doorRight=std::max(geo.doorLeft,geo.doorRight);
     s.studio.mountX=ox+width*.5f-40;s.studio.mountY=oy+31;
     s.studio.aimX=ox+width*.5f;s.studio.aimY=oy+128;
     s.studio.boss=s.room==10 || s.room==0x10007 || s.room==0x20007 || s.room==0x20015;
@@ -690,26 +708,9 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     auto command=[&](unsigned kind,float x,float y,float count,float dx,float dy,float variant,float size){
         if(resident_ && packet_.spawns.size()<256)packet_.spawns.push_back({x,y,float(kind),count,dx,dy,variant,size});
     };
-    // Reuse the fixed quarter-resolution flow field. Eight injections and 24
-    // core particles per observation bound even a simultaneous boss barrage.
-    // Key moments and explosions take priority over attack wisps.
-    unsigned smokeEvents=0;
     // Explosion/shot smoke plumes removed (user request 2026-11-29).
-    auto smokePuff=[](float,float,float,float,float,unsigned){};
-    if(cinema.death && !bossSmokeDeath_){
-        for(float side:{-1.f,0.f,1.f})smokePuff(cinema.deathX+side*18,cinema.deathY,side*.35f,-.3f,1.65f,6);
-    }
+    auto smokePuff=[](float,float,float,float,float,unsigned){};   // enemy-shot trail call sites stay no-ops
     bossSmokeDeath_=cinema.death;
-    for(const auto& hit:scene.impacts)if((hit.flags&(BossPart|BrokenJoint))==(BossPart|BrokenJoint))
-        smokePuff(hit.x-scene.camera_x,hit.y-scene.camera_y,0,-.3f,1.5f,6);
-    if(settings.fluid_smoke)for(const auto& obj:scene.objects)if(obj.kind==EffectKind::Explosion){
-        if(smokeEvents>=8)break;
-        const bool fresh=std::none_of(previous_.objects.begin(),previous_.objects.end(),[&](const auto& old){
-            return old.slot==obj.slot && old.kind==obj.kind && old.weapon==obj.weapon &&
-                std::abs(old.x-obj.x)<32 && std::abs(old.y-obj.y)<32;
-        });
-        if(fresh)smokePuff(obj.x,obj.y,0,-.15f,scene.studio.boss?1.25f:1.05f,6);
-    }
     for(const auto& hit:scene.impacts){
         if(hit.flags&BrokenJoint){
             if(settings.combat_feedback)impact(ImpactTier::Large,true);

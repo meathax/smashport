@@ -258,6 +258,7 @@ struct GpuFilter::Impl {
         s.viewport_mode=gdl::post::ViewportMode::Full; s.preset_curvature=false;
         s.auto_progressive_fix=true;
     }
+    ~Impl() { gpu.flush(); }
 };
 GpuFilter::GpuFilter()=default;
 GpuFilter::~GpuFilter()=default;

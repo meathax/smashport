@@ -88,6 +88,7 @@ template <class M> inline void wr_dword(M& m, u32 a, u32 v) { m.ww(a, u16(v)); m
 template <class M> inline u32 rfield(M& m, u32 addr, int size) {
     const u32 shift = addr & 0x0f;
     const u32 base = addr & 0xfffffff0u;
+    if (size == 16 && !shift) return m.rw(base);
     if (size == 32) {
         if (!shift) return rd_dword(m, base);
         return (rd_dword(m, base) >> shift) | (rd_dword(m, base + 0x20) << (0x20 - shift));
@@ -95,14 +96,11 @@ template <class M> inline u32 rfield(M& m, u32 addr, int size) {
     const u32 mask = 0xffffffffu >> (32 - size);
     if (size <= 16) {
         const u32 max = 17 - u32(size);
-        if (size == 16 && !shift) return m.rw(base);
         if (shift >= max) return (rd_dword(m, base) >> shift) & mask;
         return (u32(m.rw(base)) >> shift) & mask;
     }
     // 17..31 bits (RFIELDMAC_BIG for >= 18; 17 uses the word/dword form)
-    if (size == 17) {
-        if (shift >= 0) return (rd_dword(m, base) >> shift) & mask;
-    }
+    if (size == 17) return (rd_dword(m, base) >> shift) & mask;
     u32 r = rd_dword(m, base) >> shift;
     if (shift >= u32(33 - size)) r |= u32(m.rw(base + 0x20)) << (32 - shift);
     return r & mask;
@@ -111,6 +109,7 @@ template <class M> inline u32 rfield(M& m, u32 addr, int size) {
 template <class M> inline void wfield(M& m, u32 addr, u32 data, int size) {
     const u32 shift = addr & 0x0f;
     const u32 base = addr & 0xfffffff0u;
+    if (size == 16 && !shift) { m.ww(base, u16(data)); return; }
     if (size == 32) {
         if (!shift) { wr_dword(m, base, data); return; }
         const u32 old = rd_dword(m, base) & (0xffffffffu >> (0x20 - shift));
@@ -122,7 +121,6 @@ template <class M> inline void wfield(M& m, u32 addr, u32 data, int size) {
     const u32 mask = 0xffffffffu >> (32 - size);
     const u32 md = data & mask;
     if (size <= 17) {
-        if (size == 16 && !shift) { m.ww(base, u16(data)); return; }
         const u32 max = 17 - u32(size);
         if (shift >= max) {
             const u32 old = rd_dword(m, base) & ~(mask << shift);

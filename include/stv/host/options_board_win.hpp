@@ -125,7 +125,6 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
         const int value_w = (rr - l) * 42 / 100;
         const int label_r = (r.kind == BoardRow::Kind::Adjust || !r.enabled) ? rr - value_w - m : rr - m * 3;
         text({tx, t + row_h / 5, label_r, b - row_h / 5}, r.label, false, label_ink, plate);
-        if (decorate && !r.tag.empty()) decorate(dc, r.tag, RECT{tx, t, label_r, b});
         if (!r.enabled) {
             text({rr - value_w, t + row_h * 3 / 10, rr - m, b - row_h * 3 / 10}, r.reason, false, dim, plate, DT_RIGHT);
         } else if (r.kind == BoardRow::Kind::Adjust) {   // value pill, arrows when selected
@@ -184,6 +183,9 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
         text({card_l + m, cy, card_r - m, cy + hl}, line, false, v.status.empty() ? RGB(200, 216, 214) : gold, purple, DT_CENTER);
         cy += hl + u;
     }
+    // Selected row's live preview (e.g. crosshair), in the card space below the help text.
+    if (decorate && cur && !cur->tag.empty() && body_b - m - (cy + m) >= 16)
+        decorate(dc, cur->tag, RECT{card_l + m * 2, cy + m, card_r - m * 2, body_b - m});
 
     // Prompt footer.
     fill(x0 + u, y1 - foot - u, x1 - u, y1 - u, ink);

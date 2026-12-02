@@ -21,6 +21,22 @@ float3 sampleLayer(Texture2D<uint> layer,float2 uv){
  int2 p=int2(floor(xy));float2 f=frac(xy);
  return lerp(lerp(pixelOf(layer,p),pixelOf(layer,p+int2(1,0)),f.x),lerp(pixelOf(layer,p+int2(0,1)),pixelOf(layer,p+1),f.x),f.y);
 }
+// Tag-aware sprite sample: in bilinear/sharp-bilinear modes, clamp neighbour taps
+// to pixels belonging to the same moving sprite so old background never bleeds in.
+float3 spriteTap(int2 p,uint tag,int2 fallback){
+ int2 c=clamp(p,int2(0,0),int2(sw-1,sh-1));
+ return pixelOf(image,motionTag.Load(int3(c,0))==tag?c:fallback);
+}
+float3 sampleSpriteLayer(float2 uv,uint tag,int2 fallback){
+ if(mode==0||mode==4||mode>=5)return pixelOf(image,fallback);
+ if(mode==2||mode==3){float2 scale=max(1,floor(float2(dw/sw,dh/sh)));float2 q=uv*float2(sw,sh)*scale-.5;float2 base=floor(q),f=frac(q);
+  int2 a=int2(floor(base/scale)),b=int2(floor((base+1)/scale));
+  return lerp(lerp(spriteTap(a,tag,fallback),spriteTap(int2(b.x,a.y),tag,fallback),f.x),
+              lerp(spriteTap(int2(a.x,b.y),tag,fallback),spriteTap(b,tag,fallback),f.x),f.y);}
+ float2 xy=uv*float2(sw,sh)-.5;int2 p=int2(floor(xy));float2 f=frac(xy);
+ return lerp(lerp(spriteTap(p,tag,fallback),spriteTap(p+int2(1,0),tag,fallback),f.x),
+             lerp(spriteTap(p+int2(0,1),tag,fallback),spriteTap(p+1,tag,fallback),f.x),f.y);
+}
 // Each moving world sprite glides from its previous picture to this one over
 // the video frames a picture lasts ({dx,dy,frames,age}): it still lags by
 // step * (1 - (age + phase) / frames). A nearby candidate whose tag is found
@@ -37,7 +53,7 @@ float3 sampleMoving(float2 uv){
   float4 v=motionVector[c[i]];
   float2 s=xy+v.xy*saturate(1-(v.w+1-motion.x)/max(v.z,1));
   int2 q=int2(floor(s));
-  if(all(q>=0) && all(q<int2(sw,sh)) && motionTag.Load(int3(q,0))==c[i])return sampleLayer(image,s/float2(sw,sh));
+  if(all(q>=0) && all(q<int2(sw,sh)) && motionTag.Load(int3(q,0))==c[i])return sampleSpriteLayer(s/float2(sw,sh),c[i],q);
  }
  if(motionTag.Load(int3(p,0))!=0)return sampleLayer(backImage,uv);
  return sampleLayer(image,uv);
@@ -79,7 +95,7 @@ float4 ps(V v):SV_Target{
  if(mode>=4&&mode<=7){
   float3 neighbors=(sampleImage(suv+float2(1/sw,0))+sampleImage(suv-float2(1/sw,0))+sampleImage(suv+float2(0,1/sh))+sampleImage(suv-float2(0,1/sh)))*.25;
   rgb=saturate(rgb+(rgb-neighbors)*sharpen*.2);
-  if(glow>0){float3 bloom=0;[unroll]for(int y=-2;y<=2;y++)[unroll]for(int x=-2;x<=2;x++){float3 c=sampleStill(suv+float2(x/sw,y/sh));bloom+=max(0,c-.55);}rgb+=bloom*glow*.018;}
+  if(glow>0){float3 bloom=0;[loop]for(int y=-2;y<=2;y++)[loop]for(int x=-2;x<=2;x++){float3 c=sampleImage(suv+float2(x/sw,y/sh));bloom+=max(0,c-.55);}rgb+=bloom*glow*.018;}
  }
  // Scanlines follow source lines; fade them when there are too few output rows
  // per line to resolve the profile. The phosphor triplet widens with resolution.

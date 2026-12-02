@@ -53,6 +53,17 @@ public:
     void set_music_muted(bool muted) { music_muted_ = muted; }
     bool music_muted() const { return music_muted_; }
 
+    // Playing boards are independent: render() advances them on a small
+    // worker pool and mixes them afterwards in voice order, so the output is
+    // bit-identical to serial rendering. Off renders every board on the caller.
+    void set_parallel(bool on) { parallel_ = on; }
+    // Host presentation: mix each board through its hi-res renderer (hi-res FM,
+    // band-limited DAC/CVSD, stereo YM). Board state and commands are unchanged.
+    void set_hires(bool on);
+    bool hires() const { return hires_; }
+    bool parallel() const { return parallel_; }
+    unsigned render_workers() const;   // pool threads started so far (0: serial)
+
     int active_voices() const;
     uint64_t dropped_played() const { return dropped_played_; }
     uint64_t steals() const { return steals_; }
@@ -63,6 +74,7 @@ public:
 private:
     struct Voice;
     struct Host;
+    struct Pool;
     Voice* voice_for(uint32_t key, int channel, const Atto& t);
     void broadcast(const Atto& t, uint16_t data, bool include_music);
     void send(Voice& v, const Atto& t, uint16_t data);
@@ -76,6 +88,9 @@ private:
     std::string fault_;
     std::vector<float>* music_tap_{};
     bool music_muted_ = false;
+    bool parallel_ = true;
+    bool hires_ = false;
+    std::unique_ptr<Pool> pool_;   // declared last: joined before the voices go
 };
 
 }  // namespace stv::snd

@@ -4,6 +4,7 @@
 // Host hooks (std::function members, replay pointer) are not state.
 #include "stv/gsp/machine.hpp"
 
+#include <cstddef>
 #include <cstring>
 #include <type_traits>
 #include <new>
@@ -18,6 +19,12 @@ constexpr char kVariantTag[4] = {'V', 'A', 'R', '1'};
 constexpr char kSkillTag[4] = {'S', 'K', 'L', '1'};
 static_assert(std::is_trivially_copyable_v<VariantState>);
 
+struct SizeCalc {
+    std::size_t n = 0;
+    void raw(const void*, std::size_t k) { n += k; }
+    template <class T> void pod(const T&) { n += sizeof(T); }
+    template <class T> void vec(const std::vector<T>& v) { n += sizeof(u64) + v.size() * sizeof(T); }
+};
 struct Out {
     std::vector<u8>& b;
     void raw(const void* p, std::size_t n) { const u8* q = static_cast<const u8*>(p); b.insert(b.end(), q, q + n); }
@@ -45,10 +52,53 @@ struct In {
         u64 n = 0;
         pod(n);
         if (!ok || n > (b.size() - at) / sizeof(T)) { ok = false; return; }
-        v.resize(std::size_t(n));
+        if (v.size() != std::size_t(n)) v.resize(std::size_t(n));
         raw(v.data(), std::size_t(n) * sizeof(T));
     }
 };
+struct CheckIn {
+    const std::vector<u8>& b;
+    std::size_t at = 0;
+    bool ok = true;
+    void skip(std::size_t n) {
+        if (!ok || n > b.size() - at) { ok = false; return; }
+        at += n;
+    }
+    template <class T> void pod(T& v) {
+        if constexpr (std::is_same_v<T, bool>) {
+            u8 value = 0;
+            if (!ok || 1 > b.size() - at) { ok = false; return; }
+            value = b[at++];
+            if (value > 1) { ok = false; return; }
+            v = value != 0;
+        } else {
+            if (!ok || sizeof(T) > b.size() - at) { ok = false; return; }
+            std::memcpy(&v, b.data() + at, sizeof(T));
+            at += sizeof(T);
+        }
+    }
+    template <class T> bool vec_expect(std::size_t expected) {
+        u64 n = 0;
+        pod(n);
+        if (!ok || n != expected || n > (b.size() - at) / sizeof(T)) { ok = false; return false; }
+        at += std::size_t(n) * sizeof(T);
+        return true;
+    }
+};
+
+void copy_scalars(Machine& dst, const Machine& src) {
+    dst.c = src.c;
+    dst.vram_w = src.vram_w; dst.vis_extra = src.vis_extra; dst.frame_vis_extra = src.frame_vis_extra;
+    dst.io = src.io; dst.dma = src.dma; dst.cmos_page = src.cmos_page;
+    dst.videobank_select = src.videobank_select; dst.autoerase_enable = src.autoerase_enable; dst.ports = src.ports;
+    dst.convsp = src.convsp; dst.convdp = src.convdp; dst.pixelshift = src.pixelshift; dst.gfxcycles = src.gfxcycles;
+    dst.vblank_start_ps = src.vblank_start_ps; dst.scan_next_ps = src.scan_next_ps; dst.scan_param = src.scan_param;
+    dst.dma_done_ps = src.dma_done_ps; dst.vblank_next_ps = src.vblank_next_ps;
+    dst.vblank_end_ps = src.vblank_end_ps; dst.next_event_cycle = src.next_event_cycle;
+    dst.frame_number = src.frame_number; dst.stop = src.stop; dst.enhanced = src.enhanced;
+    dst.big_field_quirks = src.big_field_quirks; dst.external_timers = src.external_timers;
+    dst.check_requested = src.check_requested;
+}
 
 template <class S, class M> void fields(S& s, M& m, bool with_prog) {
     s.pod(m.c);
@@ -68,10 +118,21 @@ template <class S, class M> void fields(S& s, M& m, bool with_prog) {
 
 void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
     out.clear();
+    SizeCalc sz;
+    sz.raw(kMagic, sizeof kMagic);
+    sz.pod(pc);
+    const u8 flags = with_prog ? 1 : 0;
+    sz.pod(flags);
+    fields(sz, *this, with_prog);
+    if (enhanced) {
+        sz.pod(aim_inputs); sz.pod(shot_aim); sz.pod(shot_muzzles); sz.pod(move_inputs);
+        if (variant_mode || !variant_state_empty()) { sz.raw(kVariantTag, sizeof kVariantTag); sz.pod(variants); }
+        if (!skill.empty()) { sz.raw(kSkillTag, sizeof kSkillTag); sz.pod(skill); }
+    }
+    out.reserve(sz.n);
     Out o{out};
     o.raw(kMagic, sizeof kMagic);
     o.pod(pc);
-    const u8 flags = with_prog ? 1 : 0;
     o.pod(flags);
     fields(o, *this, with_prog);
     if (enhanced) {
@@ -92,6 +153,96 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
     u8 flags = 0;
     i.pod(flags);
     if (!i.ok || (flags & ~u8(1)) != 0) return false;
+    // Fast zero-allocation rollback path (flags == 0): validate the entire
+    // buffer first without mutating live state, then decode in-place once.
+    if (!flags && ram.size() == 0x10000 && palette.size() == 0x2000 && pens.size() == 0x1000 &&
+        cmos.size() == 0x4000 && vram.size() == std::size_t(vram_w) * 512 &&
+        frame.size() == std::size_t(vram_w) * SCREEN_H) {
+        CheckIn chk{in, i.at};
+        chk.skip(sizeof(c));
+        chk.vec_expect<u16>(0x10000);
+        chk.vec_expect<u16>(0x2000);
+        chk.vec_expect<u32>(0x1000);
+        chk.vec_expect<u16>(0x4000);
+        chk.vec_expect<u16>(std::size_t(vram_w) * 512);
+        chk.vec_expect<u16>(std::size_t(vram_w) * SCREEN_H);
+        u32 vw = 0, ve = 0, fve = 0, cp = 0;
+        bool vbs = false, aee = false, stp = false, enh = false, ext = false, crq = false;
+        int ps = 0;
+        chk.pod(vw); chk.pod(ve); chk.pod(fve);
+        chk.skip(sizeof(io) + sizeof(dma));
+        chk.pod(cp); chk.pod(vbs); chk.pod(aee);
+        chk.skip(sizeof(ports) + sizeof(convsp) + sizeof(convdp));
+        chk.pod(ps);
+        chk.skip(sizeof(gfxcycles) + sizeof(vblank_start_ps) + sizeof(scan_next_ps) + sizeof(scan_param) +
+                 sizeof(dma_done_ps) + sizeof(vblank_next_ps) + sizeof(vblank_end_ps) + sizeof(next_event_cycle) +
+                 sizeof(frame_number));
+        chk.pod(stp); chk.pod(enh);
+        chk.skip(sizeof(big_field_quirks));
+        chk.pod(ext); chk.pod(crq);
+        if (!chk.ok || (vw != 512 && vw != 1024) || ve > vw - 410 || fve > ve ||
+            vw != vram_w || ve != vis_extra || enh != enhanced ||
+            cp > 0x3000 || (cp & 0xfff) || ps < 0 || ps > 4)
+            return false;
+        if (enh && chk.at < in.size()) {
+            chk.skip(sizeof(aim_inputs) + sizeof(shot_aim));
+            if (chk.ok && chk.at < in.size()) chk.skip(sizeof(shot_muzzles));
+            if (chk.ok && chk.at < in.size()) chk.skip(sizeof(move_inputs));
+            if (chk.ok && in.size() - chk.at >= sizeof kVariantTag + sizeof(VariantState) &&
+                std::memcmp(in.data() + chk.at, kVariantTag, sizeof kVariantTag) == 0) {
+                chk.at += sizeof kVariantTag;
+                u32 ver = 0;
+                static_assert(offsetof(VariantState, version) == 0);
+                if (sizeof(ver) > in.size() - chk.at) return false;
+                std::memcpy(&ver, in.data() + chk.at, sizeof(ver));
+                if (ver != VariantState::kVersion) return false;
+                chk.skip(sizeof(VariantState));
+            }
+            if (chk.ok && in.size() - chk.at >= sizeof kSkillTag + sizeof(skill) &&
+                std::memcmp(in.data() + chk.at, kSkillTag, sizeof kSkillTag) == 0) {
+                chk.at += sizeof kSkillTag;
+                chk.skip(sizeof(skill));
+            }
+            if (chk.ok && in.size() - chk.at == 24) chk.at += 24;
+        }
+        if (!chk.ok || chk.at != in.size()) return false;
+        // Validation passed: decode once in-place (zero allocations).
+        fields(i, *this, false);
+        aim_inputs = {}; shot_aim = {}; shot_muzzles = {}; move_inputs = {};
+        // Assign from static empties: a VariantState{} temporary is 22.5 KB of stack
+        // in a frame that already holds the slow path's Machine (stack overflow).
+        static const VariantState kNoVariants{};
+        static const EnhancedScore kNoSkill{};
+        variants = kNoVariants;
+        skill = kNoSkill;
+        if (enhanced && i.at < in.size()) {
+            i.pod(aim_inputs); i.pod(shot_aim);
+            if (i.at < in.size()) i.pod(shot_muzzles);
+            if (i.at < in.size()) i.pod(move_inputs);
+            if (i.ok && in.size() - i.at >= sizeof kVariantTag + sizeof(VariantState) &&
+                std::memcmp(in.data() + i.at, kVariantTag, sizeof kVariantTag) == 0) {
+                i.at += sizeof kVariantTag;
+                i.pod(variants);
+            }
+            if (i.ok && in.size() - i.at >= sizeof kSkillTag + sizeof(skill) &&
+                std::memcmp(in.data() + i.at, kSkillTag, sizeof kSkillTag) == 0) {
+                i.at += sizeof kSkillTag;
+                i.pod(skill);
+            }
+        }
+        ++palette_epoch;
+        if (!sprite_coverage.empty()) {
+            enable_sprite_coverage();
+        } else {
+            muzzle_markers.clear(); visible_muzzles.clear();
+            vanish_fx.clear(); vanish_now.clear();
+            clear_motion_layer();
+        }
+        icon_capture_ok.clear();
+        pc = next_pc;
+        run_until_cycle = ~0ull;
+        return true;
+    }
     // Decode into an isolated owner. Neither malformed input nor allocation
     // failure can alter live state, its hooks, or the caller's program counter.
     try {
@@ -123,7 +274,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             staged.vis_extra > staged.vram_w - 410 || staged.frame_vis_extra > staged.vis_extra ||
             staged.vram.size() != std::size_t(staged.vram_w) * 512 ||
             staged.frame.size() != std::size_t(staged.vram_w) * SCREEN_H ||
-            staged.cmos_page > 0x3000 || (staged.cmos_page & 0xfff) || staged.pixelshift > 4)
+            staged.cmos_page > 0x3000 || (staged.cmos_page & 0xfff) || staged.pixelshift < 0 || staged.pixelshift > 4)
             return false;
         if (!flags && (staged.vram_w != vram_w || staged.vis_extra != vis_extra || staged.enhanced != enhanced))
             return false;
@@ -131,8 +282,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                       (!staged.enhanced_data.empty() && staged.enhanced_data.size() != 0x80000) ||
                       ((!staged.prog.empty() || !staged.gfx.empty()) && staged.gfx.size() < 0x800000))) return false;
         if(!sprite_coverage.empty())staged.enable_sprite_coverage();
-        // All allocation has finished. Swapping memories leaves the second
-        // decode with exactly sized vectors, so this commit cannot allocate.
+        // All allocation has finished: commit by swapping memories and copying scalars once.
         ram.swap(staged.ram); palette.swap(staged.palette); pens.swap(staged.pens);
         cmos.swap(staged.cmos); vram.swap(staged.vram); frame.swap(staged.frame);
         if (flags) {
@@ -140,19 +290,23 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             static_data_replaced();
             retail_shadow_pixels=std::move(staged.retail_shadow_pixels);
         }
-        In commit{in, 13};
-        fields(commit, *this, flags != 0);
+        copy_scalars(*this, staged);
         move_inputs=staged.move_inputs;
         aim_inputs=staged.aim_inputs; shot_aim=staged.shot_aim; shot_muzzles=staged.shot_muzzles;
         variants=staged.variants;
         skill=staged.skill;
+        ++palette_epoch;
         sprite_coverage.swap(staged.sprite_coverage);
         display_queue_coverage.swap(staged.display_queue_coverage);
+        display_queue_torso.swap(staged.display_queue_torso);
         presentation_frame.swap(staged.presentation_frame);
         shadow_underlay.swap(staged.shadow_underlay);
         presentation_without_blobs.swap(staged.presentation_without_blobs);
         vram_tag.swap(staged.vram_tag); vram_back.swap(staged.vram_back);
         presentation_tag.swap(staged.presentation_tag); presentation_back.swap(staged.presentation_back);
+        muzzle_markers.clear(); visible_muzzles.clear();
+        vanish_fx.clear(); vanish_now.clear();
+        icon_capture_ok.clear();
         clear_motion_layer();
         pc = next_pc;
         run_until_cycle = ~0ull;

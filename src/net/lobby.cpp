@@ -476,6 +476,11 @@ Socket open_socket(std::uint16_t port, bool shared, std::string& error) {
 #ifdef _WIN32
     u_long nonblocking = 1;
     if (ok) ok = ioctlsocket(s, FIONBIO, &nonblocking) == 0;
+    if (ok) {
+        BOOL no_reset = FALSE;
+        DWORD ignored = 0;
+        WSAIoctl(s, _WSAIOW(IOC_VENDOR, 12), &no_reset, sizeof(no_reset), nullptr, 0, &ignored, nullptr, nullptr);
+    }
 #else
     if (ok) {
         const int flags = fcntl(s, F_GETFL, 0);

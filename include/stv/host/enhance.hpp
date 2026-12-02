@@ -18,7 +18,9 @@ struct TankShadow { int x{},y{},w{},h{}; uint16_t pen{}; };
 struct ArenaGeometry { float left{},top{},right{},bottom{},gateLeft{},gateRight{}; unsigned openGates{}; std::vector<HudRect> solids; HudRect floor{};
     // Railed stair alcoves and window bays inside the floor rectangle:
     // presentation-only masks where floor deposits must not appear.
-    std::vector<HudRect> recesses; };
+    std::vector<HudRect> recesses;
+    // Visible width of each rear door leaf (40 shut, 4 retracted); -1 when not found.
+    int doorLeft{-1},doorRight{-1}; };
 struct RoomLamp { float x{},y{},height{},radius{},r{},g{},b{},power{}; };
 struct ShadowCaster {
     float x,y,w,h,foot,palette,player,material{};

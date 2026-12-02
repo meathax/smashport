@@ -13,10 +13,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
-HOST = """base zip gsp/machine gsp/gfx gsp/run gsp/state gsp/variants snd/board snd/audio snd/voices game/cosched
+HOST = """base zip gsp/machine gsp/gfx gsp/run gsp/state gsp/variants snd/board snd/audio snd/hifi snd/voices game/cosched
 net/rollback net/udp net/lobby host/pc_menu host/pc_settings host/variant_toast host/video_filter
 host/enhance host/gpu_effects host/ray_scene host/room_lighting host/gpu_resident host/dxr_lighting host/gpu_filter
-host/win_main host/wasapi host/audio_fx""".split()
+host/win_main host/wasapi host/update_check host/audio_fx""".split()
 GENERATOR = """tools/player/prepare.py tools/player/l8_locations.json tools/gsp2cpp/compare.py
 tools/gsp2cpp/codemap.py tools/gsp2cpp/decode.py tools/gsp2cpp/retail_tables.py
 tools/gsp2cpp/emit.py tools/gsp2cpp/isa_table.json
@@ -210,13 +210,13 @@ def runtime(stage, eos, config):
 
 
 def check_host_sources(eos):
-    """Every player host/net/gsp source must be precompiled into the kit; a new file
+    """Every player host/net/gsp/snd/game source must be precompiled into the kit; a new file
     left out of HOST would only fail at the end user's first-run link."""
     compiled = set(HOST) | {"net/handshake", "gsp/enhanced"}  # both are compiled during setup
     if eos:
         compiled.add("net/epic_rooms")
     present = {p.relative_to(ROOT / "src").with_suffix("").as_posix()
-               for d in ("host", "net", "gsp") for p in (ROOT / "src" / d).glob("*.cpp")}
+               for d in ("host", "net", "gsp", "snd", "game") for p in (ROOT / "src" / d).glob("*.cpp")}
     if not eos:
         present.discard("net/epic_rooms")
     # The Windows kit always uses win_main. SDL can supply pad input there.
@@ -255,7 +255,7 @@ def assemble(args):
         stage.mkdir()
         for name in GENERATOR:
             copy(ROOT / name, stage / name)
-        for src in [*(ROOT / "include/stv/gsp").glob("*.hpp"), *(ROOT / "include/stv/snd").glob("*.hpp"),
+        for src in [*(ROOT / "include/stv/gsp").glob("*.hpp"), *(ROOT / "include/stv/gsp").glob("*.inc"), *(ROOT / "include/stv/snd").glob("*.hpp"),
                     ROOT / "include/stv/net/rollback.hpp", ROOT / "include/stv/net/handshake.hpp", ROOT / "include/stv/base.hpp", ROOT / "include/stv/zip.hpp",
                     ROOT / "include/stv/reference_timing.hpp"]:
             copy(src, stage / src.relative_to(ROOT))

@@ -17,7 +17,7 @@ Output (derived from the user's ROM, private, never redistributed):
 
   python tools/gsp2cpp/emit.py [--chunk 192]
 """
-import argparse, hashlib, json, os, sys
+import argparse, hashlib, json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import compare
@@ -128,7 +128,7 @@ class Emitter:
             return L, fall()
         if m == "CLR":
             d = R(regs[0])
-            L.append(f"clr(c,ST_Z); {d}=0; set_z(c,{d});")
+            L.append(f"{d}=0; c.st|=ST_Z;")
             cy(1)
             return L, fall()
         if m in ("ADDI", "SUBI", "CMPI", "ANDI", "ORI", "XORI"):
@@ -165,7 +165,8 @@ class Emitter:
         if m == "MOVI":
             d = R(regs[0])
             v = ops[0].value if ins.words == 3 else ((ops[0].value ^ 0x8000) - 0x8000) & 0xFFFFFFFF
-            L.append(f"clr(c,ST_N|ST_Z|ST_V); {d}={h(v)}; set_nz(c,{d});")
+            nz = (" c.st|=ST_N;" if (v & 0x80000000) else "") + (" c.st|=ST_Z;" if v == 0 else "")
+            L.append(f"clr(c,ST_N|ST_Z|ST_V); {d}={h(v)};{nz}")
             cy(3 if ins.words == 3 else 2)
             return L, fall()
         if m == "NOT":
@@ -261,7 +262,7 @@ class Emitter:
             return L, fall()
         if m == "LMO":
             s, d = R(regs[0]), R(regs[1])
-            L.append(f"{{ u32 rs={s}, res=0; clr(c,ST_Z); set_z(c,rs); if(rs) while(!(rs&0x80000000u)){{ ++res; rs<<=1; }} {d}=res; }}")
+            L.append(f"{{ u32 rs={s}; clr(c,ST_Z); if(rs){{ {d}=u32(std::countl_zero(rs)); }} else {{ c.st|=ST_Z; {d}=0; }} }}")
             cy(1)
             return L, fall()
         if m in ("MPYS", "MPYU", "DIVS", "DIVU", "MODS", "MODU"):
@@ -278,11 +279,11 @@ class Emitter:
                 cy(21)
             elif m == "DIVS":
                 if dn & 1:
-                    L.append(f"clr(c,ST_N|ST_Z|ST_V); if(!{rs}) c.st|=ST_V; else {{ {rd}=u32(s32({rd})/s32({rs})); set_nz(c,{rd}); }}")
+                    L.append(f"clr(c,ST_N|ST_Z|ST_V); if(!{rs} || ({rd}==0x80000000u && {rs}==0xffffffffu)) c.st|=ST_V; else {{ {rd}=u32(s32({rd})/s32({rs})); set_nz(c,{rd}); }}")
                     cy(39)
                 else:
                     rn = REGI(fl, dn + 1)
-                    L.append(f"clr(c,ST_N|ST_Z|ST_V); if(!{rs}) c.st|=ST_V; else {{ s64 dv=s64((u64({rd})<<32)|{rn}); "
+                    L.append(f"clr(c,ST_N|ST_Z|ST_V); if(!{rs} || ({rd}==0x80000000u && {rn}==0u && {rs}==0xffffffffu)) c.st|=ST_V; else {{ s64 dv=s64((u64({rd})<<32)|{rn}); "
                              f"s64 q=dv/s32({rs}); s32 rm=s32(dv%s32({rs})); if(s64(s32(q))!=q) c.st|=ST_V; else {{ {rd}=u32(q); {rn}=u32(rm); set_nz(c,{rd}); }} }}")
                     cy(40)
             elif m == "DIVU":
@@ -294,7 +295,7 @@ class Emitter:
                              f"u32 rm=u32(dv%{rs}); if(q>0xffffffffu) c.st|=ST_V; else {{ {rd}=u32(q); {rn}=rm; set_z(c,{rd}); }} }}")
                 cy(37)
             elif m == "MODS":
-                L.append(f"clr(c,ST_N|ST_Z|ST_V); if({rs}!=0){{ {rd}=u32(s32({rd})%s32({rs})); set_nz(c,{rd}); }} else c.st|=ST_V;")
+                L.append(f"clr(c,ST_N|ST_Z|ST_V); if(!{rs}) c.st|=ST_V; else if({rd}==0x80000000u && {rs}==0xffffffffu){{ {rd}=0; c.st|=ST_Z; }} else {{ {rd}=u32(s32({rd})%s32({rs})); set_nz(c,{rd}); }}")
                 cy(40)
             else:
                 L.append(f"clr(c,ST_Z|ST_V); if({rs}!=0){{ {rd}={rd}%{rs}; set_z(c,{rd}); }} else c.st|=ST_V;")
@@ -562,6 +563,70 @@ class Emitter:
         return ((v & 0xFFFF) ^ 0x8000) - 0x8000 & 0xFFFFFFFF
 
 
+# Register-only fast path (bit-exact). An instruction whose body touches only
+# the Cpu (no Machine access, memory, control transfer or cycle-dependent work)
+# cannot move m.next_event_cycle. For a straight run of such instructions, the
+# per-instruction checks "c.cyc += n; if (c.cyc >= next_event) boundary" all
+# pass exactly when the run's last cumulative cycle count is below the event,
+# so one check at the run head selects a block with no per-instruction exits.
+# Without exits, the C++ compiler can keep CPU state in registers and drop the
+# dead status-flag stores. Every original label and slow path is kept, so
+# resumption at any instruction and every boundary are unchanged.
+_FAST_CYC = re.compile(r"^c\.cyc \+= (\d+);$")
+_FAST_CHK = re.compile(r"^if \(c\.cyc >= m\.next_event_cycle\) return m\.boundary\((0x[0-9a-f]{8}u)\);$")
+_FAST_BAD = re.compile(r"\bm\b|return|goto|boundary|\bcyc\b|c\.pc\b|l8_cov|enhanced|\b(?:rf|wf|wb|rb|rl|wl|push|pop|rlong|wlong|rfield|wfield)\b")
+_GOTO = re.compile(r"goto L_([0-9a-f]{8});")
+
+
+def fast_core(body, nxt):
+    """(statements, cycles) when the instruction is register-only, else None."""
+    if len(body) < 2:
+        return None
+    mc, mk = _FAST_CYC.match(body[-2]), _FAST_CHK.match(body[-1])
+    if not mc or not mk or mk.group(1) != h(nxt):
+        return None
+    core = body[:-2]
+    if any(_FAST_BAD.search(b) for b in core):
+        return None
+    return core, int(mc.group(1))
+
+
+def emit_chunk_instructions(lines, recs, chunk_pcs, min_run=2):
+    """recs: (pc, label_line, cov_line, body, nxt). Returns fast-path run count."""
+    targets = {int(t, 16) for r in recs for b in r[3] for t in _GOTO.findall(b)}
+    cores = [fast_core(r[3], r[4]) for r in recs]
+    # Runs of register-only instructions; a goto target starts a new run.
+    heads = {}
+    k = 0
+    while k < len(recs):
+        if cores[k] is None:
+            k += 1
+            continue
+        j = k + 1
+        while j < len(recs) and cores[j] is not None and recs[j][0] not in targets:
+            j += 1
+        if j - k >= min_run:
+            heads[k] = j
+        k = j
+    for k, (pc, label, cov, body, nxt) in enumerate(recs):
+        lines.append(label)
+        lines.append(cov)
+        if k in heads:
+            end = heads[k]
+            total = sum(cores[x][1] for x in range(k, end))
+            after = recs[end - 1][4]
+            lines.append(f"  if (c.cyc + {total}u < m.next_event_cycle) {{   // register-only run of {end - k}")
+            for x in range(k + 1, end):
+                lines.append("  " + recs[x][2].strip())
+            for x in range(k, end):
+                lines.append("    { " + " ".join(cores[x][0]) + " }")
+            lines.append(f"    c.cyc += {total};")
+            lines.append(f"    goto L_{after:08x};" if after in chunk_pcs else f"    return {h(after)};")
+            lines.append("  }")
+        lines.extend("  " + b for b in body)
+    return len(heads)
+
+
 def matches_reference(row, field, value):
     """Public manifests retain hashes of the instruction witnesses."""
     if field in row:
@@ -730,7 +795,7 @@ def main():
         0xffe30230: ("MMTM SP,A1,A7,A10,A14,SP", "SHOTS.ASM:577"), # SHOEON
         0xffe30450: ("MMTM SP,A1,A7,A10,A14,SP", "SHOTS.ASM:597"), # SMRTON
         0xffe27920: ("CALLR {REL}", "SCORE.ASM:88"),           # EXTRA: CALLR DO_EXTRA
-        0xffe28150: ("MOVB *A10({W1}),A0", "SCORE.ASM:166"),   # FILLUP after GETCNT
+        0xffe287e0: ("MOVE A0,*A10({W1}),0", None),            # GETCNT: store SHOTCNT (all 6 meter segments)
         0xffe337a0: ("MOVB *A13({W1}),A11", "SHOTS.ASM:953"),  # STRT_WPN
         0xffe33c10: ("MOVE *A13({W1}),A0,1", "SHOTS.ASM:985"), # spray: after the third CREATE WPN2
         0xffe34320: ("RETS", "SHOTS.ASM:1054"),                # grenade: after CREATE WPN4
@@ -766,6 +831,7 @@ def main():
     balance_patched = set()
     data_patched = set()
     files = [chunks[i:i + per_file] for i in range(0, len(chunks), per_file)]
+    fast_runs = 0
     fn_names = []
     for fi, group in enumerate(files):
         lines = ['// GENERATED by tools/gsp2cpp/emit.py from the user\'s L8 program ROM. Private: do not redistribute.',
@@ -781,10 +847,11 @@ def main():
             for i in ch:
                 lines.append(f"  case {h(i.pc)}: goto L_{i.pc:08x};")
             lines.append("  default: m.fault(\"entry is not an instruction start\", pc); return pc; }")
+            chunk_recs = []
             for i in ch:
                 note = src.get(i.pc, "")
-                lines.append(f"L_{i.pc:08x}: // {i.text}" + (f"  [{note}]" if note else ""))
-                lines.append(f"  l8_cov[{len(index_rows)}] = 1;")   # executed-instruction coverage (P5)
+                label_line = f"L_{i.pc:08x}: // {i.text}" + (f"  [{note}]" if note else "")
+                cov_line = f"  l8_cov[{len(index_rows)}] = 1;"   # executed-instruction coverage (P5)
                 try:
                     body, kind = em.emit(i, pcs)
                     status = "translated"
@@ -982,7 +1049,8 @@ def main():
                         # Enemy kill award: A1 holds the BCD amount for CALLA SCRADD2.
                         # Halve it before the call while no boss is active; the call,
                         # flags and cycles stay retail.
-                        if note != rule.get("source") or i.text != "CALLA {L1}" or i.ops[0].value != 0xffe29aa0:
+                        # "owner", not "source": the installer kit strips descriptive keys such as "source".
+                        if note != rule.get("owner") or i.text != "CALLA {L1}" or i.ops[0].value != 0xffe29aa0:
                             raise SystemExit(f"Changed SCRADD2 kill award at {i.pc:08x}")
                         body.insert(0, "if (m.enhanced) c.a[1] = enhanced_kill_award(m, c.a[1], c.a[2]);")
                     elif rule.get("policy") == "wave_start_skill":
@@ -1041,8 +1109,9 @@ def main():
                         raise SystemExit(f"background-write at {i.pc:08x}: expected one full store")
                     body = list(body)
                     body.insert(stores[0]+1, "sync_scene_bounds(m);")
-                lines.extend("  " + b for b in body)
+                chunk_recs.append((i.pc, label_line, cov_line, list(body), i.pc + i.words * 16))
                 index_rows.append(f"{i.pc:08x},{i.text},{note},{name},{status}")
+            fast_runs += emit_chunk_instructions(lines, chunk_recs, pcs)
             last = ch[-1]
             lines.append(f"  return {h(last.pc + last.words * 16)};")
             lines.append("}")
@@ -1077,8 +1146,23 @@ def main():
     d.append("const Range ranges[] = {")
     for s, e, n in fn_names:
         d.append(f"  {{{h(s)}, {h(e)}, &{n}}},")
-    d.append("}; }")
+    d.append("};")
+    d.append("struct FlatDispatch { u16 idx[0x20000]{}; FlatDispatch() {")
+    d.append("  for (u32 i = 0; i < u32(std::size(ranges)); ++i) {")
+    d.append("    if (ranges[i].lo < 0xffe00000u) continue;")
+    d.append("    const u64 lo = (u64(ranges[i].lo) - 0xffe00000ull) >> 4;")
+    d.append("    const u64 hi_addr = ranges[i].hi ? u64(ranges[i].hi) : 0x100000000ull;")
+    d.append("    const u64 hi = (hi_addr - 0xffe00000ull) >> 4;")
+    d.append("    for (u64 w = lo; w < hi && w < 0x20000ull; ++w) idx[w] = u16(i + 1);")
+    d.append("  }")
+    d.append("} };")
+    d.append("const FlatDispatch k_flat;")
+    d.append("} // namespace")
     d.append("ChunkFn l8_chunk_for(u32 pc) {")
+    d.append("  if (pc >= 0xffe00000u && (pc & 0xfu) == 0u) {")
+    d.append("    const u16 slot = k_flat.idx[(pc - 0xffe00000u) >> 4];")
+    d.append("    return slot ? ranges[slot - 1].fn : nullptr;")
+    d.append("  }")
     d.append("  auto it = std::upper_bound(std::begin(ranges), std::end(ranges), pc, [](u32 p, const Range& r) { return p < r.lo; });")
     d.append("  if (it == std::begin(ranges)) return nullptr; --it; return pc < it->hi ? it->fn : nullptr; }")
     d.append("} // namespace stv::gsp")
@@ -1087,6 +1171,7 @@ def main():
     with open(os.path.join(OUT, "l8_translation_index.csv"), "w", newline="\n") as f:
         f.write("l8_address,instruction,source,chunk,status\n" + "\n".join(index_rows) + "\n")
     print(f"patch points applied: {len(patched)}")
+    print(f"register-only fast-path runs: {fast_runs}")
     print(f"{len(starts)} instructions in {len(chunks)} chunks / {len(files)} files; "
           f"{sum(unsupported.values())} blocked in {len(unsupported)} forms")
     if balance_patched != set(balance_hooks):

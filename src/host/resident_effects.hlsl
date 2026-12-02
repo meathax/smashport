@@ -11,7 +11,10 @@ cbuffer Params : register(b0) {
  // particleLag: seconds a re-composite between game frames draws moving
  // particles behind their simulated position (uncapped smooth motion).
  uint floorPan;float particleLag;uint2 floorPanPadding;
- float4 recesses[32];uint recessCount;uint3 recessPadding;
+ float4 recesses[32];uint recessCount;uint doorLeft,doorRight,doorPadding;
+ // Between game frames: where each caster's sprite is drawn relative to its
+ // newest position (pixels), so its contact shadow glides with it.
+ float4 casterLag[420];
 };
 cbuffer CombatParams : register(b2) { uint combatCount,combatTileWidth,combatTileCapacity,combatPadding; };
 struct CombatGlyph { float x,y,dx,dy,strength;uint kind,family,color; };
@@ -141,7 +144,7 @@ RWTexture2D<uint> writeMask : register(u0);
    for(int x=lane.x;x<radius*2+1;x+=8){
     float2 delta=float2(x-radius,y-depth);
     if(dot(delta/float2(radius,depth),delta/float2(radius,depth))>1)continue;
-    int2 q=int2(round(r.x+r.z*.5+delta.x+shift),round(centre+delta.y));
+    int2 q=int2(round(r.x+r.z*.5+delta.x+shift+casterLag[group.x].x),round(centre+delta.y+casterLag[group.x].y));
     if(q.x>=0&&q.x<int(width)&&q.y>=25&&q.y<int(height))InterlockedOr(shadowBits[q],16);
    }
  }
@@ -362,10 +365,74 @@ bool floorPixel(float2 xy){
 }
 // Only contact drips and attached tissue can mark raised surfaces.
 bool wallStain(uint type){return type==3 || (type>=9 && type<=12) || type==14;}
+// Height in native pixels up the rear wall face; the side walls are seen
+// foreshortened, so one pixel outward counts as 2.5 of height. <=0 on the floor.
+float wallRise(float2 xy,out bool side){
+ side=false;
+ if(floorRect.z<=0 || xy.y>=floorRect.y+floorRect.w)return 0; // nothing climbs the front wall
+ float up=floorRect.y-xy.y;
+ float outward=max(floorRect.x-xy.x,xy.x-(floorRect.x+floorRect.z-1))*2.5;
+ side=outward>up;
+ return max(up,outward);
+}
+// The rear door's two leaves retract into the wall. doorLeft/doorRight carry each
+// leaf's visible width + 1 from the display list (0 = not tracked). Film on a leaf
+// belongs to the leaf: a wall pixel maps to the cell that leaf pixel occupies when
+// the door is shut, so marks ride the door and nothing is drawn across the open
+// doorway. Returns false inside the opening.
+bool doorCell(inout int2 cell){
+ if(!doorLeft || !doorRight || floorRect.z<=0)return true;
+ int top=int(floorRect.y)-31,l=int(gates.x)-2,r=int(gates.y)+2;
+ if(cell.y<top || cell.y>=top+25 || cell.x<l || cell.x>=r)return true;
+ int wl=int(doorLeft)-1,wr=int(doorRight)-1;
+ if(cell.x<l+wl){cell.x+=40-wl;return true;}
+ if(cell.x>=r-wr){cell.x-=40-wr;return true;}
+ return false;
+}
+// Side-door bays keep their own art: film thins out over a few uneven pixels
+// either side of the opening and never crosses it.
+float sideDoorFade(float2 xy){
+ float local=xy.y-floorRect.y;
+ float gap=max(65-local,local-122);
+ return smoothstep(0,4,gap*(.6+.8*noise(xy*.37+2.9)));
+}
+// How much wall film survives at this height. Spray thins out the higher it
+// lands: solid at the skirting, then streaks and separate specks, each column
+// dying out at its own height so heavy rooms never build a ruled upper edge.
+float wallReach(float rise,bool side,int2 cell){
+ if(rise<=0)return 1;
+ float2 c=side?float2(cell.yx):float2(cell);
+ float streak=noise(c*float2(.83,.17)+3.1),blot=noise(c*.29+41.7),fine=noise(c*1.9+11.3);
+ float reach=8+22*streak*streak+7*blot;
+ float body=1-smoothstep(reach*.12,reach,rise);
+ // Even a soaked wall stays mottled: runs are heavier than the film between them.
+ float mottle=.5+.5*smoothstep(.2,.8,noise(c*float2(.61,.27)+19.4)*.6+streak*.4);
+ return smoothstep(fine*.7,fine*.7+.3,body*1.3)*lerp(mottle,1.,body*body*.5);
+}
+// Pools standing against a wall climb its skirting by a few uneven pixels, so
+// floor blood and wall film meet without a seam. Returns the floor mark it rose from.
+float wallSoak(int2 pix,float rise,bool side,out uint source){
+ source=0;
+ float steps=side?rise/2.5:rise;
+ if(steps<1 || steps>(side?5:7))return 0;
+ int2 lo=int2(floorRect.xy),hi=int2(floorRect.xy+floorRect.zw)-1;
+ int2 foot=clamp(pix,lo,hi),deep=clamp(foot+int2(sign(float2(foot-pix)))*2,lo,hi);
+ if(!floorPixel(foot))return 0;
+ float pool=max(goreCov(foot+floorOrigin),goreCov(deep+floorOrigin)*.85);
+ if(pool<.3)return 0;
+ source=stains.Load(int3(foot+floorOrigin,0));
+ float along=side?float(pix.y+floorOrigin.y):float(pix.x+floorOrigin.x);
+ // Each column rises to its own height and breaks into specks at the top.
+ float climb=(1.3+7.*noise(float2(along*.31,9.1)))*(.45+.9*noise(float2(along*1.37,2.7)))*smoothstep(.3,.85,pool)*(side?.7:1.);
+ float level=pool*pow(saturate(1-(steps-1)/max(climb,.01)),1.4);
+ float fine=noise(float2(pix+floorOrigin)*1.9+5.3);
+ return level*smoothstep(fine*.45,fine*.45+.3,level);
+}
 float floorCoverage(float2 xy){
  float2 local=xy+.5-floorRect.xy;
- float2 edge=min(local,floorRect.zw-local);
- float distance=min(edge.x,edge.y);
+ // Only the front edge feathers: against the rear and side walls blood runs
+ // right up to the skirting and carries on up the wall.
+ float distance=floorRect.w-local.y;
  float rim=floorRect.z>0?smoothstep(0,9,distance*(.7+.65*noise(local*.24))):1.;
  return rim*recessFade(xy);
 }
@@ -550,24 +617,27 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
  bool frontWall=roomFloor.z>0 && pixel.x>=roomFloor.x-30 && pixel.x<roomFloor.x+roomFloor.z+30 &&
                 pixel.y>=roomFloor.y+roomFloor.w && pixel.y<roomFloor.y+roomFloor.w+15;
  float3 groundLight=1,groundSpec=0;
+ bool hasGroundLight=false;
  if(dxrOn){
-  // 3x3 tent resolves the world-locked shadow and occlusion dither.
-  [unroll]for(int ty=-1;ty<=1;++ty)[unroll]for(int tx=-1;tx<=1;++tx){
-   int2 at=clamp(int2(id.xy)+int2(tx,ty),int2(0,0),int2(width-1,height-1));
-   if(frontWall)at.y=max(at.y,int(ceil(roomFloor.y+roomFloor.w-.5)));
-   groundLight+=dxrLight.Load(int3(at,0)).rgb*((2-abs(tx))*(2-abs(ty))/16.);
-  }
-  groundLight-=1;
-  // The specular row carries the same penumbra dither: resolve it with the
-  // same tent so floor highlights do not sparkle.
-  if(id.y<256){
-   [unroll]for(int sy=-1;sy<=1;++sy)[unroll]for(int sx=-1;sx<=1;++sx){
-    int2 at=clamp(int2(id.xy)+int2(sx,sy),int2(0,0),int2(width-1,min(height,256)-1));
+  if(!visibleSprite){
+   // 3x3 tent resolves the world-locked shadow and occlusion dither.
+   groundLight=0;
+   [unroll]for(int ty=-1;ty<=1;++ty)[unroll]for(int tx=-1;tx<=1;++tx){
+    int2 at=clamp(int2(id.xy)+int2(tx,ty),int2(0,0),int2(width-1,height-1));
     if(frontWall)at.y=max(at.y,int(ceil(roomFloor.y+roomFloor.w-.5)));
-    groundSpec+=dxrLight.Load(int3(at+int2(0,256),0)).rgb*((2-abs(sx))*(2-abs(sy))/16.);
+    groundLight+=dxrLight.Load(int3(at,0)).rgb*((2-abs(tx))*(2-abs(ty))/16.);
    }
-  }
-  if(visibleSprite){
+   hasGroundLight=true;
+   // The specular row carries the same penumbra dither: resolve it with the
+   // same tent so floor highlights do not sparkle.
+   if(id.y<256){
+    [unroll]for(int sy=-1;sy<=1;++sy)[unroll]for(int sx=-1;sx<=1;++sx){
+     int2 at=clamp(int2(id.xy)+int2(sx,sy),int2(0,0),int2(width-1,min(height,256)-1));
+     if(frontWall)at.y=max(at.y,int(ceil(roomFloor.y+roomFloor.w-.5)));
+     groundSpec+=dxrLight.Load(int3(at+int2(0,256),0)).rgb*((2-abs(sx))*(2-abs(sy))/16.);
+    }
+   }
+  }else{
    float4 body=dxrLight.Load(int3(id.xy+uint2(1024,0),0));
    uint tag=uint(round(body.a*255));
    float3 inkColor=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
@@ -587,6 +657,13 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
     body.rgb=bodySum/max(weight,1e-4);shine/=max(weight,1e-4);
     lit=inkColor*(body.rgb+giIrradiance(id.xy)*giSpriteBounce)*giKeep(giSpriteBounce)+shine*((tag&128)?.55:.16);
    }else{
+    groundLight=0;
+    [unroll]for(int ty=-1;ty<=1;++ty)[unroll]for(int tx=-1;tx<=1;++tx){
+     int2 at=clamp(int2(id.xy)+int2(tx,ty),int2(0,0),int2(width-1,height-1));
+     if(frontWall)at.y=max(at.y,int(ceil(roomFloor.y+roomFloor.w-.5)));
+     groundLight+=dxrLight.Load(int3(at,0)).rgb*((2-abs(tx))*(2-abs(ty))/16.);
+    }
+    hasGroundLight=true;
     // Projectiles are not emissive (user, 2026-11-28): they take the room light
     // like any surface instead of keeping their bright pixels at full strength.
     float k=giProjectileAt(id.xy)?1:.55*(1-smoothstep(.55,.95,max(inkColor.r,max(inkColor.g,inkColor.b))));
@@ -601,7 +678,6 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
  cinemaRgb=roomCinema(cinemaRgb,id.xy,protectedHud || (visibleSprite && !scorePanel),departing);
  uint3 cinema8=(uint3)(saturate(cinemaRgb)*255+.5);
  original=(cinema8.x<<16)|(cinema8.y<<8)|cinema8.z;
- float3 sceneTint=dxrOn?min((groundLight+giIrradiance(id.xy))*giKeep(1),1.6):1;
  uint tile=(id.y/16)*tileWidth+id.x/16;
  uint overlays=tiles[tile*55+54];
  bool spriteEffect=((overlays&1) && (mask&(1u<<20))) || ((overlays&2) && (mask&1024)) || ((overlays&4) && (mask&16));
@@ -618,6 +694,15 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
   uint3 outDirect=(uint3)(saturate(direct)*255+.5);
   outputImage[id.xy]=(outDirect.x<<16)|(outDirect.y<<8)|outDirect.z;return;
  }
+ if(dxrOn && !hasGroundLight){
+  groundLight=0;
+  [unroll]for(int ty=-1;ty<=1;++ty)[unroll]for(int tx=-1;tx<=1;++tx){
+   int2 at=clamp(int2(id.xy)+int2(tx,ty),int2(0,0),int2(width-1,height-1));
+   if(frontWall)at.y=max(at.y,int(ceil(roomFloor.y+roomFloor.w-.5)));
+   groundLight+=dxrLight.Load(int3(at,0)).rgb*((2-abs(tx))*(2-abs(ty))/16.);
+  }
+ }
+ float3 sceneTint=dxrOn?min((groundLight+giIrradiance(id.xy))*giKeep(1),1.6):1;
  float3 rgb=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
  uint owner=casterCount?receiverMap[id.xy]:0;
  bool ground=!owner;
@@ -641,7 +726,15 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
  if(!frontWall && !visibleSprite && !scorePanel && contactLevel && (shadows[id.xy]&16))
   rgb*=1-(.035+.025*contactLevel);
  if((mask&(2048|32768)) && ground){
-  uint mark=stains.Load(int3(int2(id.xy)+floorOrigin,0));
+  int2 wallCell=int2(id.xy);bool doorway=!doorCell(wallCell);
+  uint mark=doorway?0:stains.Load(int3(wallCell+floorOrigin,0));
+  bool sideWall;float rise=(mask&2048)?wallRise(float2(id.xy),sideWall):0;
+  float soak=0;
+  if(rise>0 && !doorway && wallCell.x==int(id.x) && (!mark || ((mark>>8)&15)==14)){
+   uint source;soak=wallSoak(int2(id.xy),rise,sideWall,source);
+   if(soak<.04)soak=0;
+   else if(!mark)mark=(source&~4095u)|(14u<<8)|1u;
+  }
   if(mark && (((mark>>8)&15)==4 ? (mask&32768) : (mask&2048)) &&
      (wallStain((mark>>8)&15) || floorPixel(id.xy))){
    uint type=(mark>>8)&15;float coverage=(mark&255)/255.;float wet=wetness(mark);
@@ -656,12 +749,20 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
     // Fresh spray is glossy arterial red; it oxidises brown over ~2 minutes and
     // the run grows downward as lower (fainter) cells are revealed.
     float reveal=saturate(age*.05-(1-coverage)*1.6);
-    float c=coverage*reveal;
+    float c=max(coverage*reveal*wallReach(rise,sideWall,wallCell+floorOrigin),soak*surface*recessFade(id.xy));
+    if(sideWall)c*=sideDoorFade(float2(id.xy));
     float fresh=pow(saturate(1-age/2400.),2.),cure=smoothstep(600.,6000.,age);
     float3 film=lerp(float3(.62,.05,.05),float3(.40,.10,.07),cure);
-    float3 stained=rgb*lerp(float3(1,1,1),film,saturate(c*1.15))*(1-.25*c*cure);
+    float wallLuma=dot(rgb,float3(.3,.55,.15));
+    // Absorption, not a tint: even a thin layer on a pale panel is red, never pink.
+    float3 stained=rgb*pow(film,saturate(c*1.15)*1.25)*(1-.25*c*cure)*(1-.4*c*wallLuma);
+    // Thick film has body: it takes the floor pools' pigment, so the heavy
+    // base of the wall matches the blood it rises from; thin spray stays a stain.
+    float3 pigment=lerp(lerp(float3(.56,.032,.034),float3(.33,.07,.048),cure),
+                        lerp(float3(.33,.006,.016),float3(.15,.032,.024),cure),c*.55);
+    stained=lerp(stained,pigment*(1.05+.6*wallLuma),saturate(c*c*.6));
     stained+=float3(.30,.03,.03)*c*fresh*(1-dot(rgb,float3(.3,.55,.15)));   // shows on dark panels too
-    float glint=goreCov(int2(id.xy)+floorOrigin-int2(0,1))<.05 && c>.5?1:0; // wet top edge of each mark
+    float glint=goreCov(wallCell+floorOrigin-int2(0,1))<.05 && c>.5?1:0; // wet top edge of each mark
     stained+=float3(.9,.75,.7)*glint*fresh*wet*.35;
     rgb=lerp(rgb,stained,saturate(c*1.2));
    }else if(bloodType(type) || (type>=5 && type<=12)){
@@ -1123,26 +1224,32 @@ void settleBrass(State p){
 }
 void storeStain(int2 xy,uint type,float opacity);
 void settlePlayerGore(State p);
+// Wall film lands in door-leaf space where it strikes a leaf; the open doorway takes none.
+void storeWall(int2 at,float opacity){if(doorCell(at))storeStain(at,14,opacity);}
 bool stickToWall(State p,float2 old){
  if(!(mask&2048) || floorRect.z<=0 || !inFloorRect(old) || inFloorRect(p.pos.xy))return false;
  uint kind=uint(p.misc.x);
  if((kind==19 && p.misc.y>1.5) || (kind==13 && p.misc.y>.5) || ((kind==1 || kind==2 || kind==5 || kind==19) && oilDrop(p.color.rgb)))return false;
  float2 travel=p.pos.xy-old;
  float2 limit=clamp(p.pos.xy,floorRect.xy,floorRect.xy+floorRect.zw-.001);
- bool side=p.pos.x!=limit.x;
- float t=side?(limit.x-old.x)/travel.x:(limit.y-old.y)/travel.y;
+ bool side=p.pos.x!=limit.x && abs(travel.x)>1e-5;
+ float denom=side?travel.x:(abs(travel.y)>1e-5?travel.y:1e-5);
+ float t=(side?(limit.x-old.x):(limit.y-old.y))/denom;
  float2 hit=old+travel*saturate(t);
  float localY=hit.y-floorRect.y+46;
  uint open=uint(gates.z);
  if(side && localY>=111 && localY<169 && (open&(travel.x<0?1:2)))return false;
  if(!side && travel.y<0 && (open&4) && hit.x>=gates.x && hit.x<gates.y)return false;
  float height=min(max(1,p.pos.z),16);
+ uint seed=asuint(p.misc.w)^asuint(p.pos.x)^tick;
+ // A drop bursting on the wall throws part of itself higher than it struck.
+ float loft=random(seed);
+ float rise=min(max(1,p.pos.z)*(1+1.7*loft*loft),40);
  // Wall art stays untouched: a wall hit splashes back onto the floor along the
  // wall's base, so every deposit stays strictly inside the floor and the
  // floor/wall boundary keeps a crisp edge.
  float2 inward=side?float2(-sign(travel.x),0):float2(0,-sign(travel.y));
  float2 base=placeOnFloor(hit,0)+inward*.5;
- uint seed=asuint(p.misc.w)^asuint(p.pos.x)^tick;
  float2 along=side?float2(0,1):float2(1,0);
  for(int drop=0;drop<4;drop++){
   float2 start=base+along*(random(seed)-.5)*(drop?8:2);
@@ -1157,11 +1264,12 @@ bool stickToWall(State p,float2 old){
  // Type 14 is a translucent film multiplied into the wall art; each splat
  // carries a run that is revealed downward over time (gravity).
  bool tissueHit=kind==13 || ((kind==18 || kind==19) && p.misc.y>.5) || kind==2 || kind==5;
- if(!tissueHit && (side || travel.y<0) && height>1.5){
-  float2 spot=side?float2(hit.x+sign(travel.x)*min(2.+height*.35,9.),hit.y-height*.6)
-                  :float2(hit.x,floorRect.y-height);
+ if(!tissueHit && (side || travel.y<0)){
+  float2 spot=side?float2(hit.x+sign(travel.x)*min(1.+rise*.4,15.),hit.y-rise*.3)
+                  :float2(hit.x,floorRect.y-rise);
   float lean=side?0:clamp(travel.x/max(1.,abs(travel.y)),-1.5,1.5);
-  float drop=clamp(p.color.w,.6,2.4);
+  // Finer marks the higher the spray lands.
+  float drop=clamp(p.color.w,.6,2.4)*lerp(1.,.55,saturate(rise/36.));
   for(int k=0;k<5;k++){
    // An elongated impact mark leaning along the drop's travel, plus satellite specks.
    float2 at=spot+(k?float2(random(seed)-.5,random(seed)-.5)*float2(4+drop*3,3):0);
@@ -1169,7 +1277,7 @@ bool stickToWall(State p,float2 old){
    for(int dy=-2;dy<=2;dy++)for(int dx=-2;dx<=2;dx++){
     float2 q=float2(dx-lean*dy*.5,dy*.8)/max(r,.5);
     float c=saturate(1.25-length(q));
-    if(c>0)storeStain(int2(at)+int2(dx,dy),14,c*(k?.6:.85));
+    if(c>0)storeWall(int2(at)+int2(dx,dy),c*(k?.6:.85));
    }
   }
   // Heavier hits run: decreasing opacity down the wall reveals the run over time.
@@ -1178,7 +1286,7 @@ bool stickToWall(State p,float2 old){
   for(int dy=1;dy<=run;dy++){
    float2 at=head+float2(sin(dy*.7+head.x)*.35,dy);
    if(!side && at.y>=floorRect.y-1)break;          // stops at the floor edge
-   storeStain(int2(at),14,.82-.6*dy/max(run,1));
+   storeWall(int2(at),.82-.6*dy/max(run,1));
   }
  }
  // Meat does not stick to the wall: it drops at the wall's base.
@@ -1765,15 +1873,16 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
  if(p.pos.w>0){
   p.pos.xyz=drawnPosition(p);
   float2 centre=float2(p.pos.x,p.pos.y-p.pos.z);
-  float radius=p.misc.x==1?p.color.w*2.6+1:p.color.w+1;
+  float radius=p.misc.x==1?p.color.w*2.6+1:(p.misc.x==4?p.color.w+1+visualLevel(4)*1.5:p.color.w+1);
   int2 lo=max(int2(0,0),int2(ceil((centre-radius)/16.))-1);
   int2 hi=min(int2(tileWidth,(height+15)/16)-1,int2(floor((centre+radius)/16.)));
   uint group=(brass?index-1024:index)/32;
   for(int y=lo.y;y<=hi.y;y++)for(int x=lo.x;x<=hi.x;x++){
-   uint base=(y*tileWidth+x)*55+(brass?33:0);
-   if(p.misc.x==20)InterlockedOr(bins[base+54],1u);
-   if(p.misc.x==10)InterlockedOr(bins[base+54],2u);
-   if(p.misc.x==4 && p.misc.w>0)InterlockedOr(bins[base+54],4u);
+   uint tileBase=(y*tileWidth+x)*55;
+   uint base=tileBase+(brass?33:0);
+   if(p.misc.x==20)InterlockedOr(bins[tileBase+54],1u);
+   if(p.misc.x==10)InterlockedOr(bins[tileBase+54],2u);
+   if(p.misc.x==4 && p.misc.w>0)InterlockedOr(bins[tileBase+54],4u);
    InterlockedOr(bins[base],1u<<group);
    InterlockedOr(bins[base+1+group],1u<<(slot%32));
   }
@@ -1992,18 +2101,37 @@ void addMotionCandidate(inout uint c[8],uint t,bool own){
  if(t==0 || (!own && all(motionVectors[t].xy==0)))return;
  [unroll]for(int i=0;i<8;i++){if(c[i]==t)return;if(c[i]==0){c[i]=t;return;}}
 }
+void addDirectionalCandidate(inout uint c[8],uint t,float axisVel,float dist,float dir){
+ // Only a sprite whose velocity reaches this pixel along this axis during lag in [0,1]
+ // can ever cover it: dir = +1 for +d (needs vel > d - 1), dir = -1 for -d (needs vel < 1 - d).
+ if(t==0 || axisVel*dir<=dist-1.)return;
+ [unroll]for(int i=0;i<8;i++){if(c[i]==t)return;if(c[i]==0){c[i]=t;return;}}
+}
 void addPackedCandidates(inout uint c[8],uint4 k){
- [unroll]for(int i=0;i<4;i++){addMotionCandidate(c,k[i]&65535,false);addMotionCandidate(c,k[i]>>16,false);}
+ [unroll]for(int i=0;i<4;i++){
+  uint a=k[i]&65535;if(a==0 || c[7]!=0)return;
+  addMotionCandidate(c,a,false);
+  uint b=k[i]>>16;if(b==0 || c[7]!=0)return;
+  addMotionCandidate(c,b,false);
+ }
+}
+void addPackedDirectionalV(inout uint c[8],uint4 k,float dist,float dir){
+ [unroll]for(int i=0;i<4;i++){
+  uint a=k[i]&65535;if(a==0 || c[7]!=0)return;
+  addDirectionalCandidate(c,a,motionVectors[a].y,dist,dir);
+  uint b=k[i]>>16;if(b==0 || c[7]!=0)return;
+  addDirectionalCandidate(c,b,motionVectors[b].y,dist,dir);
+ }
 }
 uint4 packCandidates(uint c[8]){return uint4(c[0]|(c[1]<<16),c[2]|(c[3]<<16),c[4]|(c[5]<<16),c[6]|(c[7]<<16));}
 [numthreads(8,8,1)] void dilateTagsH(uint3 id:SV_DispatchThreadID){
  if(id.x>=width || id.y>=height)return;
  uint c[8]={0,0,0,0,0,0,0,0};
  addMotionCandidate(c,motionTags[id.xy],true);
- for(int d=1;d<=MotionReach;d++){
+ for(int d=1;d<=MotionReach && c[7]==0;d++){
   int l=int(id.x)-d,r=int(id.x)+d;
-  if(l>=0)addMotionCandidate(c,motionTags[uint2(l,id.y)],false);
-  if(r<int(width))addMotionCandidate(c,motionTags[uint2(r,id.y)],false);
+  if(l>=0){uint tl=motionTags[uint2(l,id.y)];if(tl!=0)addDirectionalCandidate(c,tl,motionVectors[tl].x,float(d),-1.);}
+  if(r<int(width)){uint tr=motionTags[uint2(r,id.y)];if(tr!=0)addDirectionalCandidate(c,tr,motionVectors[tr].x,float(d),1.);}
  }
  motionCandidates[id.xy]=packCandidates(c);
 }
@@ -2012,10 +2140,10 @@ uint4 packCandidates(uint c[8]){return uint4(c[0]|(c[1]<<16),c[2]|(c[3]<<16),c[4
  uint c[8]={0,0,0,0,0,0,0,0};
  addMotionCandidate(c,motionTags[id.xy],true);
  addPackedCandidates(c,motionRows[id.xy]);
- for(int d=1;d<=MotionReach;d++){
+ for(int d=1;d<=MotionReach && c[7]==0;d++){
   int u=int(id.y)-d,v=int(id.y)+d;
-  if(u>=0)addPackedCandidates(c,motionRows[uint2(id.x,u)]);
-  if(v<int(height))addPackedCandidates(c,motionRows[uint2(id.x,v)]);
+  if(u>=0)addPackedDirectionalV(c,motionRows[uint2(id.x,u)],float(d),-1.);
+  if(v<int(height))addPackedDirectionalV(c,motionRows[uint2(id.x,v)],float(d),1.);
  }
  motionCandidates[id.xy]=packCandidates(c);
 }

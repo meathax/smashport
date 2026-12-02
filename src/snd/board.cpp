@@ -5,25 +5,30 @@
 #include "stv/snd/state_stream.hpp"
 
 #include "ymfm_opm.h"
+#include "ym_chip.hpp"
+#include "stv/snd/hifi.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <thread>
 
 namespace stv::snd {
 
 namespace {
 constexpr uint32_t kYmClock = 3579545;
 // Development trace: STV_SND_DBG=<from>,<to> (sound CPU cycles) prints timer activity.
-uint64_t g_dbg_from = ~0ull, g_dbg_to = 0;
+// Boards run on several threads (VoiceBank workers): a thread-safe one-time read.
+struct DbgRange {
+    unsigned long long from = ~0ull, to = 0;
+    DbgRange() { if (const char* e = std::getenv("STV_SND_DBG")) std::sscanf(e, "%llu,%llu", &from, &to); }
+};
 bool dbg_on(uint64_t cyc) {
-    static bool init = false;
-    if (!init) {
-        init = true;
-        if (const char* e = std::getenv("STV_SND_DBG")) std::sscanf(e, "%llu,%llu", (unsigned long long*)&g_dbg_from, (unsigned long long*)&g_dbg_to);
-    }
-    return cyc >= g_dbg_from && cyc <= g_dbg_to;
+    static const DbgRange range;
+    return cyc >= range.from && cyc <= range.to;
 }
 double tcyc(const Atto& t) { return double(t.sec) * 2e6 + double(t.as) / 5e11; }
 }
@@ -44,7 +49,10 @@ struct Board::YmIntf : public ymfm::ymfm_interface {
     void ymfm_sync_mode_write(uint8_t data) override { b.sync_now(kYmMode, data); }
     void ymfm_sync_check_interrupts() override {
         if (b.in_cpu) b.sync_now(kYmCheckIrq);
-        else m_engine->engine_check_interrupts();
+        else {
+            b.ym_log(kOpCheckIrq);
+            m_engine->engine_check_interrupts();
+        }
     }
     void ymfm_set_timer(uint32_t tnum, int32_t clocks) override {
         // emu_timer::adjust / enable(false): the timer leaves its old list position
@@ -56,28 +64,258 @@ struct Board::YmIntf : public ymfm::ymfm_interface {
     void ymfm_update_irq(bool asserted) override { b.pia_ca1_w(!asserted); }
     void ymfm_set_busy_end(uint32_t clocks) override { b.ym_busy_end = b.now() + from_ticks(clocks, kYmClock); }
     bool ymfm_is_busy() override { return b.now() < b.ym_busy_end; }
-    void timer_expired(uint32_t tnum) { m_engine->engine_timer_expired(tnum); }
-    void mode_write(uint8_t data) { m_engine->engine_mode_write(data); }
-    void check_interrupts() { m_engine->engine_check_interrupts(); }
+    void timer_expired(uint32_t tnum) {
+        b.ym_log(kOpTimer, tnum);
+        m_engine->engine_timer_expired(tnum);
+    }
+    void mode_write(uint8_t data) {
+        b.ym_log(kOpMode, data);
+        b.ym_catch_up_clocks();   // timer B's phase reads the clock counter
+        m_engine->engine_mode_write(data);
+    }
+    void check_interrupts() {
+        b.ym_log(kOpCheckIrq);
+        m_engine->engine_check_interrupts();
+    }
 };
+
+// Worker-side YM2151 that only produces samples. Its interface swallows every
+// external effect (timers, IRQ, busy, deferred mode writes): the control chip
+// owns those and logs each engine mutation here, in order, with the sample
+// position at which it happened, so this chip evolves exactly like the single
+// synchronous chip did.
+struct Board::YmAudio {
+    struct Op { uint64_t n; uint32_t a; YmOp op; };
+    struct Intf : ymfm::ymfm_interface {
+        void ymfm_sync_mode_write(uint8_t) override {}       // replayed from the log (kOpMode)
+        void ymfm_sync_check_interrupts() override {}        // replayed from the log (kOpCheckIrq)
+        void timer_expired(uint32_t t) { m_engine->engine_timer_expired(t); }
+        void mode_write(uint8_t d) { m_engine->engine_mode_write(d); }
+        void check_interrupts() { m_engine->engine_check_interrupts(); }
+    } intf;
+    YmChip chip{intf};
+    HiResFm* hires{};                           // worker thread only (handed over while idle)
+    uint64_t generated{};                       // worker thread only (while running)
+    std::vector<Op> staged;                     // caller thread only
+    uint64_t staged_samples{};                  // caller thread: samples requested since the last flush
+    std::mutex mu;
+    std::condition_variable work_cv, idle_cv;
+    std::vector<Op> pending;                    // guarded by mu
+    std::vector<int32_t> out;                   // guarded by mu: interleaved L/R samples
+    std::vector<float> out_hifi;                // guarded by mu: hi-res FM pairs, one per sample
+    bool busy{}, quit{};
+    std::thread worker;
+
+    YmAudio() { worker = std::thread([this] { loop(); }); }
+    ~YmAudio() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            quit = true;
+        }
+        work_cv.notify_one();
+        worker.join();
+    }
+    void flush() {
+        if (staged.empty()) return;
+        bool wake;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            wake = pending.empty() && !busy;
+            if (pending.empty()) pending.swap(staged);
+            else pending.insert(pending.end(), staged.begin(), staged.end());
+        }
+        staged.clear();
+        staged_samples = 0;
+        if (wake) work_cv.notify_one();
+    }
+    void wait_idle() {
+        flush();
+        std::unique_lock<std::mutex> lk(mu);
+        idle_cv.wait(lk, [&] { return pending.empty() && !busy; });
+    }
+    void loop() {
+        std::vector<Op> work;
+        std::vector<int32_t> made;
+        std::vector<float> made_hifi;
+        ymfm::ym2151::output_data o[64];
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                work_cv.wait(lk, [&] { return quit || !pending.empty(); });
+                if (pending.empty()) return;            // quit with nothing left
+                work.swap(pending);
+                busy = true;
+            }
+            for (const Op& op : work) {
+                switch (op.op) {
+                case kOpAdvance:
+                    while (generated < op.n) {
+                        // Hi-res FM observes the chip after every sample; same output.
+                        const uint32_t n = hires ? 1u : uint32_t(std::min<uint64_t>(op.n - generated, std::size(o)));
+                        chip.generate(o, n);
+                        if (hires) {
+                            float l, r;
+                            hires->capture(chip, l, r);
+                            made_hifi.push_back(l);
+                            made_hifi.push_back(r);
+                        }
+                        for (uint32_t i = 0; i < n; ++i) {
+                            made.push_back(o[i].data[0]);
+                            made.push_back(o[i].data[1]);
+                        }
+                        generated += n;
+                    }
+                    break;
+                case kOpWrite: chip.write(op.a >> 8, uint8_t(op.a)); break;
+                case kOpReset: chip.reset(); break;
+                case kOpTimer: intf.timer_expired(op.a); break;
+                case kOpMode: intf.mode_write(uint8_t(op.a)); break;
+                case kOpCheckIrq: intf.check_interrupts(); break;
+                case kOpSetCount: generated = op.n; break;
+                }
+            }
+            work.clear();
+            std::lock_guard<std::mutex> lk(mu);
+            if (out.empty()) out.swap(made);
+            else { out.insert(out.end(), made.begin(), made.end()); made.clear(); }
+            if (out_hifi.empty()) out_hifi.swap(made_hifi);
+            else { out_hifi.insert(out_hifi.end(), made_hifi.begin(), made_hifi.end()); made_hifi.clear(); }
+            busy = false;
+            if (pending.empty()) idle_cv.notify_all();
+        }
+    }
+};
+
+namespace {
+// fm_engine_base::save_restore order: m_env_counter (4 bytes), m_status,
+// m_clock_prescale, m_irq_mask, m_irq_state, m_timer_running[2], m_total_clocks.
+constexpr std::size_t kYmTotalClocksByte = 10;
+void add_unclocked(std::vector<uint8_t>& state, uint64_t samples) {
+    if (state.size() > kYmTotalClocksByte) state[kYmTotalClocksByte] = uint8_t(state[kYmTotalClocksByte] + samples);
+}
+}  // namespace
+
+void Board::ym_catch_up_clocks() {
+    if (ym_unclocked & 0xff) {
+        std::vector<uint8_t> registers;
+        ymfm::ymfm_saved_state save(registers, true);
+        ym->save_restore(save);
+        add_unclocked(registers, ym_unclocked);
+        ymfm::ymfm_saved_state restore(registers, false);
+        ym->save_restore(restore);   // also invalidates caches: this chip never generates
+    }
+    ym_unclocked = 0;
+}
+
+std::pair<uint8_t, uint8_t> Board::ym_clock_counters() {
+    ym_sync();
+    ym_catch_up_clocks();
+    std::vector<uint8_t> control, audio;
+    ymfm::ymfm_saved_state save_control(control, true);
+    ym->save_restore(save_control);
+    if (ya_) {
+        ymfm::ymfm_saved_state save_audio(audio, true);
+        ya_->chip.save_restore(save_audio);
+    } else {
+        audio = control;
+    }
+    return {control.at(kYmTotalClocksByte), audio.at(kYmTotalClocksByte)};
+}
+
+void Board::ym_log(YmOp op, uint32_t a, uint64_t n) {
+    if (!ya_) return;
+    ya_->staged.push_back(YmAudio::Op{n, a, op});
+    // Hand work over in small batches so synthesis overlaps the CPUs without a
+    // wake-up per register access.
+    if (ya_->staged_samples >= 256 || ya_->staged.size() >= 512) ya_->flush();
+}
+
+void Board::set_ym_async(bool on) {
+    if (on == ym_async()) return;
+    if (!on) {
+        ym_sync();
+        std::vector<uint8_t> registers;
+        ymfm::ymfm_saved_state save(registers, true), restore(registers, false);
+        ya_->chip.save_restore(save);     // the clocked state returns to the synchronous chip
+        ym->save_restore(restore);
+        ym_unclocked = 0;
+        ya_.reset();
+        return;
+    }
+    if (!ym_output) return;
+    auto a = std::make_unique<YmAudio>();
+    std::vector<uint8_t> registers;
+    ymfm::ymfm_saved_state save(registers, true), restore(registers, false);
+    ym->save_restore(save);               // the synchronous chip was clocked: it is the full state
+    add_unclocked(registers, ym_unclocked);
+    a->chip.save_restore(restore);
+    a->generated = ym_samples;            // the worker has not started any work yet
+    a->hires = hifi ? hires_.get() : nullptr;
+    ya_ = std::move(a);
+}
+
+void Board::ym_sync() {
+    if (!ya_) return;
+    ya_->wait_idle();
+    std::vector<int32_t> samples;
+    std::vector<float> hifi_samples;
+    {
+        std::lock_guard<std::mutex> lk(ya_->mu);
+        samples.swap(ya_->out);
+        hifi_samples.swap(ya_->out_hifi);
+    }
+    if (mixer)
+        for (std::size_t i = 0; i + 1 < samples.size(); i += 2) mixer->ym_sample(samples[i], samples[i + 1]);
+    if (hifi)
+        for (std::size_t i = 0; i + 1 < hifi_samples.size(); i += 2) hifi->fm_sample(hifi_samples[i], hifi_samples[i + 1]);
+}
+
+void Board::set_hifi(HiFiMixer* m) {
+    if (ya_) ya_->wait_idle();            // the worker may be capturing
+    hifi = m;
+    if (m) {
+        if (!hires_) hires_ = std::make_unique<HiResFm>();
+        hires_->reset();
+    } else {
+        hires_.reset();
+    }
+    if (ya_) {
+        std::lock_guard<std::mutex> lk(ya_->mu);
+        ya_->out_hifi.clear();
+        ya_->hires = hires_.get();
+    }
+}
+
+namespace {
+struct SharedTables {
+    std::array<std::array<Fn, 0x8000>, 6> rom{};
+    std::array<const Entry*, 0x800> ram{};
+    SharedTables() {
+        for (int p = 0; p < 6; ++p) {
+            const PageTable& pt = k_pages[p];
+            for (size_t i = 0; i < pt.count; ++i) {
+                const Entry& e = pt.entries[i];
+                if (e.pc >= 0x8000) rom[size_t(p)][e.pc - 0x8000] = e.fn;
+            }
+        }
+        const PageTable& rpt = k_pages[6];
+        for (size_t i = 0; i < rpt.count; ++i) {
+            const Entry& e = rpt.entries[i];
+            if (e.pc < 0x800) ram[e.pc] = &e;
+        }
+    }
+};
+const SharedTables& shared_tables() {
+    static const SharedTables t;
+    return t;
+}
+}  // namespace
 
 Board::Board() : region(0x90000, 0) {
     cpu.bd = this;
     ymi = std::make_unique<YmIntf>(*this);
-    ym = std::make_unique<ymfm::ym2151>(*ymi);
-    tables.resize(7);
-    for (int p = 0; p < 7; ++p) {
-        tables[p].assign(p == 6 ? 0x800 : 0x8000, nullptr);
-        const PageTable& pt = k_pages[p];
-        for (size_t i = 0; i < pt.count; ++i) {
-            const Entry& e = pt.entries[i];
-            if (p == 6) {
-                if (e.pc < 0x800) tables[p][e.pc] = e.fn;
-            } else if (e.pc >= 0x8000) {
-                tables[p][e.pc - 0x8000] = e.fn;
-            }
-        }
-    }
+    ym = std::make_unique<YmChip>(*ymi);
+    (void)shared_tables();
 }
 Board::~Board() = default;
 
@@ -109,8 +347,24 @@ void Board::copy_prediction_state(const Board& source) {
     ym_busy_end = source.ym_busy_end;
     std::vector<uint8_t> registers;
     ymfm::ymfm_saved_state save(registers, true), restore(registers, false);
-    source.ym->save_restore(save);
+    // An async source's control chip is never clocked: enough for a fork that
+    // discards its samples. A fork that keeps output needs the clocked chip.
+    if (source.ya_ && ym_output) {
+        const_cast<Board&>(source).ym_sync();
+        source.ya_->chip.save_restore(save);
+    } else {
+        source.ym->save_restore(save);
+        add_unclocked(registers, source.ym_unclocked);
+    }
     ym->save_restore(restore);
+    ym_unclocked = 0;
+    if (ya_) {
+        ym_sync();
+        ymfm::ymfm_saved_state again(registers, false);
+        ya_->chip.save_restore(again);
+        ya_->staged.push_back(YmAudio::Op{ym_samples, 0, kOpSetCount});
+        ya_->wait_idle();
+    }
 }
 
 namespace {
@@ -126,7 +380,13 @@ void Board::save_state(std::vector<uint8_t>& out) const {
     o.pod(uint8_t(fault.empty() ? 0 : 1));
     std::vector<uint8_t> registers;
     ymfm::ymfm_saved_state save(registers, true);
-    ym->save_restore(save);
+    if (ya_) {
+        const_cast<Board*>(this)->ym_sync();   // samples reach the mixer before the mixer is saved
+        ya_->chip.save_restore(save);
+    } else {
+        ym->save_restore(save);
+        add_unclocked(registers, ym_unclocked);
+    }
     o.vec(registers);
 }
 bool Board::load_state(const uint8_t*& p, const uint8_t* end) {
@@ -140,13 +400,21 @@ bool Board::load_state(const uint8_t*& p, const uint8_t* end) {
     uint64_t sq; bool ic; Atto cb; bool rh; uint8_t yr; Atto busy; uint8_t faulted;
     i.pod(sq); i.pod(ic); i.pod(cb); i.pod(rh); i.pod(yr); i.pod(busy); i.pod(faulted);
     std::vector<uint8_t> registers; i.vec(registers, 1u << 20);
-    if (!i.ok || faulted || pi < -1 || pi >= int(tables.size()) || bb > region.size()) return false;
+    if (!i.ok || faulted || pi < -1 || pi >= 6 || region.size() < 0x8000 || bb > region.size() - 0x8000) return false;
     cpu = c; cpu.bd = this; ram = r; std::memcpy(region.data() + kProtectFirst, protect, kProtectSize);
     bank = bk; bank_base = bb; page_index = pi; pia = pa; dac = d; halted = h; vector_pending = vp;
     stop = st; aborted = ab; cvsd = cv; ym_samples = ys; q = std::move(events); seq = sq; in_cpu = ic;
     cb_time = cb; reset_hit = rh; ym_reset_state = yr; ym_busy_end = busy; fault.clear();
     ymfm::ymfm_saved_state restore(registers, false);
     ym->save_restore(restore);
+    ym_unclocked = 0;
+    if (ya_) {
+        ym_sync();
+        ymfm::ymfm_saved_state again(registers, false);
+        ya_->chip.save_restore(again);
+        ya_->staged.push_back(YmAudio::Op{ym_samples, 0, kOpSetCount});
+        ya_->wait_idle();
+    }
     p = i.p;
     return true;
 }
@@ -186,11 +454,14 @@ void Board::power_on() {
     stop = false;
     in_cpu = false;
     cb_time = Atto{};
+    ym_log(kOpReset);
     ym->reset();                                  // ymfm_device_base::device_reset
     ym_samples = 0;
+    ym_log(kOpSetCount, 0, 0);
     cvsd = Hc55516{};
     // pia6821_device::device_reset: port A out 0xff, CA2 high (YM reset line released)
     if (mixer) mixer->dac(Atto{}, 0xff);
+    if (hifi) hifi->dac(Atto{}, 0xff);
     ym_reset_w(1);
     // m6809 device_reset
     cpu.cc |= 0x50;
@@ -374,6 +645,7 @@ void Board::write(uint16_t a, uint8_t v) {
     if (a < 0x4000) {
         if (ym_reset_state != 0) {
             ym_update(now());
+            ym_log(kOpWrite, ((a & 1u) << 8) | v);
             ym->write(a & 1, v);
         }
     } else if (a < 0x6000) {
@@ -382,9 +654,11 @@ void Board::write(uint16_t a, uint8_t v) {
         cvsd.clock_w(false);
         cvsd.digit_w(v & 1);
         if (mixer) mixer->cvsd(now(), cvsd.next_sample);
+        if (hifi) hifi->cvsd(now(), cvsd.next_sample);
     } else if (a < 0x7000) {                                          // cvsd_clock_set_w
         cvsd.clock_w(true);
         if (mixer) mixer->cvsd(now(), cvsd.next_sample);
+        if (hifi) hifi->cvsd(now(), cvsd.next_sample);
     } else if (a >= 0x7800) {
         set_bank(v);
     }
@@ -444,6 +718,7 @@ void Board::pia_send_out_a() {
     }
     dac = v;
     if (mixer) mixer->dac(now(), v);
+    if (hifi) hifi->dac(now(), v);
 }
 
 uint8_t Board::pia_read(int off) {
@@ -568,12 +843,29 @@ void Board::ym_update(const Atto& t) {
     if (t.sec == 0 && t.as == 0) return;
     const uint64_t last = sample_index(t, kYmRate);
     if (ym_samples > last) return;
-    if (!ym_output) { ym_samples = last + 1; return; }
+    if (!ym_output) {
+        ym_unclocked += last + 1 - ym_samples;
+        ym_samples = last + 1;
+        return;
+    }
+    if (ya_) {
+        ym_unclocked += last + 1 - ym_samples;   // the control chip does not generate
+        ya_->staged_samples += last + 1 - ym_samples;
+        ym_samples = last + 1;
+        ym_log(kOpAdvance, 0, ym_samples);
+        return;
+    }
     ymfm::ym2151::output_data o[64];
     while (ym_samples <= last) {
-        const uint32_t n = uint32_t(std::min<uint64_t>(last - ym_samples + 1, std::size(o)));
+        const bool hires = hifi && hires_;
+        const uint32_t n = hires ? 1u : uint32_t(std::min<uint64_t>(last - ym_samples + 1, std::size(o)));
         ym->generate(o, n);
         if (mixer) for (uint32_t i = 0; i < n; ++i) mixer->ym_sample(o[i].data[0], o[i].data[1]);
+        if (hires) {
+            float l, r;
+            hires_->capture(*ym, l, r);
+            hifi->fm_sample(l, r);
+        }
         ym_samples += n;
     }
 }
@@ -583,7 +875,10 @@ void Board::ym_reset_w(int state) {
     if (state != ym_reset_state) {
         ym_update(now());
         ym_reset_state = uint8_t(state);
-        if (state != 0) ym->reset();
+        if (state != 0) {
+            ym_log(kOpReset);
+            ym->reset();
+        }
     }
 }
 
@@ -666,23 +961,17 @@ bool Cpu::cwai_wait() {
 }
 
 Fn Board::lookup(uint16_t pc) {
+    const auto& st = shared_tables();
     if (pc < 0x2000) {
         const uint16_t a = pc & 0x7ff;
-        const PageTable& pt = k_pages[6];
-        Fn f = tables[6][a];
-        if (!f) return nullptr;
-        for (size_t i = 0; i < pt.count; ++i) {
-            if (pt.entries[i].pc == a) {
-                const Entry& e = pt.entries[i];
-                for (int k = 0; k < e.nchk; ++k)
-                    if (ram[(a + k) & 0x7ff] != e.chk[k]) return nullptr;
-                break;
-            }
-        }
-        return f;
+        const Entry* e = st.ram[a];
+        if (!e) return nullptr;
+        for (int k = 0; k < e->nchk; ++k)
+            if (ram[(a + k) & 0x7ff] != e->chk[k]) return nullptr;
+        return e->fn;
     }
-    if (pc < 0x8000 || page_index < 0) return nullptr;
-    return tables[page_index][pc - 0x8000];
+    if (pc < 0x8000 || page_index < 0 || page_index >= 6) return nullptr;
+    return st.rom[size_t(page_index)][pc - 0x8000];
 }
 
 void Board::run() {

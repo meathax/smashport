@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <deque>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -55,11 +57,14 @@ public:
 // ---------------------------------------------------------------- navigation
 // The Widescreen board is derived from the ruleset ("wide" + kWidescreenRuleset),
 // so a ruleset bump moves to a fresh board automatically; the Worker accepts
-// any "wideN" whose replay proof carries ruleset N. Ruleset 12 ("wide12": the
-// DOUBLE MONEY room re-rolls per floor and game) follows ruleset 11 ("wide11":
-// retail extra-man drops), which follows ruleset 10 ("wide10": money rooms,
-// later chaser, encore seasons) follows ruleset 9 ("wide9"), the
-// 29 November rebalance with weapons/power-ups spaced further apart ("wide8": the same without it). Retired "wide" (v1.0.0-v1.0.4), "wide2"
+// any "wideN" whose replay proof carries ruleset N. Ruleset 14 ("wide14": final
+// Widescreen balance pass — unlocked robot wave counts, higher crowd caps,
+// fixed 6-bar GETCNT variant ammo, progressive boss armor, tightened par and
+// skill bonuses) follows ruleset 13 ("wide13": 280 crazy.md catalogue variants),
+// ruleset 12 ("wide12": per-floor/game DOUBLE MONEY re-roll), ruleset 11
+// ("wide11": retail extra-man drops), ruleset 10 ("wide10": money rooms,
+// later chaser, encore seasons), ruleset 9 ("wide9": spaced pickups), and
+// "wide8". Retired "wide" (v1.0.0-v1.0.4), "wide2"
 // (v1.0.5-v1.0.8), "wide3" (crowd rebalance), "wide4" (always-on variants),
 // "wide5" (pressure rebalance), "wide6" (equal drops) and "wide7" (final
 // pressure pass, retail kill points) keep earlier scores.
@@ -77,7 +82,7 @@ inline constexpr LeaderboardBoardName kWidescreenBoard = widescreen_board_name(k
 // Build label sent with every submission. The Worker accepts scores only from
 // the release labels listed in its GAMES "versions" rule, so bump this with
 // each public release and add the new label there before publishing.
-inline constexpr const char* kLeaderboardClientVersion = "l8-player-1.0.9";
+inline constexpr const char* kLeaderboardClientVersion = "l8-player-1.0.10";
 inline constexpr const char* kLeaderboardBoards[2] = {"arcade", kWidescreenBoard.text};
 inline constexpr const char* kLeaderboardBoardLabels[2] = {"ARCADE  4:3", "WIDESCREEN  16:9"};
 inline constexpr const char* kLeaderboardPeriods[3] = {"all", "week", "day"};
@@ -181,6 +186,182 @@ inline std::string leaderboard_age_text(std::int64_t then, std::int64_t now) {
     return text;
 }
 
+// ---------------------------------------------------------------- board renderer
+// The leaderboard as a minimal game-show board in the style of the Options and Compendium
+// screens: marquee header, mode plates, period pills and a centred ranking list (medals for the
+// podium, a cyan stripe on the player's own row, a green dot on verified runs). Original port art.
+struct LeaderboardView {
+    int board = 0, period = 0, total = -1, top = 0, selected = 0;
+    bool configured = false, offline = false, loading = false, have_me = false, status_warn = false;
+    rl::lb::MyRank me;
+    std::string me_pid, status, pending;
+    std::int64_t now = 0;
+    std::function<const rl::lb::Row*(int)> row;   // null when the entry is not loaded
+};
+
+// Draws the board; returns how many ranking rows fit.
+inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* font, const LeaderboardView& v,
+                                  unsigned long long ms) {
+    auto fill = [&](int l, int t, int r, int b, COLORREF c) {
+        RECT box{l, t, r, b};
+        SetDCBrushColor(dc, c);
+        FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    };
+    HFONT gdi = nullptr;
+    int gdi_height = 0;
+    auto text = [&](RECT r, const std::string& s, bool large, COLORREF ink, COLORREF paper, UINT align = DT_LEFT) {
+        if (s.empty() || r.right <= r.left || r.bottom <= r.top) return;
+        if (font) { font->draw(dc, r, s, large, ink, paper, align); return; }
+        const int h = std::max(8, int(r.bottom - r.top));
+        if (!gdi || gdi_height != h) {
+            if (gdi) DeleteObject(gdi);
+            gdi = CreateFontW(-h, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                              CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Terminal");
+            gdi_height = h;
+        }
+        const HGDIOBJ old = SelectObject(dc, gdi);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, ink);
+        DrawTextA(dc, s.c_str(), int(s.size()), &r, align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        SelectObject(dc, old);
+    };
+    const COLORREF steel = RGB(84, 159, 158), dark = RGB(9, 21, 30), red = RGB(127, 26, 28), hot = RGB(170, 36, 34);
+    const COLORREF gold = RGB(255, 212, 78), white = RGB(236, 240, 232), ink = RGB(4, 8, 12), slate = RGB(18, 34, 46);
+    const COLORREF slate2 = RGB(22, 40, 54), dim = RGB(96, 112, 120), cyan = RGB(106, 204, 221);
+    const COLORREF bulb_on = RGB(255, 250, 220), bulb_off = RGB(200, 110, 30), silver = RGB(205, 214, 222);
+    const COLORREF bronze = RGB(214, 140, 76), mine = RGB(14, 70, 80), green = RGB(96, 208, 128);
+    const COLORREF pale = RGB(255, 240, 180), maroon = RGB(60, 10, 12);
+    auto medal_of = [&](int rank) { return rank == 1 ? gold : rank == 2 ? silver : bronze; };
+    const bool blink = ((ms / 450) & 1) != 0;
+
+    fill(0, 0, cw, ch, RGB(5, 9, 16));
+    // Board frame: centred, a shadow, steel rim, dark face.
+    const int bw = std::min(cw - 24, std::max(std::min(cw - 24, 560), cw * 70 / 100));
+    const int bh = std::min(ch - 24, std::max(std::min(ch - 24, 400), ch * 92 / 100));
+    const int x0 = (cw - bw) / 2, y0 = (ch - bh) / 2, x1 = x0 + bw, y1 = y0 + bh;
+    const int u = std::max(1, bh / 270);
+    fill(x0 + 3 * u, y0 + 3 * u, x1 + 3 * u, y1 + 3 * u, ink);
+    fill(x0, y0, x1, y1, steel);
+    fill(x0 + u, y0 + u, x1 - u, y1 - u, dark);
+
+    // Marquee header: chasing bulbs and the title between two trophies.
+    const int head = std::max(32, bh / 9);
+    fill(x0 + u, y0 + u, x1 - u, y0 + head, red);
+    fill(x0 + u, y0 + head, x1 - u, y0 + head + u, gold);
+    const int bulb = std::max(2, head / 11), step = bulb * 3, chase = int(ms / 110);
+    for (int i = 0, bx = x0 + 2 * u + bulb; bx < x1 - 2 * u - bulb; ++i, bx += step) {
+        fill(bx, y0 + u + bulb / 2, bx + bulb, y0 + u + bulb / 2 + bulb, (i + chase) % 3 == 0 ? bulb_on : bulb_off);
+        fill(bx, y0 + head - bulb - bulb / 2, bx + bulb, y0 + head - bulb / 2, (i + chase + 1) % 3 == 0 ? bulb_on : bulb_off);
+    }
+    const int title_l = x0 + bw / 6, title_r = x1 - bw / 6;
+    text({title_l, y0 + head / 4, title_r, y0 + head * 3 / 4}, "LEADERBOARDS", true, gold, red, DT_CENTER);
+    {
+        const int tsz = std::max(9, (head / 2) / 9 * 9), ty = y0 + (head - tsz) / 2;
+        draw_board_icon(dc, BoardIcon::Trophy, title_l - tsz, ty, tsz, gold, pale);
+        draw_board_icon(dc, BoardIcon::Trophy, title_r, ty, tsz, gold, pale);
+    }
+
+    const int m = std::max(6, bw / 50);
+    const int foot = std::max(18, bh / 16);
+    const int list_l = x0 + m * 2, list_r = x1 - m * 2;
+    int y = y0 + head + u + m;
+
+    // Mode plates.
+    const int tab_h = std::max(18, bh / 13), tab_w = (list_r - list_l - m) / 2;
+    for (int i = 0; i < 2; ++i) {
+        const int l = list_l + i * (tab_w + m), r = l + tab_w;
+        const bool on = i == v.board;
+        const COLORREF plate = on ? red : slate;
+        fill(l + u, y + u, r + u, y + tab_h + u, ink);
+        fill(l, y, r, y + tab_h, plate);
+        if (on) { fill(l, y, r, y + u, gold); fill(l, y + tab_h - u, r, y + tab_h, gold); }
+        text({l + m, y + tab_h / 5, r - m, y + tab_h * 4 / 5}, i ? "WIDESCREEN" : "ARCADE", true, on ? gold : dim, plate, DT_CENTER);
+    }
+    y += tab_h + m;
+
+    // Period pills.
+    const int pill_h = std::max(14, bh / 22), pill_w = (list_r - list_l - 2 * m) / 3;
+    for (int i = 0; i < 3; ++i) {
+        const int l = list_l + i * (pill_w + m), r = l + pill_w;
+        const bool on = i == v.period;
+        if (on) { fill(l, y, r, y + pill_h, cyan); fill(l + u, y + u, r - u, y + pill_h - u, mine); }
+        text({l + m, y + pill_h / 5, r - m, y + pill_h * 4 / 5}, kLeaderboardPeriodLabels[i], false, on ? white : dim,
+             on ? mine : dark, DT_CENTER);
+    }
+    y += pill_h + m;
+
+    // Ranking rows as plates: rank (medal on the podium), name, score.
+    const int bar_w = std::max(4, m / 3);
+    const int rows_r = list_r - bar_w - 2 * u, tw = rows_r - list_l;
+    const int rows_t = y, rows_b = y1 - foot - m;
+    const int row_h = std::max(14, std::min(bh / 15, (rows_b - rows_t) / 8));
+    const int gap = std::max(1, row_h / 8);
+    const int visible = std::max(1, (rows_b - rows_t + gap) / (row_h + gap));
+    const int count = std::max(0, v.total);
+    const int top = std::clamp(v.top, 0, std::max(0, count - visible));
+    const int c_rank_r = list_l + tw * 16 / 100, c_name = list_l + tw * 21 / 100, c_score_r = rows_r - m;
+    for (int k = 0; k < visible; ++k) {
+        const int index = top + k;
+        if (v.total >= 0 && index >= v.total) break;
+        const rl::lb::Row* r = v.row ? v.row(index) : nullptr;
+        const int t = rows_t + k * (row_h + gap), b = t + row_h;
+        const bool on = index == v.selected;
+        const bool own = r && !v.me_pid.empty() && r->pid == v.me_pid;
+        const COLORREF plate = on ? (blink ? hot : red) : (k & 1) ? slate2 : slate;
+        fill(list_l, t, rows_r, b, plate);
+        if (on) { fill(list_l, t, rows_r, t + u, gold); fill(list_l, b - u, rows_r, b, gold); }
+        if (own) fill(list_l, t, list_l + 3 * u, b, cyan);
+        const int tt = t + row_h / 6, tb = b - row_h / 6;
+        if (!r) {
+            text({c_name, tt, c_score_r, tb}, v.loading ? "..." : "-", false, dim, plate);
+            continue;
+        }
+        if (r->rank <= 3) {   // medal plate
+            const COLORREF medal = medal_of(r->rank), face = on ? maroon : ink;
+            const int ml = list_l + m, mr = c_rank_r;
+            fill(ml, t + u * 2, mr, b - u * 2, medal);
+            fill(ml + u, t + u * 3, mr - u, b - u * 3, face);
+            text({ml + u * 2, tt, mr - u * 2, tb}, std::to_string(r->rank), true, medal, face, DT_CENTER);
+        } else {
+            text({list_l + m, tt, c_rank_r, tb}, std::to_string(r->rank), false, on ? gold : dim, plate, DT_CENTER);
+        }
+        text({c_name, tt, c_name + tw * 11 / 100, tb}, r->name, true, on ? gold : own ? cyan : white, plate);
+        if (r->verified) {   // the server re-simulated this run's replay and the score matched
+            const int d = std::max(3, row_h / 6), dx = c_name + tw * 12 / 100, dy = (t + b) / 2;
+            fill(dx, dy - d / 2, dx + d, dy + d / 2 + 1, green);
+        }
+        text({c_name + tw * 36 / 100, tt, c_score_r, tb}, leaderboard_score_text(r->score), true,
+             on ? white : r->rank <= 3 ? medal_of(r->rank) : gold, plate, DT_RIGHT);
+    }
+    if (v.total == 0 || (v.total < 0 && !v.loading && v.offline)) {
+        const int mid = (rows_t + rows_b) / 2;
+        const int isz = std::max(9, (row_h * 2) / 9 * 9);
+        draw_board_icon(dc, BoardIcon::Trophy, (list_l + rows_r - isz) / 2, mid - isz - m, isz, gold, pale);
+        text({list_l, mid, rows_r, mid + row_h}, v.total == 0 ? (v.configured ? "BE THE FIRST!" : "NOT SET UP") : "OFFLINE",
+             true, gold, dark, DT_CENTER);
+    }
+    if (count > visible) {   // scroll track and thumb
+        const int bx0 = list_r - bar_w, bb = rows_t + visible * (row_h + gap) - gap;
+        fill(bx0, rows_t, list_r, bb, ink);
+        const int th = std::max(row_h, (bb - rows_t) * visible / count);
+        const int tp = rows_t + (bb - rows_t - th) * top / std::max(1, count - visible);
+        fill(bx0 + 1, tp, list_r - 1, tp + th, gold);
+    }
+
+    // Footer: the player's rank (or offline) on the left, prompts on the right.
+    fill(x0 + u, y1 - foot - u, x1 - u, y1 - u, ink);
+    fill(x0 + u, y1 - foot - u, x1 - u, y1 - foot, gold);
+    const int ft = y1 - foot + foot / 5, fb = y1 - foot / 5 - u;
+    std::string left;
+    COLORREF left_ink = cyan;
+    if (v.status_warn || (v.configured && v.offline)) { left = "OFFLINE"; left_ink = bronze; }
+    else if (v.have_me && v.me.found) left = "YOU  #" + std::to_string(v.me.rank);
+    text({x0 + m, ft, x0 + bw * 30 / 100, fb}, left, false, left_ink, ink);
+    text({x0 + bw * 30 / 100, ft, x1 - m, fb}, "{LR} MODE  {LB:Q}{RB:E} PERIOD  {Y:F} ME  {B} BACK", false, white, ink, DT_RIGHT);
+    if (gdi) DeleteObject(gdi);
+    return visible;
+}
+
 // ---------------------------------------------------------------- screen
 class GlobalLeaderboardScreen {
 public:
@@ -243,206 +424,52 @@ public:
               std::int64_t now) {
         if (cw < 160 || ch < 120) return;
         const std::string board = kLeaderboardBoards[nav.board], period = kLeaderboardPeriods[nav.period];
-        const COLORREF navy = RGB(12, 16, 26), panel = RGB(17, 23, 36), line = RGB(36, 48, 66),
-                       red = RGB(127, 26, 28), gold = RGB(255, 212, 78), steel = RGB(106, 204, 221),
-                       white = RGB(226, 232, 230), dim = RGB(122, 134, 150), mine = RGB(18, 64, 74),
-                       silver = RGB(205, 214, 222), bronze = RGB(214, 140, 76);
-        auto fill = [&](int l, int t, int r, int b, COLORREF c) {
-            RECT box{l, t, r, b};
-            SetDCBrushColor(dc, c);
-            FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        };
-        HFONT gdi = nullptr;
-        int gdi_height = 0;
-        auto text = [&](RECT r, const std::string& s, bool large, COLORREF ink, COLORREF paper, UINT align) {
-            if (s.empty() || r.right <= r.left || r.bottom <= r.top) return;
-            if (font) { font->draw(dc, r, s, large, ink, paper, align); return; }
-            const int h = std::max(8, int(r.bottom - r.top));
-            if (!gdi || gdi_height != h) {
-                if (gdi) DeleteObject(gdi);
-                gdi = CreateFontW(-h, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                  CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Terminal");
-                gdi_height = h;
-            }
-            const HGDIOBJ old = SelectObject(dc, gdi);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, ink);
-            DrawTextA(dc, s.c_str(), int(s.size()), &r, align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-            SelectObject(dc, old);
-        };
-
-        fill(0, 0, cw, ch, navy);
-        const int margin = std::max(10, cw / 48);
-        const int pw = std::min(cw - 2 * margin, std::max(320, ch * 3 / 2));
-        const int ph = ch - 2 * margin;
-        const int px = (cw - pw) / 2, py = margin;
-        const int unit = std::max(1, ph / 260);
-        fill(px + 3 * unit, py + 3 * unit, px + pw + 3 * unit, py + ph + 3 * unit, RGB(4, 6, 10));
-        fill(px, py, px + pw, py + ph, red);
-        fill(px + 2 * unit, py + 2 * unit, px + pw - 2 * unit, py + ph - 2 * unit, gold);
-        fill(px + 3 * unit, py + 3 * unit, px + pw - 3 * unit, py + ph - 3 * unit, panel);
-        const int in_l = px + 3 * unit, in_r = px + pw - 3 * unit;
-        const int pad = std::max(6, pw / 40);
-
-        // Title bar.
-        const int head_h = ph * 10 / 100;
-        int y = py + 3 * unit;
-        fill(in_l, y, in_r, y + head_h, red);
-        text({in_l + pad, y + head_h / 6, in_r - pad, y + head_h * 5 / 6}, "GLOBAL LEADERBOARDS", true, gold, red, DT_CENTER);
-        y += head_h + ph / 60;
-
-        // Board tabs.
-        const int tab_h = ph * 7 / 100;
-        const int tab_w = (in_r - in_l - 2 * pad - pad / 2) / 2;
-        for (int i = 0; i < 2; ++i) {
-            const int l = in_l + pad + i * (tab_w + pad / 2);
-            const bool on = i == nav.board;
-            fill(l, y, l + tab_w, y + tab_h, on ? gold : line);
-            fill(l + unit, y + unit, l + tab_w - unit, y + tab_h - (on ? 0 : unit), on ? red : panel);
-            text({l + pad / 2, y + tab_h / 5, l + tab_w - pad / 2, y + tab_h * 4 / 5}, kLeaderboardBoardLabels[i],
-                 true, on ? gold : dim, on ? red : panel, DT_CENTER);
-        }
-        y += tab_h;
-        fill(in_l + pad, y, in_r - pad, y + unit, gold);
-        y += ph / 70;
-
-        // Period chips.
-        const int chip_h = ph * 5 / 100;
-        const int chip_w = (in_r - in_l - 2 * pad) / 3;
-        for (int i = 0; i < 3; ++i) {
-            const int l = in_l + pad + i * chip_w;
-            const bool on = i == nav.period;
-            if (on) { fill(l + pad / 3, y, l + chip_w - pad / 3, y + chip_h, steel);
-                      fill(l + pad / 3 + unit, y + unit, l + chip_w - pad / 3 - unit, y + chip_h - unit, mine); }
-            text({l + pad / 2, y + chip_h / 5, l + chip_w - pad / 2, y + chip_h * 4 / 5}, kLeaderboardPeriodLabels[i],
-                 false, on ? white : dim, on ? mine : panel, DT_CENTER);
-        }
-        y += chip_h + ph / 70;
-
-        // Your standing.
-        const int card_h = ph * 6 / 100;
-        rl::lb::MyRank me;
-        const bool have_me = client.rank(board, period, me);
-        fill(in_l + pad, y, in_r - pad, y + card_h, line);
-        fill(in_l + pad + unit, y + unit, in_r - pad - unit, y + card_h - unit, RGB(22, 30, 46));
-        std::string standing;
-        if (!client.configured()) standing = "ONLINE RANKINGS ARE NOT SET UP IN THIS BUILD";
-        else if (!have_me) standing = client.offline() ? "YOUR RANK   OFFLINE" : "YOUR RANK   ...";
-        else if (!me.found) standing = "YOUR RANK   NO SCORE YET  -  ENTER YOUR INITIALS TO RANK";
-        else standing = "YOUR RANK   #" + std::to_string(me.rank) + " OF " + std::to_string(me.total) +
-                        "     " + leaderboard_score_text(me.score) + "   " + me.name;
-        text({in_l + 2 * pad, y + card_h / 4, in_r - 2 * pad, y + card_h * 3 / 4}, standing, false,
-             have_me && me.found ? gold : white, RGB(22, 30, 46), DT_LEFT);
-        y += card_h + ph / 70;
-
-        // Table.
-        const int footer_h = ph * 11 / 100;
-        const int col_h = ph * 45 / 1000;
-        const int table_l = in_l + pad, table_r = in_r - pad - std::max(5, 3 * unit) - unit * 2;
-        const int tw = table_r - table_l;
-        const int c_rank = table_l + tw * 2 / 100, c_name = table_l + tw * 18 / 100,
-                  c_score_r = table_l + tw * 72 / 100, c_date = table_l + tw * 76 / 100;
-        fill(table_l, y, table_r, y + col_h, RGB(28, 38, 56));
-        auto col = [&](int l, int r, const char* s, UINT align) {
-            text({l, y + col_h / 5, r, y + col_h * 4 / 5}, s, false, steel, RGB(28, 38, 56), align);
-        };
-        col(c_rank, c_name, "RANK", DT_LEFT);
-        col(c_name, c_score_r - tw * 22 / 100, "PLAYER", DT_LEFT);
-        col(c_score_r - tw * 26 / 100, c_score_r, "SCORE", DT_RIGHT);
-        col(c_date, table_r - pad / 2, "WHEN", DT_LEFT);
-        y += col_h;
-        const int rows_top = y, rows_bottom = py + ph - 3 * unit - footer_h;
-        const int row_h = std::max(12, ph / 24);
-        nav.visible = std::max(1, (rows_bottom - rows_top) / row_h);
-        nav.clamp();
-
-        const int size = client.page_size();
-        const std::string me_pid = client.pid();
+        LeaderboardView v;
+        v.board = nav.board; v.period = nav.period; v.total = nav.total; v.top = nav.top; v.selected = nav.selected;
+        v.configured = client.configured();
+        v.offline = client.offline();
+        v.have_me = client.rank(board, period, v.me);
+        v.now = now;
+        v.me_pid = client.pid();
+        const int size = std::max(1, client.page_size());
+        // Rows come from the cached pages; the fetch time is taken from the first page shown.
+        std::deque<rl::lb::Page> pages;   // stable addresses for returned rows
+        std::vector<int> page_offsets;
         std::int64_t fetched = 0;
-        rl::lb::Page cached;
-        int cached_offset = -1;
-        bool any_loading = false;
-        for (int i = 0; i < nav.visible; ++i) {
-            const int index = nav.top + i;
-            if (nav.total >= 0 && index >= nav.total) break;
+        auto page_for = [&](int offset) -> const rl::lb::Page* {
+            for (std::size_t i = 0; i < page_offsets.size(); ++i)
+                if (page_offsets[i] == offset) return pages[i].rows.empty() ? nullptr : &pages[i];
+            rl::lb::Page p;
+            std::int64_t when = 0;
+            if (!client.page(board, period, offset, p, &when)) p.rows.clear();
+            else if (!offset || !fetched) fetched = when;
+            if (client.loading(board, period, offset)) v.loading = true;
+            page_offsets.push_back(offset);
+            pages.push_back(std::move(p));
+            return pages.back().rows.empty() ? nullptr : &pages.back();
+        };
+        v.row = [&](int index) -> const rl::lb::Row* {
             const int offset = (index / size) * size;
-            if (offset != cached_offset) {
-                std::int64_t when = 0;
-                if (!client.page(board, period, offset, cached, &when)) cached.rows.clear();
-                else if (!offset || !fetched) fetched = when;
-                cached_offset = offset;
-                any_loading = any_loading || client.loading(board, period, offset);
-            }
-            const int r_top = rows_top + i * row_h;
-            const bool selected = index == nav.selected;
-            const rl::lb::Row* row = nullptr;
+            const rl::lb::Page* p = page_for(offset);
             const int local = index - offset;
-            if (local >= 0 && local < int(cached.rows.size())) row = &cached.rows[local];
-            const bool own = row && row->pid == me_pid;
-            COLORREF bg = selected ? red : own ? mine : (i & 1) ? RGB(20, 27, 41) : panel;
-            fill(table_l, r_top, table_r, r_top + row_h - unit, bg);
-            if (selected) fill(table_l, r_top, table_l + 3 * unit, r_top + row_h - unit, gold);
-            const int t = r_top + row_h / 6, b = r_top + row_h * 5 / 6 - unit;
-            if (!row) {
-                text({c_name, t, c_score_r, b}, any_loading ? "LOADING ..." : "- - -", false, dim, bg, DT_LEFT);
-                continue;
-            }
-            const COLORREF medal = row->rank == 1 ? gold : row->rank == 2 ? silver : row->rank == 3 ? bronze : white;
-            if (row->rank <= 3) fill(c_rank - 1, t + unit, c_rank + 2 * unit, b - unit, medal);
-            text({c_rank + 7 * unit, t, c_name - pad / 2, b}, std::to_string(row->rank), row->rank <= 3,
-                 row->rank <= 3 ? medal : selected ? gold : white, bg, DT_LEFT);
-            text({c_name, t, c_score_r - tw * 28 / 100, b}, row->name, true, selected ? gold : own ? steel : white, bg, DT_LEFT);
-            if (own) text({c_score_r - tw * 27 / 100, t + row_h / 10, c_score_r - tw * 21 / 100, b - row_h / 10},
-                          "YOU", false, steel, bg, DT_LEFT);
-            if (row->verified) {   // the server re-simulated this run's replay and the score matched
-                const int name_r = c_score_r - tw * 28 / 100;
-                text({c_name + (name_r - c_name) * 52 / 100, t + row_h / 10, name_r, b - row_h / 10},
-                     "VERIFIED", false, RGB(96, 208, 128), bg, DT_RIGHT);
-            }
-            text({c_score_r - tw * 22 / 100, t, c_score_r, b}, leaderboard_score_text(row->score), true,
-                 selected ? gold : white, bg, DT_RIGHT);
-            text({c_date, t, table_r - pad / 2, b}, leaderboard_age_text(row->ts, now), false, dim, bg, DT_LEFT);
+            return p && local >= 0 && local < int(p->rows.size()) ? &p->rows[std::size_t(local)] : nullptr;
+        };
+        // Touch the visible window first so loading/fetched are known for the status line.
+        for (int i = 0; i < std::max(1, nav.visible); ++i) {
+            if (nav.total >= 0 && nav.top + i >= nav.total) break;
+            (void)v.row(nav.top + i);
         }
-        if (nav.total == 0) {
-            const int mid = (rows_top + rows_bottom) / 2;
-            text({table_l, mid - row_h, table_r, mid + row_h}, client.configured() ? "NO SCORES YET  -  BE THE FIRST!"
-                                                                                   : "LEADERBOARD SERVER NOT CONFIGURED",
-                 true, gold, panel, DT_CENTER);
-        } else if (nav.total < 0 && !any_loading && client.offline()) {
-            const int mid = (rows_top + rows_bottom) / 2;
-            text({table_l, mid - row_h, table_r, mid + row_h}, "OFFLINE  -  NO SAVED RANKINGS YET", true, gold, panel, DT_CENTER);
-        }
-
-        // Scrollbar.
-        if (nav.total > nav.visible) {
-            const int sl = table_r + unit * 2, sr = sl + std::max(5, 3 * unit);
-            const int track = rows_bottom - rows_top;
-            fill(sl, rows_top, sr, rows_bottom, line);
-            const int thumb = std::max(row_h, track * nav.visible / nav.total);
-            const int pos = rows_top + (track - thumb) * nav.top / std::max(1, nav.total - nav.visible);
-            fill(sl, pos, sr, pos + thumb, steel);
-        }
-
-        // Footer: status and controls.
-        const int fy = rows_bottom + ph / 80;
-        const int fl = (footer_h - ph / 80) / 2;
-        std::string status;
-        COLORREF status_ink = steel;
-        if (!client.configured()) { status = "OFFLINE BUILD"; status_ink = dim; }
-        else if (any_loading) status = "UPDATING ...";
-        else if (client.offline()) {
-            status = fetched ? "OFFLINE  -  SHOWING RANKINGS FROM " + leaderboard_age_text(fetched, now) : "OFFLINE";
-            status_ink = bronze;
-        } else if (!client.last_error().empty()) { status = client.last_error(); status_ink = bronze; }
-        else if (fetched) status = "ONLINE  -  UPDATED " + leaderboard_age_text(fetched, now);
-        if (nav.total > 0) status += "      " + std::to_string(nav.selected + 1) + " / " + std::to_string(nav.total);
+        if (!v.configured) { v.status = "OFFLINE BUILD"; v.status_warn = true; }
+        else if (v.loading) v.status = "UPDATING ...";
+        else if (v.offline) {
+            v.status = fetched ? "OFFLINE  -  RANKINGS FROM " + leaderboard_age_text(fetched, now) : "OFFLINE";
+            v.status_warn = true;
+        } else if (!client.last_error().empty()) { v.status = client.last_error(); v.status_warn = true; }
+        else if (fetched) v.status = "ONLINE  -  UPDATED " + leaderboard_age_text(fetched, now);
         if (const auto waiting = client.pending())
-            status += "      " + std::to_string(waiting) + (waiting == 1 ? " SCORE" : " SCORES") + " WAITING TO UPLOAD";
-        text({in_l + pad, fy + fl / 8, in_r - pad, fy + fl * 3 / 4}, status, false, status_ink, panel, DT_LEFT);
-        text({in_l + pad, fy + fl + fl / 8, in_r - pad, fy + fl + fl * 5 / 8},
-             "{LR} MODE   {LB:Q}{RB:E} PERIOD   {LT:PGUP}{RT:PGDN} PAGE   {Y:F} FIND ME   {X:R} REFRESH   {B} BACK",
-             false, dim, panel, DT_CENTER);
-        if (gdi) DeleteObject(gdi);
+            v.pending = std::to_string(waiting) + (waiting == 1 ? " SCORE" : " SCORES") + " WAITING TO UPLOAD";
+        nav.visible = draw_leaderboard_board(dc, cw, ch, font, v, GetTickCount64());
+        nav.clamp();
     }
 
 private:

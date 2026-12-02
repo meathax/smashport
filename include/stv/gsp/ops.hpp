@@ -1,5 +1,6 @@
 #pragma once
 // Helpers used by generated L8 translation units (tools/gsp2cpp/emit.py).
+#include <bit>
 #include "stv/gsp/machine.hpp"
 
 namespace stv::gsp {

@@ -583,12 +583,24 @@ bool apply_enhanced(Machine& m, int widen) {
                 const bool left = x < 196;
                 const auto wall = std::find_if(original.begin(), original.end(), [&](const B& o) {
                     return o.y == 0 && o.w == 40 && o.ht == 46 && o.x == (left ? 52 : 299); });
-                const int gap = left ? wl : wr, gx = left ? x + bw : x + wl;
+                // The face images carry fully transparent columns on their
+                // doorway side (hidden under the gate blocks at 4:3). Run the
+                // masonry under them, or the backdrop shows as a vertical bar.
+                int pad = 0;
+                for (; pad < bw / 4; ++pad) {
+                    const int col = left ? bw - 1 - pad : pad;
+                    bool empty = true;
+                    // Wall-body rows only: the foot rows carry floor shadow.
+                    for (int yy = 8; yy < 32 && empty; ++yy) empty = pixel(b, col, yy) == 0;
+                    if (!empty) break;
+                }
+                const int gap = (left ? wl : wr) + pad, gx = left ? x + bw - pad : x + wl;
                 if (wall != original.end()) {
                     B dest = *wall;
                     dest.x = u16(gx);
                     const B src = *wall;
-                    materialize(dest, gap, src.ht, [&](int dx, int yy) { return pixel(src, 4 + dx % 32, yy); });
+                    const int phase = left ? 32 - pad % 32 : 0;
+                    materialize(dest, gap, src.ht, [&](int dx, int yy) { return pixel(src, 4 + (dx + phase) % 32, yy); });
                 }
                 move(b, left ? 0 : widen);
             } else if ((hdrs == 0xfff82400u || hdrs == 0xfff8c050u) &&
@@ -1051,6 +1063,7 @@ bool apply_enhanced(Machine& m, int widen) {
         const bool robot=base==0xffe13018u || base==0xffe12f58u;
         const bool squad=base==0xffe13178u || base==0xffe130d8u;
         const bool opening_grunt=base==0xffe12d80u, late_grunt=base==0xffe132c8u;
+        const bool orb=base==0xffe12e98u;
         for (u32 i=0; i<values.size(); ++i) {
             const u32 address=base+i*8, aligned=address&~15u;
             const unsigned shift=(address&8u);
@@ -1059,15 +1072,22 @@ bool apply_enhanced(Machine& m, int widen) {
                 m.fault("widescreen population table mismatch",address);
                 m.stop=true; return false;
             }
-            // The admission cap, not the release timer, sets the crowd in most
-            // rooms (tools/balance/widescreen_balance_model.py). Robot and
-            // Galaga squads get 225% of the slots, circuit-3 grunts 200%,
-            // circuit-1 grunts 180% (rounded to nearest; a gang can overshoot
-            // the cap once), orbs and heavy shooters 150% (rounded up).
-            const unsigned scaled=robot||squad?(9u*original+2u)/4u:
-                                  late_grunt?2u*original:
-                                  opening_grunt?(9u*original+2u)/5u:(3u*original+1u)/2u;
-            const u8 count=original<=2?original:u8(std::min(120u,scaled));
+            // Ruleset 14 admission caps (tools/balance/widescreen_balance_model.py):
+            // high concurrent crowd caps sized for the 300-item arsenal while
+            // staying safely below the 240-process pool (with variant reserve)
+            // and signed-byte ceiling after +6 operator GRUNTMOD.
+            // Robots 275% (max 88), Galaga squads 275% (max 80), circuit-3
+            // grunts 260% (max 88), circuit-1 grunts 220% (max 84), orbs 180%
+            // (max 50), circuit-1 Mr. Shrapnel 180% (max 20; C2/C3 MAXFAT=8).
+            const unsigned scaled=robot||squad?(11u*original+2u)/4u:
+                                  late_grunt?(13u*original+2u)/5u:
+                                  opening_grunt?(11u*original+2u)/5u:
+                                  (9u*original+2u)/5u;
+            const unsigned cap=robot||late_grunt?88u:
+                               opening_grunt?84u:
+                               squad?80u:
+                               orb?50u:20u;
+            const u8 count=original<=2?original:u8(std::min(cap,scaled));
             r.w(aligned)=u16((r.w(aligned)&~(0xffu<<shift))|(u16(count)<<shift));
         }
     }
@@ -1301,7 +1321,7 @@ bool prize_room(u32 c, u32 w) { return (c == 0 && w == 5) || (c > 0 && (w == 12 
 u32 money_target(Machine& m, u32 circuit, u32 season) {
     auto score = [&](u32 data) {
         const u32 a = data + kPScore;
-        return u64(bcd_to_u32(u32(m.rw(a)) | (u32(m.rw(a + 2)) << 16)));
+        return u64(bcd_to_u32(rlong(m, a)));
     };
     u64 x = m.frame_number * 0x9e3779b97f4a7c15ull;
     x ^= (u64(circuit) + 1) * 0xbf58476d1ce4e5b9ull;
@@ -1316,7 +1336,7 @@ u32 money_target(Machine& m, u32 circuit, u32 season) {
 }  // namespace
 
 u32 enhanced_chain_bonus(unsigned kills) {
-    return kills < 10 ? 0 : u32_to_bcd(std::min(5000u, 100u * (kills - 9)));
+    return kills < 10 ? 0 : u32_to_bcd(std::min(25000u, 200u * (kills - 9)));
 }
 
 u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data) {
@@ -1330,7 +1350,9 @@ u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data) {
     }
     if (rb(m, 0x010de430u)) return amount_bcd;   // boss active: retail award
     const u32 v = bcd_to_u32(amount_bcd);
-    const u32 paid = m.rw(kStatus) == 3 ? v / 3 : v * 2 / 5;
+    // Ruleset 14: 30% solo, 25% co-op (where retail SCRADD2 doubles kills) aligns
+    // full-run score extra lives with retail Smash TV (~14.6 score 1UPs).
+    const u32 paid = m.rw(kStatus) == 3 ? v / 4 : v * 3 / 10;
     return u32_to_bcd(enhanced_money_room(m) ? paid * 2 : paid);
 }
 
@@ -1389,14 +1411,22 @@ void enhanced_wave_start(Machine& m) {
         const u32 rec = kWaveRam + r * 96;
         const u16 type = m.rw(rec);
         if (!type) break;
-        if (type != 6 && type != 10 && type != 2) continue;   // grunts, robots, orbs
+        const bool ordinary = type == 6 || type == 10 || type == 2;   // grunts, robots, orbs
+        const bool specialist = type == 3 || type == 4;               // tanks, Mr. Shrapnel
+        if (!ordinary && !specialist) continue;
         u32 n = m.rw(rec + 16);
-        if (coop || season) {   // co-op x1.3, each encore season +20%
-            n = n * (coop ? 13u : 10u) / 10 * (10 + 2 * season) / 10;
-            n = std::min<u32>(n, type == 10 ? 1023u : 0x7fffu);
+        if (coop || season) {
+            // Ruleset 14: co-op scales ordinary waves x1.45 and tanks/Shrapnel
+            // x1.25; each encore season adds +20%. ROBOTS.ASM:929 is widened to
+            // 0x7fff in Widescreen so robots scale cleanly past 1023.
+            const u32 num = coop ? (ordinary ? 29u : 25u) : 20u;
+            n = n * num / 20u * (10u + 2u * season) / 10u;
+            n = std::min<u32>(n, 0x7fffu);
             m.ww(rec + 16, u16(n));
         }
-        budget += n;
+        // Weighted room budget for the par timer: grunts/robots 1, orbs 2,
+        // Mr. Shrapnel 8, tanks 15 (keeps specialist showcase rooms fair).
+        budget += type == 2 ? n * 2u : type == 4 ? n * 8u : type == 3 ? n * 15u : n;
     }
     auto& k = m.skill;
     k.room_budget = budget;
@@ -1410,7 +1440,9 @@ void enhanced_wave_start(Machine& m) {
 void enhanced_room_clear(Machine& m) {
     auto& k = m.skill;
     if (!m.enhanced || !k.room_start) return;
-    const u64 elapsed = m.frame_number - k.room_start, par = 1800 + u64(k.room_budget) * 12;
+    const bool coop = m.rw(kStatus) == 3;
+    const u64 elapsed = m.frame_number - k.room_start;
+    const u64 par = coop ? (750 + u64(k.room_budget) * 5 / 2) : (900 + u64(k.room_budget) * 4);
     const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u) + 1;
     auto& r = m.score_report;
     for (int p = 0; p < 2; ++p) {
@@ -1420,9 +1452,9 @@ void enhanced_room_clear(Machine& m) {
         const unsigned start = k.room_lives[i];
         const u16 lives = m.rw(player_data_of(p) + kPLives);
         if (!start || !lives) continue;
-        if (std::min<u16>(lives, 254) + 1u >= start) r.nodeath[i] = 5000 * circuit;
-        if (elapsed * 4 <= par * 3) r.fast[i] = 10000 * circuit;
-        else if (elapsed <= par) r.fast[i] = 5000 * circuit;
+        if (std::min<u16>(lives, 254) + 1u >= start) r.nodeath[i] = 15000 * circuit;
+        if (elapsed * 4 <= par * 3) r.fast[i] = 25000 * circuit;
+        else if (elapsed <= par) r.fast[i] = 12500 * circuit;
         add_score(m, p, u32_to_bcd(r.nodeath[i] + r.fast[i]));
     }
     r.clear_frame = m.frame_number ? m.frame_number : 1;

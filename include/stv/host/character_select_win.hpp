@@ -1,5 +1,5 @@
 #pragma once
-// OPTIONS > CHARACTER: pick each player's contestant and style, game-show style.
+// MAIN MENU > CHARACTER: pick each player's contestant and style, game-show style.
 // A 320x180 pixel stage (integer-scaled): rotating studio sunburst, chasing marquee
 // bulbs, two spotlit podiums with each player's contestant running a full 8-way turntable
 // and cycling through the six weapons, a cast strip, and arcade-font name plates on top.
@@ -24,43 +24,51 @@ namespace stv::host {
 
 class CharacterSelect {
 public:
-    enum Row { P1Char, P1Style, P2Char, P2Style, Done, RowCount };
     static constexpr int kW = 320, kH = 180;
 
-    void open() { open_ = true; row_ = P1Char; opened_ = 0; }
+    void open() { open_ = true; active_ = 0; locked_ = {false, false}; opened_ = 0; }
     void close() { open_ = false; }
     bool is_open() const { return open_; }
 
+    // Controls (pad -> host key): LB/RB (Q/E, TAB) switch the player being edited, LEFT/RIGHT
+    // change that player's contestant, LT/RT (PGUP/PGDN) change the style, A (ENTER) locks the
+    // pick in, X (D) is DONE, B (ESC) backs out. UP/DOWN do nothing here.
     // Returns true when a player's character or style changed (the host saves settings).
     bool key(WPARAM wp, std::array<int, 2>& chr, std::array<int, 2>& style, unsigned long long ms) {
-        auto usable = [&](int r) { return r == Done || r == P1Char || r == P2Char ||
-                                          character::has_styles(chr[std::size_t(r == P2Style)]); };
-        auto move = [&](int d) { do row_ = (row_ + d + RowCount) % RowCount; while (!usable(row_)); };
+        const std::size_t p = std::size_t(active_);
+        const int n = int(outfit::kOutfits.size());
         bool changed = false;
-        auto change = [&](int d) {
-            if (row_ == Done) return;
-            const std::size_t p = (row_ == P2Char || row_ == P2Style) ? 1u : 0u;
-            if (row_ == P1Char || row_ == P2Char) {
-                chr[p] = character::cycle(chr[p], d);
-                swap_ms_[p] = ms ? ms : 1;
-                turn_[p] = 0;
-            } else {
-                style[p] = (std::clamp(style[p], 0, int(outfit::kOutfits.size()) - 1) + (d < 0 ? int(outfit::kOutfits.size()) - 1 : 1))
-                           % int(outfit::kOutfits.size());
-                style_ms_[p] = ms ? ms : 1;
-            }
-            changed = true;
-        };
         switch (wp) {
-        case VK_UP: move(-1); break;
-        case VK_DOWN: move(1); break;
-        case VK_LEFT: change(-1); break;
-        case VK_RIGHT: change(1); break;
-        case VK_RETURN: if (row_ == Done) open_ = false; else change(1); break;
-        case VK_ESCAPE: case VK_BACK: open_ = false; break;
+        case 'Q': case 'E': case VK_TAB: active_ ^= 1; break;
+        case VK_LEFT: case VK_RIGHT:
+            chr[p] = character::cycle(chr[p], wp == VK_LEFT ? -1 : 1);
+            swap_ms_[p] = ms ? ms : 1;
+            locked_[p] = false;
+            changed = true;
+            break;
+        case VK_UP: case VK_DOWN:
+            for (int step = 0; step < 5; ++step)
+                chr[p] = character::cycle(chr[p], wp == VK_UP ? -1 : 1);
+            swap_ms_[p] = ms ? ms : 1;
+            locked_[p] = false;
+            changed = true;
+            break;
+        case VK_PRIOR: case VK_NEXT:
+            if (!character::has_styles(chr[p])) break;
+            style[p] = (std::clamp(style[p], 0, n - 1) + (wp == VK_PRIOR ? n - 1 : 1)) % n;
+            style_ms_[p] = ms ? ms : 1;
+            locked_[p] = false;
+            changed = true;
+            break;
+        case VK_RETURN: case VK_SPACE:
+            if (locked_[p]) break;
+            locked_[p] = true;
+            lock_ms_[p] = swap_ms_[p] = ms ? ms : 1;   // the swap ring doubles as the lock flash
+            if (!locked_[p ^ 1]) active_ ^= 1;   // hand over to the other player
+            break;
+        case 'X': case 'D': case VK_ESCAPE: case VK_BACK: open_ = false; break;
         default: break;
         }
-        if (!usable(row_)) move(1);
         return changed;
     }
 
@@ -248,31 +256,59 @@ private:
         }
     }
 
-    // ---- cast strips: under each podium, that player's roster with their pick framed
+    // ---- cast strip: full-width shared arcade roster centered under both podiums.
+    // Fits up to 16 characters at once; beyond 16 it scrolls smoothly around the active player's
+    // pick with gold overflow chevrons. P1 frames in red, P2 in blue (split frame when shared).
     void cast_strip(const gsp::Machine& m, const std::array<int, 2>& chr, const std::array<int, 2>& style, unsigned long long t) {
-        const int n = character::kCount, chip = 14, gap = 5, y0 = kFloorY + 23;
+        const int n = character::kCount, chip = 14, y0 = kFloorY + 23;
+        constexpr int kMaxVis = 16;
+        const bool scroll = n > kMaxVis;
+        const int vis = scroll ? 15 : n;
+        const int gap = vis <= 14 ? 4 : vis <= 16 ? 3 : 2;
+        const int focus = std::clamp(chr[std::size_t(active_)], 0, std::max(0, n - 1));
+        const int first = scroll ? std::clamp(focus - vis / 2, 0, n - vis) : 0;
+        const int total_w = vis * chip + (vis - 1) * gap;
+        const int x0 = (kW - total_w) / 2;
         const int f = character::find_frame(2, 6, 0);
-        for (int p = 0; p < 2; ++p) {
-            const int x0 = podium_x(p) - (n * chip + (n - 1) * gap) / 2;
-            for (int c = 0; c < n; ++c) {
-                const int x = x0 + c * (chip + gap);
-                const bool mine = chr[std::size_t(p)] == c;
-                rect(x - 1, y0 - 1, x + chip + 1, y0 + chip + 1, 0x0b1c22u);
-                rect(x, y0, x + chip, y0 + chip, mine ? 0x3a1450u : 0x1a0c26u);
-                const auto pal = character::palette(m, p, c, c == 0 ? style[std::size_t(p)] : 0);
-                chip_canvas_.assign(std::size_t(chip) * chip, kClear);
-                if (f >= 0) character::draw_frame(m, c, pal, f, chip_canvas_, chip, chip, 9, -27, 1, false);   // head and shoulders
-                for (int y = 0; y < chip; ++y)
-                    for (int xx = 0; xx < chip; ++xx) {
-                        const auto v = chip_canvas_[std::size_t(y) * chip + xx];
-                        if (v != kClear) put(x + xx, y0 + y, mine ? v : mix(v, 0x1a0c26u, 120));   // others dimmed
-                    }
-                if (!mine) continue;
-                const std::uint32_t col = ((t / 250) & 1) ? (p ? 0x6090ffu : 0xff4040u) : (p ? 0x2a64e6u : 0xe62a2au);
-                rect(x - 2, y0 - 2, x + chip + 2, y0 - 1, col);
-                rect(x - 2, y0 + chip + 1, x + chip + 2, y0 + chip + 2, col);
-                rect(x - 2, y0 - 2, x - 1, y0 + chip + 2, col);
-                rect(x + chip + 1, y0 - 2, x + chip + 2, y0 + chip + 2, col);
+        const bool pulse = ((t / 250) & 1) != 0;
+        const std::uint32_t col_p1 = pulse ? 0xff4040u : 0xe62a2au;
+        const std::uint32_t col_p2 = pulse ? 0x6090ffu : 0x2a64e6u;
+
+        for (int i = 0; i < vis; ++i) {
+            const int c = first + i;
+            const int x = x0 + i * (chip + gap);
+            const bool p1 = chr[0] == c, p2 = chr[1] == c, picked = p1 || p2;
+            rect(x - 1, y0 - 1, x + chip + 1, y0 + chip + 1, 0x0b1c22u);
+            rect(x, y0, x + chip, y0 + chip, picked ? 0x3a1450u : 0x1a0c26u);
+            const int pal_p = (p2 && !p1) ? 1 : 0;
+            const auto pal = character::palette(m, pal_p, c, c == 0 ? style[std::size_t(pal_p)] : 0);
+            chip_canvas_.assign(std::size_t(chip) * chip, kClear);
+            if (f >= 0) character::draw_frame(m, c, pal, f, chip_canvas_, chip, chip, 9, -27, 1, false);   // head and shoulders
+            for (int y = 0; y < chip; ++y)
+                for (int xx = 0; xx < chip; ++xx) {
+                    const auto v = chip_canvas_[std::size_t(y) * chip + xx];
+                    if (v != kClear) put(x + xx, y0 + y, picked ? v : mix(v, 0x1a0c26u, 120));   // unpicked dimmed
+                }
+            if (!picked) continue;
+            // P1 = red, P2 = blue; when both pick the same character, top+left is red and bottom+right is blue.
+            const std::uint32_t top_left = p1 ? col_p1 : col_p2;
+            const std::uint32_t bot_right = p2 ? col_p2 : col_p1;
+            rect(x - 2, y0 - 2, x + chip + 2, y0 - 1, top_left);
+            rect(x - 2, y0 - 2, x - 1, y0 + chip + 2, top_left);
+            rect(x - 2, y0 + chip + 1, x + chip + 2, y0 + chip + 2, bot_right);
+            rect(x + chip + 1, y0 - 2, x + chip + 2, y0 + chip + 2, bot_right);
+        }
+        // Gold overflow chevrons when the roster scrolls beyond kMaxVis.
+        if (scroll) {
+            const std::uint32_t arrow = pulse ? 0xfffadcu : 0xffd24eu;
+            const int mid_y = y0 + chip / 2;
+            if (first > 0) {
+                const int ax = x0 - 6;
+                for (int d = 0; d < 4; ++d) { put(ax + d, mid_y - d, arrow); put(ax + d, mid_y + d, arrow); }
+            }
+            if (first + vis < n) {
+                const int ax = x0 + total_w + 5;
+                for (int d = 0; d < 4; ++d) { put(ax - d, mid_y - d, arrow); put(ax - d, mid_y + d, arrow); }
             }
         }
     }
@@ -295,52 +331,78 @@ private:
         InflateRect(&title, -k * 2, -k);
         const bool pulse = (t / 400) & 1;
         text(title, "PICK YOUR CONTESTANT!", true, pulse ? white : gold, red);
-        // Per player: team tag, name plate, style plate.
+        const COLORREF green = RGB(28, 128, 56), dim = RGB(60, 40, 70), hint = RGB(150, 200, 200);
+        const bool flash = (t / 180) & 1;
+        // Shoulder buttons switch the player being edited.
+        RECT sw = R(128, 28, 192, 36);
+        fill(R(127, 27, 193, 37), RGB(60, 40, 70)); fill(sw, dark);
+        text(sw, "{LB}{RB} SWITCH", false, hint, dark);
+        // Per player: team tag, style plate, name plate, lock stamp.
         for (int p = 0; p < 2; ++p) {
             const int cx = podium_x(p);
-            const bool on_char = row_ == (p ? P2Char : P1Char), on_style = row_ == (p ? P2Style : P1Style);
+            const bool on = active_ == p, locked = locked_[std::size_t(p)];
             const COLORREF team = p ? RGB(42, 100, 230) : RGB(230, 42, 42);
-            RECT tag = R(cx - 22, 28, cx + 22, 36);
-            fill(tag, team);
-            text(tag, p ? "PLAYER 2" : "PLAYER 1", false, white, team);
-            // Name plate under the podium.
+            const COLORREF team_dim = p ? RGB(24, 40, 84) : RGB(84, 24, 30);
+            // Tag: the edited player's is framed in gold and flashes arrows.
+            RECT tag = R(cx - 30, 28, cx + 30, 36);
+            const COLORREF tag_paper = locked ? green : on ? team : team_dim;
+            fill(R(cx - 31, 27, cx + 31, 37), on ? gold : dim);
+            fill(tag, tag_paper);
+            std::string label = p ? "PLAYER 2" : "PLAYER 1";
+            if (locked) label = p ? "P2 LOCKED IN!" : "P1 LOCKED IN!";
+            else if (on) label = flash ? "> " + label + " <" : ">  " + label + "  <";
+            text(tag, label, false, on || locked ? white : RGB(150, 150, 160), tag_paper);
             const int c = chr[std::size_t(p)];
-            RECT plate = R(cx - 56, kFloorY + 10, cx + 56, kFloorY + 20);
-            const COLORREF paper = on_char ? (((t / 180) & 1) ? hot : red) : dark;
-            fill(R(cx - 57, kFloorY + 9, cx + 57, kFloorY + 21), on_char ? gold : RGB(60, 40, 70));
-            fill(plate, paper);
-            text(plate, std::string("< ") + character::name(c) + " >", false, on_char ? gold : white, paper);
-            // Style plate (contestant only) or the tagline.
+            // Style plate (contestant only) with the trigger prompts, or the tagline.
             RECT st = R(cx - 56, 38, cx + 56, 46);
             if (character::has_styles(c)) {
-                const COLORREF sp = on_style ? (((t / 180) & 1) ? hot : red) : dark;
+                const COLORREF sp = on && !locked ? red : dark;
                 fill(st, sp);
-                text(st, std::string("STYLE < ") + outfit::kOutfits[std::size_t(std::clamp(style[std::size_t(p)], 0, int(outfit::kOutfits.size()) - 1))].name + " >",
-                     false, on_style ? gold : white, sp);
+                const std::string name = outfit::kOutfits[std::size_t(std::clamp(style[std::size_t(p)], 0, int(outfit::kOutfits.size()) - 1))].name;
+                const bool pop = style_ms_[std::size_t(p)] && ms >= style_ms_[std::size_t(p)] && ms - style_ms_[std::size_t(p)] < 250;
+                text(st, on ? "{LT} STYLE: " + name + " {RT}" : "STYLE: " + name, false, pop ? white : on ? gold : white, sp);
             } else {
                 fill(st, dark);
                 text(st, character::tagline(c), false, gold, dark);
             }
-            (void)ms;
+            // Name plate under the podium.
+            RECT plate = R(cx - 56, kFloorY + 10, cx + 56, kFloorY + 20);
+            const COLORREF paper = locked ? green : on ? (flash ? hot : red) : dark;
+            fill(R(cx - 57, kFloorY + 9, cx + 57, kFloorY + 21), locked || on ? gold : dim);
+            fill(plate, paper);
+            text(plate, locked ? std::string(character::name(c)) : std::string("< ") + character::name(c) + " >", false,
+                 locked ? white : on ? gold : white, paper);
+            // Lock stamp: drops in over the spotlight and settles.
+            if (locked) {
+                const unsigned long long age = lock_ms_[std::size_t(p)] && ms >= lock_ms_[std::size_t(p)] ? ms - lock_ms_[std::size_t(p)] : 1000;
+                const int drop = age < 200 ? int(200 - age) / 20 : 0;
+                RECT stamp = R(cx - 34, 52 - drop, cx + 34, 61 - drop);   // above the contestant's head
+                fill(R(cx - 35, 51 - drop, cx + 35, 62 - drop), gold);
+                fill(stamp, green);
+                text(stamp, "LOCKED IN!", false, age < 400 && ((age / 80) & 1) ? gold : white, green);
+            }
         }
-        // Done button and help.
-        RECT done = R(130, kH - 12, 190, kH - 5);
-        const bool on_done = row_ == Done;
-        fill(done, on_done ? (((t / 180) & 1) ? hot : red) : dark);
-        text(done, "DONE", false, on_done ? gold : white, on_done ? (((t / 180) & 1) ? hot : red) : dark);
-        RECT help = R(8, kH - 12, 126, kH - 5);
+        // Footer: controls, DONE (pulses once both picks are locked), back.
+        const bool ready = locked_[0] && locked_[1];
+        RECT help = R(6, kH - 13, 124, kH - 5);
         fill(help, dark);
-        text(help, "{UD} PICK   {LR} CHANGE", false, RGB(150, 200, 200), dark);
-        RECT back = R(194, kH - 12, 312, kH - 5);
+        text(help, "{LR} PICK   {A} LOCK IN", false, hint, dark);
+        const COLORREF dpaper = ready ? (flash ? hot : red) : red;
+        fill(R(129, kH - 14, 191, kH - 4), gold);
+        RECT done = R(130, kH - 13, 190, kH - 5);
+        fill(done, dpaper);
+        text(done, "{X:D} DONE", false, ready ? white : gold, dpaper);
+        RECT back = R(196, kH - 13, 314, kH - 5);
         fill(back, dark);
-        text(back, "{B} BACK TO OPTIONS", false, RGB(150, 200, 200), dark);
+        const int cur = std::clamp(chr[std::size_t(active_)], 0, std::max(0, character::kCount - 1)) + 1;
+        text(back, std::to_string(cur) + "/" + std::to_string(character::kCount) + "   {B} BACK", false, hint, dark);
     }
 
     bool open_ = false;
-    int row_ = P1Char;
+    int active_ = 0;                       // player whose pick LEFT/RIGHT, LT/RT and A act on
+    std::array<bool, 2> locked_{};
     unsigned long long opened_ = 0;
-    std::array<unsigned long long, 2> swap_ms_{}, style_ms_{};
-    std::array<int, 2> turn_{};
+    std::array<unsigned long long, 2> swap_ms_{}, style_ms_{}, lock_ms_{};
     static constexpr std::uint32_t kClear = 0xff00ff01u;   // not a 24-bit colour: marks empty layer pixels
     std::vector<std::uint32_t> chip_canvas_, layer_;
 };

@@ -1,7 +1,13 @@
 #include "stv/snd/voices.hpp"
+#include "stv/snd/hifi.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
+#include <thread>
 
 namespace stv::snd {
 
@@ -78,7 +84,7 @@ struct VoiceBank::Host : SliceHost {
 };
 
 struct VoiceBank::Voice {
-    explicit Voice(uint32_t rate) : mx(rate) { h.b = &b; b.host = &h; b.mixer = &mx; }
+    explicit Voice(uint32_t rate) : mx(rate), hx(rate) { h.b = &b; b.host = &h; b.mixer = &mx; }
     Board b;
     Mixer mx;
     Host h;
@@ -97,6 +103,16 @@ struct VoiceBank::Voice {
     std::vector<float> buf;
     float dc{};          // each board idles at a DAC offset: remove it per voice
     bool dc_set{};
+    // Hi-res presentation of this board (stereo, DC-free, retail sample count).
+    HiFiMixer hx;
+    std::vector<float> hbuf;
+    bool hires{}, hready{};
+    void set_hires(bool on) {
+        hires = on;
+        hready = false;
+        b.set_hifi(on ? &hx : nullptr);
+        if (on) hx.attach(mx, b.ym_samples);
+    }
     void copy_from(const Voice& o) {
         b.copy_prediction_state(o.b);
         b.host = &h;
@@ -108,8 +124,113 @@ struct VoiceBank::Voice {
         h.base = o.h.base;
         h.target = o.h.target;
         h.limit = o.h.limit;
+        if (hires) set_hires(true);        // realign with the copied board
     }
 };
+
+// Persistent workers for render(): every playing board (its CPU, YM2151 and
+// mixer) is advanced by exactly one thread, and the caller mixes afterwards in
+// voice order. A batch is open only while the caller waits for it, so no
+// worker touches the job list while the caller rebuilds it.
+struct VoiceBank::Pool {
+    explicit Pool(unsigned n) {
+        for (unsigned i = 0; i < n; ++i) workers.emplace_back([this] { loop(); });
+    }
+    ~Pool() {
+        { std::lock_guard<std::mutex> l(m); quit = true; }
+        wake.notify_all();
+        for (auto& t : workers) t.join();
+    }
+    // Advance every job's board to `base`; rethrows the first job exception.
+    void run(std::vector<Voice*>& list, const Atto& at) {
+        {
+            std::lock_guard<std::mutex> l(m);
+            jobs = &list;
+            base = at;
+            errors.assign(list.size(), nullptr);
+            pending = list.size();
+            next.store(0);
+            open = true;
+            ++gen;
+        }
+        wake.notify_all();
+        const std::size_t done_here = work();
+        {
+            std::unique_lock<std::mutex> l(m);
+            pending -= done_here;
+            done.wait(l, [&] { return pending == 0 && active == 0; });
+            open = false;
+            jobs = nullptr;
+        }
+        for (auto& e : errors) if (e) std::rethrow_exception(e);
+    }
+    static void render_one(Voice& v, const Atto& at);
+    unsigned size() const { return unsigned(workers.size()); }
+
+private:
+    std::size_t work() {
+        std::size_t n = 0;
+        for (;;) {
+            const std::size_t i = next.fetch_add(1);
+            if (i >= jobs->size()) return n;
+            try { render_one(*(*jobs)[i], base); } catch (...) { errors[i] = std::current_exception(); }
+            ++n;
+        }
+    }
+    void finish(std::size_t n) {
+        std::lock_guard<std::mutex> l(m);
+        pending -= n;
+        if (pending == 0 && active == 0) done.notify_all();
+    }
+    void loop() {
+        uint64_t seen = 0;
+        std::unique_lock<std::mutex> l(m);
+        for (;;) {
+            wake.wait(l, [&] { return quit || gen != seen; });
+            if (quit) return;
+            seen = gen;
+            if (!open) continue;            // woke after its batch closed
+            ++active;
+            l.unlock();
+            const std::size_t n = work();
+            l.lock();
+            pending -= n;
+            --active;
+            if (pending == 0 && active == 0) done.notify_all();
+        }
+    }
+    std::vector<std::thread> workers;
+    std::mutex m;
+    std::condition_variable wake, done;
+    std::vector<Voice*>* jobs{};
+    std::vector<std::exception_ptr> errors;
+    Atto base{};
+    std::atomic<std::size_t> next{0};
+    std::size_t pending{}, active{};
+    uint64_t gen{};
+    bool open{}, quit{};
+};
+
+void VoiceBank::Pool::render_one(Voice& v, const Atto& at) {
+    v.h.advance(at);
+    v.b.ym_update(at);
+    v.buf.clear();
+    v.mx.render_until(at, v.buf);
+    if (v.hires) {
+        v.hbuf.clear();
+        v.hready = v.hx.render_to(v.mx, v.b.ym_samples, v.hbuf) && v.hbuf.size() == v.buf.size() * 2;
+        if (!v.hready) v.hx.attach(v.mx, v.b.ym_samples);   // board moved: realign for the next frame
+    }
+}
+
+void VoiceBank::set_hires(bool on) {
+    if (on == hires_) return;
+    hires_ = on;
+    for (std::size_t i = 0; i < voices_.size(); ++i)
+        if (int(i) != kTemplate) voices_[i]->set_hires(on);
+}
+
+unsigned VoiceBank::render_workers() const { return pool_ ? pool_->size() : 0; }
 
 VoiceBank::VoiceBank() = default;
 VoiceBank::~VoiceBank() = default;
@@ -131,6 +252,8 @@ bool VoiceBank::start(const Board& primary, const Mixer& primary_mixer, const At
         v.h.base = v.h.target = v.h.limit = base;
         v.playing = true;
     }
+    for (std::size_t i = 0; i < voices_.size(); ++i)
+        if (int(i) != kTemplate) voices_[i]->set_hires(hires_);
     // SNDRES and its release: the template boots to an idle, silent board.
     voices_[kTemplate]->b.main_sound_write(base, uint16_t(0xfe00));
     voices_[kTemplate]->b.main_sound_write(base, uint16_t(0xffff));
@@ -141,7 +264,7 @@ bool VoiceBank::start(const Board& primary, const Mixer& primary_mixer, const At
     return true;
 }
 
-void VoiceBank::stop() { voices_.clear(); }
+void VoiceBank::stop() { voices_.clear(); last_route_ = nullptr; }
 
 Atto VoiceBank::base() const { return voices_.empty() ? Atto{} : voices_[kMusic]->h.base; }
 
@@ -301,14 +424,18 @@ void VoiceBank::render(const Atto& base, std::size_t frames, std::vector<float>&
     out.assign(frames * 2, 0.0f);
     if (music_tap_) music_tap_->assign(frames * 2, 0.0f);
     if (voices_.empty()) return;
-    for (auto& v : voices_) {
-        if (!v->playing) continue;
-        ++boards_rendered_;
-        v->h.advance(base);
-        v->b.ym_update(base);
-        v->buf.clear();
-        v->mx.render_until(base, v->buf);
+    std::vector<Voice*> playing;
+    playing.reserve(voices_.size());
+    for (auto& v : voices_) if (v->playing) playing.push_back(v.get());
+    boards_rendered_ += playing.size();
+    if (parallel_ && playing.size() > 1 && !pool_) {
+        // Leave a core for the game thread's own work and one for the retail YM worker.
+        const unsigned hw = std::thread::hardware_concurrency();
+        const unsigned n = std::min(hw > 3 ? hw - 3 : 0u, unsigned(kFirstEffect + kMaxEffectVoices - 1));
+        if (n) pool_ = std::make_unique<Pool>(n);
     }
+    if (parallel_ && playing.size() > 1 && pool_) pool_->run(playing, base);
+    else for (Voice* v : playing) Pool::render_one(*v, base);
     for (std::size_t i = 0; i < voices_.size(); ++i) {
         Voice& v = *voices_[i];
         if (!v.playing) continue;
@@ -318,11 +445,16 @@ void VoiceBank::render(const Atto& base, std::size_t frames, std::vector<float>&
         const float gl = std::min(1.0f, 1.0f - v.pan), gr = std::min(1.0f, 1.0f + v.pan);
         if (!v.dc_set && n) { v.dc = v.buf[0]; v.dc_set = true; }   // start at its level: no click
         const bool silent = (music_muted_ && int(i) == kMusic) || int(i) == kTemplate;   // muted music / template
+        const bool hr = v.hires && v.hready && v.hbuf.size() >= n * 2;
+        // ~5 Hz tracking at the board's own output rate (a fixed 0.00065 was 5 Hz
+        // only at 48 kHz: 10 Hz at 96 kHz, and the quiet test followed it).
+        const float kDc = float(1.0 - std::exp(-2.0 * 3.141592653589793 * 5.0 / double(v.mx.out_rate())));
         for (std::size_t k = 0; k < n; ++k) {
-            v.dc += 0.00065f * (v.buf[k] - v.dc);         // ~5 Hz tracking
-            const float s = v.buf[k] - v.dc;
-            if (!silent) { out[2 * k] += s * gl; out[2 * k + 1] += s * gr; }
-            if (music_tap_ && int(i) == kMusic) { (*music_tap_)[2 * k] += s * gl; (*music_tap_)[2 * k + 1] += s * gr; }
+            v.dc += kDc * (v.buf[k] - v.dc);
+            const float s = v.buf[k] - v.dc;              // retail level: activity tracking
+            const float sl = (hr ? v.hbuf[2 * k] : s) * gl, sr = (hr ? v.hbuf[2 * k + 1] : s) * gr;
+            if (!silent) { out[2 * k] += sl; out[2 * k + 1] += sr; }
+            if (music_tap_ && int(i) == kMusic) { (*music_tap_)[2 * k] += sl; (*music_tap_)[2 * k + 1] += sr; }
             if (k == 0) lo = hi = s;
             lo = std::min(lo, s);
             hi = std::max(hi, s);

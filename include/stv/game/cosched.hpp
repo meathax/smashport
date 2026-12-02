@@ -64,11 +64,14 @@ private:
     void abort_if_head(const Atto& t, bool dma_pending_counts);
     void start_slice();
     void end_slice_now();
+    void sync_base_cache();
     Atto next_main_timer() const;
 
     gsp::Machine& m_;
     snd::Board& s_;
     Atto base_{};
+    u64 base_ps_{};
+    Atto next_stream_{0, 20000000000000000LL};
     Atto target_{};
     u32 main_pc_{};
     u64 main_sync_ps_{~0ull};        // first queued main IRQ-line synchronization

@@ -44,7 +44,13 @@ public:
 #endif
         const auto scene = gsp::game_scene_state(machine);
         if (online) { tracker_.abandon(); return; }
-        tracker_.frame(machine, local_day());
+        if (day_refresh_countdown_ == 0 || cached_day_ == 0) {
+            cached_day_ = local_day();
+            day_refresh_countdown_ = 3300;
+        } else {
+            --day_refresh_countdown_;
+        }
+        tracker_.frame(machine, cached_day_);
 #ifdef STV_RECOMP_ACHIEVEMENTS
         if (enabled_) {
             if (scene == 0x40 && previous_scene_ != scene) rl_ach_casual("operator_menu");
@@ -125,6 +131,8 @@ private:
     std::vector<AchievementNotice> notices_;
     bool automated_ = true;
     gsp::u16 previous_scene_ = 0;
+    std::uint32_t cached_day_ = 0;
+    std::uint32_t day_refresh_countdown_ = 0;
 #ifdef STV_RECOMP_ACHIEVEMENTS
     bool started_ = false, enabled_ = false, backlog_sent_ = false;
 #endif

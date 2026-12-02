@@ -128,7 +128,7 @@ target_link_libraries(stv_gsp PUBLIC stv_base)
 # python tools/m6809_aot/emit6809.py; YM2151 through vendored ymfm (MAME 0.289, BSD-3).
 set(STV_SND_GENERATED ${STV_GENERATED}/snd/snd_code.cpp)
 if(EXISTS ${STV_SND_GENERATED})
- add_library(stv_snd STATIC src/snd/board.cpp src/snd/audio.cpp src/snd/voices.cpp third_party/ymfm/ymfm_opm.cpp ${STV_SND_GENERATED})
+ add_library(stv_snd STATIC src/snd/board.cpp src/snd/audio.cpp src/snd/hifi.cpp src/snd/voices.cpp third_party/ymfm/ymfm_opm.cpp ${STV_SND_GENERATED})
  target_include_directories(stv_snd PUBLIC include PRIVATE third_party/ymfm)
  if(MSVC)
   set_source_files_properties(${STV_SND_GENERATED} third_party/ymfm/ymfm_opm.cpp PROPERTIES COMPILE_OPTIONS "/bigobj;/W0")

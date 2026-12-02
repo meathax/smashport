@@ -705,6 +705,8 @@ void DxrLighting::acquire() {
     }
 }
 void DxrLighting::consumed() {
+    if (!impl_ || !error_.empty())
+        return;
     try {
         impl_->finishRead();
     } catch (const std::exception &e) {

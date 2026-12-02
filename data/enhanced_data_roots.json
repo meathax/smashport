@@ -212,6 +212,50 @@
       ]
     },
     {
+      "name": "SNAKE.ASM:245 FACL1",
+      "reference": "0xfff46010",
+      "sites": [
+        {
+          "pc": "0xfff45d80",
+          "instruction": "MOVI {L1},A14",
+          "source": "SNAKE.ASM:225"
+        }
+      ]
+    },
+    {
+      "name": "SNAKE.ASM:249 FACL2",
+      "reference": "0xfff460e0",
+      "sites": [
+        {
+          "pc": "0xfff45d20",
+          "instruction": "MOVI {L1},A14",
+          "source": "SNAKE.ASM:222"
+        }
+      ]
+    },
+    {
+      "name": "SNAKE.ASM:253 FACR1",
+      "reference": "0xfff461b0",
+      "sites": [
+        {
+          "pc": "0xfff45cc0",
+          "instruction": "MOVI {L1},A14",
+          "source": "SNAKE.ASM:218"
+        }
+      ]
+    },
+    {
+      "name": "SNAKE.ASM:257 FACR2",
+      "reference": "0xfff46280",
+      "sites": [
+        {
+          "pc": "0xfff45c60",
+          "instruction": "MOVI {L1},A14",
+          "source": "SNAKE.ASM:215"
+        }
+      ]
+    },
+    {
       "name": "SNAKE.ASM:263 GXL",
       "reference": "0xfff46350",
       "sites": [

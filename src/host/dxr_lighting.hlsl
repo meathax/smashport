@@ -133,13 +133,13 @@ float gobo(uint pattern, float3 P, Light L, float t) {
     }
     if (pattern == 2) { // ceiling fan blades turning under the lamp
         float2 d = P.xy - L.pos.xy;
-        float a = atan2(d.y, d.x) + t * .055;
+        float a = (dot(d, d) > 1e-6 ? atan2(d.y, d.x) : 0.0) + t * .055;
         float blade = abs(frac(a * 3 / Tau) - .5) * 2;
         return lerp(.32, 1.08, smoothstep(.22, .42, blade) * saturate(length(d) * .08));
     }
     if (pattern == 3) { // mirror ball: rotating sparkle field
         float2 d = P.xy - L.pos.xy;
-        float a = atan2(d.y, d.x) + t * .012, r = length(d);
+        float a = (dot(d, d) > 1e-6 ? atan2(d.y, d.x) : 0.0) + t * .012, r = length(d);
         float2 cell = float2(a * 11, r * .07), idc = floor(cell), f = frac(cell) - .5;
         float on = step(.52, hash2(idc + 31));
         float s = saturate(1 - length(f) * 3.1);
@@ -177,7 +177,9 @@ float lightWeight(uint i, float3 P, float3 N, float gloss, float shine) {
     float att = L.color.w * win * win / (1 + x2 * 5);
     if (L.dir.w > -1) att *= smoothstep(L.dir.w, L.shape.x, dot(-dir, L.dir.xyz));
     float wrap = saturate((dot(N, dir) + .12) / 1.12);
-    float s = gloss * pow(saturate(dot(N, normalize(dir + ViewDir))), shine);
+    float3 halfV = dir + ViewDir;
+    float halfLen = length(halfV);
+    float s = halfLen > 1e-4 ? gloss * pow(saturate(dot(N, halfV / halfLen)), shine) : 0;
     return att * (wrap + s) * dot(L.color.rgb, Luma);
 }
 float lightBudget(uint first, uint limit, float3 P, float3 N, float gloss, float shine) {
@@ -200,7 +202,9 @@ void shadeLight(uint i, float3 P, float3 N, uint self, float gloss, float shine,
         if (att <= 0) return;
     }
     float wrap = saturate((dot(N, dir) + .12) / 1.12);
-    float s = gloss * pow(saturate(dot(N, normalize(dir + ViewDir))), shine);
+    float3 halfV = dir + ViewDir;
+    float halfLen = length(halfV);
+    float s = halfLen > 1e-4 ? gloss * pow(saturate(dot(N, halfV / halfLen)), shine) : 0;
     if (att * (wrap + s) < .0025) return;
     const float share = att * (wrap + s) * dot(L.color.rgb, Luma);
     uint pattern = uint(L.shape.z);
@@ -225,8 +229,7 @@ void shadeLight(uint i, float3 P, float3 N, uint self, float gloss, float shine,
             // keep the full radius so penumbra edges are still found.
             // The contact-hardening ray to the light centre is also the first
             // visibility sample (it used to be traced in addition to the rim).
-            float3 toL = L.pos.xyz - P;
-            float bt = blockerT(P + N * .35, normalize(toL), length(toL) - .5, self, occluders);
+            float bt = blockerT(P + N * .35, dir, dist - .5, self, occluders);
             if (bt >= 0) radius *= lerp(.12, 1., saturate((bt - 2.) / 26.));
             static const uint order[8] = {7, 3, 5, 1, 6, 2, 4, 0};
             float sum = bt < 0 ? 1 : 0;

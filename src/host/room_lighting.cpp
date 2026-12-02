@@ -650,10 +650,13 @@ RoomExposure room_exposure(uint32_t room, float fw, float fh) {
     }
     // Average the lamp animation over ~25 s of show time.
     constexpr int Times = 16;
+    const auto baseLamps = roomLamps(room);
     std::vector<std::vector<GpuLight>> rigs;
+    rigs.reserve(Times);
     for (int k = 0; k < Times; ++k) {
         std::vector<GpuLight> rig;
-        for (const auto &lamp : roomLamps(room)) {
+        rig.reserve(std::min<size_t>(baseLamps.size(), RoomLightRig::MaxRoomLights - RoomLightRig::MaxDynamic));
+        for (const auto &lamp : baseLamps) {
             if (rig.size() >= RoomLightRig::MaxRoomLights - RoomLightRig::MaxDynamic) break;
             auto g = realize(lamp, 0, 0, fw, fh, float(k) * 97.f);
             if (g.intensity > .002f) rig.push_back(g);
@@ -835,9 +838,18 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             ++counter;
         }
     };
-    emit(roomLamps(p.room), current_.anchor, frame.staticLights);
+    const auto& cachedRoomLamps = [](uint32_t room) -> const std::vector<Lamp>& {
+        static std::mutex mu;
+        static std::map<uint32_t, std::vector<Lamp>> cache;
+        std::lock_guard<std::mutex> lk(mu);
+        auto it = cache.find(room);
+        if (it == cache.end()) it = cache.emplace(room, roomLamps(room)).first;
+        return it->second;
+    };
+    emit(cachedRoomLamps(p.room), current_.anchor, frame.staticLights);
     if ((p.room & 0xffff) == 1) {
-        auto studio = studioLamps();
+        static const std::vector<Lamp> baseStudio = studioLamps();
+        auto studio = baseStudio;
         const auto &profile = room_lighting_profile(p.room);
         for (auto &lamp : studio) {
             lamp.r = lamp.r * .8f + profile.accent[0] * .2f;

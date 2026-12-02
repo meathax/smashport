@@ -5,8 +5,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <limits>
+#include <vector>
 
 namespace stv::host {
 class AudioResampler {
@@ -15,11 +15,13 @@ public:
     static constexpr double kMaxCorrection = 0.005;
     void append(const float* samples, std::size_t count) {
         if (!count) return;
+        compact_if_needed();
         pending_.insert(pending_.end(), samples, samples + count);
         input_frames_ += count;
     }
     void clear() noexcept {
         pending_.clear();
+        head_ = 0;
         phase_ = 0;
         step_ = kOne;
     }
@@ -27,13 +29,15 @@ public:
     // then restart interpolation at its exact first sample. Board PCM is never
     // changed. Used only when the bounded device sink abandons stale output.
     std::size_t retain_latest(std::size_t count) noexcept {
-        const std::size_t dropped = pending_.size() > count ? pending_.size() - count : 0;
-        for (std::size_t i = 0; i < dropped; ++i) pending_.pop_front();
+        const std::size_t cur = queued();
+        const std::size_t dropped = cur > count ? cur - count : 0;
+        head_ += dropped;
+        compact_if_needed();
         phase_ = 0;
         step_ = kOne;
         return dropped;
     }
-    std::size_t queued() const noexcept { return pending_.size(); }
+    std::size_t queued() const noexcept { return pending_.size() - head_; }
     void set_ratio(double input_per_output) noexcept {
         if (!std::isfinite(input_per_output)) input_per_output = 1.0;
         input_per_output = std::clamp(input_per_output, 1.0 - kMaxCorrection, 1.0 + kMaxCorrection);
@@ -41,21 +45,23 @@ public:
     }
     double ratio() const noexcept { return double(step_) / double(kOne); }
     std::size_t available(std::size_t limit) const noexcept {
-        if (pending_.size() < 2 || !limit) return 0;
+        const std::size_t q = queued();
+        if (q < 2 || !limit) return 0;
         // One retained sample supplies continuity between separate mixer blocks.
-        const auto end = std::uint64_t(pending_.size() - 1) * kOne;
+        const auto end = std::uint64_t(q - 1) * kOne;
         if (phase_ >= end) return 0;
         return std::size_t(std::min<std::uint64_t>(limit, 1 + (end - phase_ - 1) / step_));
     }
     bool take(float& value) noexcept {
         if (!available(1)) return false;
-        value = pending_[0];
+        value = pending_[head_];
         // Unity-rate output preserves exact float bits, including signed zero.
-        if (phase_) value += (pending_[1] - value) * float(double(phase_) / double(kOne));
+        if (phase_) value += (pending_[head_ + 1] - value) * float(double(phase_) / double(kOne));
         phase_ += step_;
         const auto consumed = phase_ >> 32;
         phase_ &= kOne - 1;
-        for (std::uint64_t i = 0; i < consumed; ++i) pending_.pop_front();
+        head_ += std::size_t(consumed);
+        if (head_ >= 4096 && head_ * 2 >= pending_.size()) compact_if_needed();
         consumed_frames_ += consumed;
         ++output_frames_;
         return true;
@@ -64,7 +70,18 @@ public:
     std::uint64_t consumed_frames() const noexcept { return consumed_frames_; }
     std::uint64_t output_frames() const noexcept { return output_frames_; }
 private:
-    std::deque<float> pending_;
+    void compact_if_needed() noexcept {
+        if (head_ == 0) return;
+        if (head_ >= pending_.size()) {
+            pending_.clear();
+            head_ = 0;
+        } else if (head_ >= 4096 && head_ * 2 >= pending_.size()) {
+            pending_.erase(pending_.begin(), pending_.begin() + std::ptrdiff_t(head_));
+            head_ = 0;
+        }
+    }
+    std::vector<float> pending_;
+    std::size_t head_{};
     std::uint64_t phase_{}, step_{kOne};
     std::uint64_t input_frames_{}, consumed_frames_{}, output_frames_{};
 };

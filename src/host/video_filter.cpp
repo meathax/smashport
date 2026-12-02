@@ -204,9 +204,13 @@ bool VideoFilterBuffer::render(const std::uint32_t* source, std::size_t source_p
         }
         const auto horizontal = [&](int y, std::vector<std::uint32_t>& row) {
             const auto* input = source + std::size_t(y) * source_width;
-            for (int x = 0; x < dest_width; ++x) {
-                const auto& a = x_[x];
-                row[x] = blend(input[a.first], input[a.second], a.weight);
+            if (mode == VideoFilterMode::Nearest) {
+                for (int x = 0; x < dest_width; ++x) row[x] = input[x_[x].first] | 0xff000000u;   // opaque, as blend()
+            } else {
+                for (int x = 0; x < dest_width; ++x) {
+                    const auto& a = x_[x];
+                    row[x] = blend(input[a.first], input[a.second], a.weight);
+                }
             }
         };
         int first_row = -1, second_row = -1;

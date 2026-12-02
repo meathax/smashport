@@ -22,63 +22,63 @@ inline constexpr VariantInfo kVariantInfo[] = {
     {"BULLDOZER BOOTS", "Boots / Normal", 0x9AA4B0, false},
     {"MIRROR-TWIN EXTRA LIFE", "Extra Man / Powerful", 0x8FD8FF, false},
     {"DEATH-CHEAT EXTRA LIFE", "Extra Man / Strong", 0xFFD24A, false},
-    {"MINIGUN ROUNDS", "Rifle Mod / Ultra", 0xFFE34D, true},
+    {"7-SHOT MINIGUN", "Rifle Mod / Ultra", 0xFFE34D, true},
     {"PIERCE + BACKFIRE ROUNDS", "Rifle Mod / Powerful", 0xFF4040, false},
-    {"BOOMERANG PIERCE ROUNDS", "Rifle Mod / Normal", 0xD8D8FF, false},
+    {"BOOMERANG ROUNDS", "Rifle Mod / Normal", 0xD8D8FF, false},
     {"RICOCHET SEEKER ROUNDS", "Rifle Mod / Normal", 0x6CFF9A, false},
     {"TWIN SPIRAL DRILL ROUNDS", "Rifle Mod / Strong", 0xC07BFF, false},
     {"SIDE-SHRAPNEL ROUNDS", "Rifle Mod / Normal", 0xA0A8B8, false},
-    {"CURVING SEEKER BULLETS", "Rifle Mod / Strong", 0x58D0FF, false},
-    {"DOUBLE-LANE BULLET STREAM", "Rifle Mod / Normal", 0xE0E0E0, false},
+    {"HOMING SEEKER ROUNDS", "Rifle Mod / Strong", 0x58D0FF, false},
+    {"TWIN-LANE ROUNDS", "Rifle Mod / Normal", 0xE0E0E0, false},
     {"HYPER-PIERCE NEEDLES", "Rifle Mod / Powerful", 0xFFFFFF, false},
-    {"BOUNCING PINBALL BULLETS", "Rifle Mod / Strong", 0x4CA0FF, false},
+    {"PINBALL BOUNCE ROUNDS", "Rifle Mod / Strong", 0x4CA0FF, false},
     {"FRONT + REAR ROUNDS", "Rifle Mod / Normal", 0xFFB060, false},
     {"EXPLODING FIRE ROUNDS", "Rifle Mod / Ultra", 0xFF5A1F, true},
-    {"SLOW-MO MINEFIELD BULLETS", "Rifle Mod / Normal", 0xFF2A2A, false},
+    {"SLOW MINEFIELD ROUNDS", "Rifle Mod / Normal", 0xFF2A2A, false},
     {"CASH-SPLIT ROUNDS", "Rifle Mod / Strong", 0x3DDC84, false},
     {"CROSSFIRE SPLIT ROUNDS", "Rifle Mod / Strong", 0x9CF0FF, false},
     {"KNOCKBACK SLUG ROUNDS", "Rifle Mod / Normal", 0xB0B0B0, false},
-    {"RECALL BOOMERANG STREAM", "Rifle Mod / Strong", 0x8080FF, false},
-    {"FIRE-TRAIL INCENDIARIES", "Rifle Mod / Strong", 0xFF8C1A, false},
+    {"DEEP BOOMERANG ROUNDS", "Rifle Mod / Strong", 0x8080FF, false},
+    {"FIRE-TRAIL ROUNDS", "Rifle Mod / Strong", 0xFF8C1A, false},
     {"SWEEPING TRIPLE ROUNDS", "Rifle Mod / Strong", 0xFFD0A0, false},
-    {"RAILGUN BORE ROUNDS", "Rifle Mod / Powerful", 0xE0F8FF, false},
+    {"FAST RAILGUN ROUNDS", "Rifle Mod / Powerful", 0xE0F8FF, false},
     {"CHAIN-LIGHTNING ROUNDS", "Rifle Mod / Ultra", 0x7FFCFF, true},
     {"TWIN FAST-DRAW ROUNDS", "Rifle Mod / Normal", 0xFF9AE0, false},
     {"BLAST-ON-HIT ROUNDS", "Rifle Mod / Powerful", 0x5CD65C, false},
     {"CRAWLING SNAKE SPREAD", "Spread Shot / Strong", 0x5CFF5C, false},
     {"WHIPLASH SPREAD", "Spread Shot / Normal", 0xFF7AD8, false},
-    {"CRISS-CROSS BLADE FAN", "Spread Shot / Strong", 0xE0E0FF, false},
+    {"CROSS-BLADE SPREAD", "Spread Shot / Strong", 0xE0E0FF, false},
     {"CANNON-WALL SPREAD", "Spread Shot / Strong", 0xFF9A3D, false},
     {"HOMING SKULL SPREAD", "Spread Shot / Powerful", 0xF0F0F0, false},
-    {"FORKING SPLIT PELLETS", "Spread Shot / Normal", 0xFFE0A0, false},
+    {"FORK-SPLIT SPREAD", "Spread Shot / Normal", 0xFFE0A0, false},
     {"SEVEN-WAY SPREAD", "Spread Shot / Strong", 0xFF5050, false},
-    {"DENSE + WIDE DOUBLE FAN", "Spread Shot / Strong", 0x30E0C0, false},
+    {"WIDE SCATTER SPREAD", "Spread Shot / Strong", 0x30E0C0, false},
     {"X-CROSS SPREAD", "Spread Shot / Normal", 0xFFD24A, false},
     {"PIERCING LANE SPREAD", "Spread Shot / Strong", 0xC8C8FF, false},
-    {"WEAVING LATTICE FAN", "Spread Shot / Normal", 0xFF9AFF, false},
-    {"WRAPAROUND CANOPY FAN", "Spread Shot / Strong", 0x4C9AFF, false},
-    {"WALL-BOUNCING FAN", "Spread Shot / Strong", 0x9CF0FF, false},
-    {"PIERCING BLADE FAN", "Spread Shot / Powerful", 0xFFD700, false},
-    {"FLAMETHROWER FAN", "Spread Shot / Powerful", 0xFF6A00, false},
+    {"WEAVING WAVE SPREAD", "Spread Shot / Normal", 0xFF9AFF, false},
+    {"WIDE WRAP SPREAD", "Spread Shot / Strong", 0x4C9AFF, false},
+    {"WALL-BOUNCING SPREAD", "Spread Shot / Strong", 0x9CF0FF, false},
+    {"COBRA BLADE SPREAD", "Spread Shot / Ultra", 0xFFD700, true},
+    {"FLAMETHROWER SPREAD", "Spread Shot / Powerful", 0xFF6A00, false},
     {"PRISM LASER SPREAD", "Spread Shot / Ultra", 0xFF4DFF, true},
     {"SPLIT-PELLET SPREAD", "Spread Shot / Normal", 0xD0C080, false},
     {"FREEZE-NET SPREAD", "Spread Shot / Strong", 0x80FFC0, false},
-    {"THREE-PRONG SPLITTER", "Spread Shot / Strong", 0x404040, false},
-    {"PULSING SQUEEZE FAN", "Spread Shot / Normal", 0xFF8080, false},
-    {"TWIN SNAKING SIDE STREAMS", "Spread Shot / Strong", 0x8CFF4C, false},
+    {"3-WAY SPLIT SPREAD", "Spread Shot / Strong", 0x404040, false},
+    {"PULSING WAVE SPREAD", "Spread Shot / Normal", 0xFF8080, false},
+    {"SIDE-SNAKE SPREAD", "Spread Shot / Strong", 0x8CFF4C, false},
     {"DOUBLE-SHOT SPREAD", "Spread Shot / Powerful", 0xFFFFFF, false},
     {"HOVER-MINE SPREAD", "Spread Shot / Normal", 0xFFA0A0, false},
-    {"WALL-HIT SHRAPNEL ROCKETS", "Rocket / Strong", 0x7AB0FF, false},
+    {"WALL-SHRAPNEL ROCKETS", "Rocket / Strong", 0x7AB0FF, false},
     {"FIREWORK ROCKETS", "Rocket / Powerful", 0xFF6FD8, false},
     {"FIRE-ERUPTION ROCKETS", "Rocket / Strong", 0xC08040, false},
     {"HOMING ESCORT ROCKETS", "Rocket / Strong", 0xFFD23A, false},
     {"BOOMERANG ROCKETS", "Rocket / Normal", 0x4CFFFF, false},
-    {"STEAMROLLER ROCKET", "Rocket / Strong", 0x909090, false},
+    {"CRUSH-RAM ROCKETS", "Rocket / Strong", 0x909090, false},
     {"HAIRPIN U-TURN ROCKETS", "Rocket / Normal", 0xFFB040, false},
-    {"VACUUM ROCKETS", "Rocket / Strong", 0xA0FFA0, false},
+    {"STUN-PULL ROCKETS", "Rocket / Strong", 0xA0FFA0, false},
     {"TWIN PARALLEL ROCKETS", "Rocket / Strong", 0x6090FF, false},
     {"HOOKING SEEKER ROCKETS", "Rocket / Strong", 0xFF60FF, false},
-    {"CROSSING SWITCH ROCKETS", "Rocket / Strong", 0xE0A040, false},
+    {"X-CROSS ROCKETS", "Rocket / Strong", 0xE0A040, false},
     {"HARPOON RAM ROCKETS", "Rocket / Strong", 0xB0B0FF, false},
     {"FLAME-EXHAUST ROCKETS", "Rocket / Strong", 0xFF7A00, false},
     {"LOOPING ROCKETS", "Rocket / Normal", 0x40FFB0, false},
@@ -87,13 +87,13 @@ inline constexpr VariantInfo kVariantInfo[] = {
     {"ARMOR-SHRED ROCKETS", "Rocket / Normal", 0xC0C0C0, false},
     {"TRIPLE CHASING ROCKETS", "Rocket / Powerful", 0xFF9AE0, false},
     {"FLAME-LANE ROCKETS", "Rocket / Strong", 0xFF4A10, false},
-    {"CASH-SLING ROCKETS", "Rocket / Strong", 0x3DDC84, false},
+    {"CASH-DROP ROCKETS", "Rocket / Strong", 0x3DDC84, false},
     {"ZIGZAG ROCKETS", "Rocket / Normal", 0xFFC000, false},
-    {"STRAFING ROCKETS", "Rocket / Ultra", 0xFF3030, true},
+    {"TRIPLE STRAFE ROCKETS", "Rocket / Ultra", 0xFF3030, true},
     {"NUKE-ROCKET BARRAGE", "Rocket / Ultra", 0xFFFFFF, true},
     {"MINE-LAYER PODS", "Pod Gun / Strong", 0xD0D040, false},
-    {"STICKY SPLATTER PODS", "Pod Gun / Strong", 0xFF9020, false},
-    {"DOUBLE-POPPING PODS", "Pod Gun / Strong", 0xFFF0B0, false},
+    {"FIRE-SPLATTER PODS", "Pod Gun / Strong", 0xFF9020, false},
+    {"POPCORN CLUSTER PODS", "Pod Gun / Strong", 0xFFF0B0, false},
     {"HYPER-SPEED PODS", "Pod Gun / Normal", 0x60FF60, false},
     {"TRIPLE DOMINO PODS", "Pod Gun / Powerful", 0xE0E0E0, false},
     {"SKIPPING BLAST PODS", "Pod Gun / Strong", 0x60C0FF, false},
@@ -105,34 +105,34 @@ inline constexpr VariantInfo kVariantInfo[] = {
     {"MICRO-POD SCATTER", "Pod Gun / Strong", 0xFFFFFF, false},
     {"HEX-CELL BLAST PODS", "Pod Gun / Powerful", 0xFFC020, false},
     {"GEYSER PODS", "Pod Gun / Strong", 0x60E0FF, false},
-    {"STEAM-SCALD PODS", "Pod Gun / Strong", 0xE0E0FF, false},
+    {"STEAM-STUN PODS", "Pod Gun / Strong", 0xE0E0FF, false},
     {"THREE-LANE PODS", "Pod Gun / Normal", 0xA06030, false},
-    {"ECHO-BLAST PODS", "Pod Gun / Strong", 0xFF60A0, false},
+    {"FORWARD-BLAST PODS", "Pod Gun / Strong", 0xFF60A0, false},
     {"ADVANCING BLAST PODS", "Pod Gun / Normal", 0x909090, false},
     {"BACK-BLAST PODS", "Pod Gun / Normal", 0xFF8040, false},
     {"BARRICADE PODS", "Pod Gun / Strong", 0xFFFFA0, false},
     {"CASH-SPEW PODS", "Pod Gun / Strong", 0x3DDC84, false},
-    {"MEGA PODS", "Pod Gun / Ultra", 0xFF3BFF, true},
+    {"MEGA CLUSTER PODS", "Pod Gun / Ultra", 0xFF3BFF, true},
     {"FLAK-CANNON PODS", "Pod Gun / Ultra", 0xFFB000, true},
     {"GIANT BOUNCING BOMB", "Grenade Lobber / Powerful", 0x404040, false},
     {"FLASH-STUN SHELLS", "Grenade Lobber / Strong", 0xFFFFFF, false},
-    {"DICE CLUSTER SHELLS", "Grenade Lobber / Strong", 0xFF3030, false},
-    {"BELLY-FLOP SHELLS", "Grenade Lobber / Strong", 0x90B0FF, false},
-    {"BREAK-SHOT SHELLS", "Grenade Lobber / Strong", 0xF0F0F0, false},
+    {"6-BLAST DICE SHELLS", "Grenade Lobber / Strong", 0xFF3030, false},
+    {"SHOCKWAVE RING SHELLS", "Grenade Lobber / Strong", 0x90B0FF, false},
+    {"8-SHARD BREAK SHELLS", "Grenade Lobber / Strong", 0xF0F0F0, false},
     {"JUGGLED SHELL VOLLEY", "Grenade Lobber / Strong", 0xFF9AE0, false},
     {"BURNING CARPET SHELLS", "Grenade Lobber / Powerful", 0xFF6000, false},
     {"SEEKER-SPAWN SHELLS", "Grenade Lobber / Strong", 0x5CFF5C, false},
-    {"TIDAL WASH SHELLS", "Grenade Lobber / Strong", 0x30A0FF, false},
-    {"SHADOW-STRIKE SHELLS", "Grenade Lobber / Normal", 0x6040A0, false},
+    {"STUN-WAVE SHELLS", "Grenade Lobber / Strong", 0x30A0FF, false},
+    {"SHARD-BLAST SHELLS", "Grenade Lobber / Normal", 0x6040A0, false},
     {"BLADE-SPINNING SHELLS", "Grenade Lobber / Strong", 0xE0E0FF, false},
     {"BUNKER-BUSTER SHELLS", "Grenade Lobber / Powerful", 0xB07040, false},
-    {"SHATTER BOMB SHELLS", "Grenade Lobber / Strong", 0x80FFFF, false},
+    {"STUN-SHATTER SHELLS", "Grenade Lobber / Strong", 0x80FFFF, false},
     {"FIRE-RAIN FLARE SHELLS", "Grenade Lobber / Strong", 0xFFA040, false},
-    {"IMPLODING BELL SHELLS", "Grenade Lobber / Strong", 0xFFD700, false},
-    {"RACK-BREAK SHELLS", "Grenade Lobber / Powerful", 0x60FF60, false},
+    {"INWARD-RING SHELLS", "Grenade Lobber / Strong", 0xFFD700, false},
+    {"16-SHARD BREAK SHELLS", "Grenade Lobber / Powerful", 0x60FF60, false},
     {"FLAME-VENT SHELLS", "Grenade Lobber / Strong", 0xFF3010, false},
     {"TWIN-CRATER SHELLS", "Grenade Lobber / Powerful", 0xD08040, false},
-    {"ANCHOR BLAST SHELLS", "Grenade Lobber / Normal", 0x808080, false},
+    {"INWARD-SHARD SHELLS", "Grenade Lobber / Normal", 0x808080, false},
     {"FREEZING METEOR SHELLS", "Grenade Lobber / Powerful", 0xC0C0FF, false},
     {"SCRAP-STORM SHELLS", "Grenade Lobber / Strong", 0xA0A0A0, false},
     {"CARPET-RAID SHELLS", "Grenade Lobber / Ultra", 0xFF4040, true},
@@ -141,64 +141,64 @@ inline constexpr VariantInfo kVariantInfo[] = {
     {"LASER-MINE BOOTS", "Boots / Strong", 0xFF4DFF, false},
     {"CASH-BAIT BLAST BOOTS", "Boots / Strong", 0x3DDC84, false},
     {"SHRAPNEL-STEP BOOTS", "Boots / Strong", 0xD0D6E0, false},
-    {"PUNCH-TRAP BOOTS", "Boots / Normal", 0xFFB060, false},
+    {"SIDE-BLAST STEP BOOTS", "Boots / Normal", 0xFFB060, false},
     {"BEAR-TRAP BOOTS", "Boots / Strong", 0xC0C0C0, false},
     {"LAVA-STEP SPEED BOOTS", "Boots / Powerful", 0xFF3010, false},
-    {"LAUNCH-PAD BOOTS", "Boots / Normal", 0x6040A0, false},
+    {"SHARD-TRAP BOOTS", "Boots / Normal", 0x6040A0, false},
     {"CASH-TRAP BOOTS", "Boots / Normal", 0xFFD24A, false},
-    {"PISTON-STRIKE BOOTS", "Boots / Strong", 0xB0B0FF, false},
+    {"MINE-DROP BOOTS", "Boots / Strong", 0xB0B0FF, false},
     {"SLIP-AND-STUN BOOTS", "Boots / Normal", 0xFFF04C, false},
-    {"CLAW-RING BOOTS", "Boots / Strong", 0xFF80C0, false},
+    {"BLAST-RING STEP BOOTS", "Boots / Strong", 0xFF80C0, false},
     {"STEAM-VENT BOOTS", "Boots / Strong", 0xE0E0FF, false},
-    {"HAMMER SPEED BOOTS", "Boots / Powerful", 0xA0A0A0, false},
+    {"SPEED + SEEK-BLAST BOOTS", "Boots / Powerful", 0xA0A0A0, false},
     {"STICKY FREEZE BOOTS", "Boots / Normal", 0xE0C080, false},
     {"SPARK-PAD BOOTS", "Boots / Strong", 0xFFFFFF, false},
-    {"SHOVE SPEED BOOTS", "Boots / Strong", 0x40C0FF, false},
+    {"SPEED + RAM BOOTS", "Boots / Strong", 0x40C0FF, false},
     {"FLAME-JET BOOTS", "Boots / Strong", 0xFF6A00, false},
     {"FREEZE-SNARE BOOTS", "Boots / Strong", 0xC08040, false},
     {"SHOCK-PAD BOOTS", "Boots / Powerful", 0x7FFCFF, false},
     {"GLASS-SHARD BOOTS", "Boots / Normal", 0xC0F0FF, false},
-    {"DECOY BLADE BOOTS", "Boots / Ultra", 0xFFD700, true},
-    {"WARP SAW-SWEEPER BOOTS", "Boots / Ultra", 0xFF3030, true},
+    {"RAM + AUTO-BLAST BOOTS", "Boots / Ultra", 0xFFD700, true},
+    {"WARP RAM + SPIRAL BOOTS", "Boots / Ultra", 0xFF3030, true},
     {"CATCH + BROADSIDE SHIELD", "Shield / Strong", 0x60A0FF, false},
     {"SHOVE-BLAST SHIELD", "Shield / Strong", 0xFF4040, false},
-    {"RECORD-AND-REPLAY SHIELD", "Shield / Strong", 0x9AF0FF, false},
+    {"REFLECT + SPIRAL SHIELD", "Shield / Strong", 0x9AF0FF, false},
     {"CASH-VAULT SHIELD", "Shield / Strong", 0x3DDC84, false},
-    {"ARMOR-PANEL SHIELD", "Shield / Normal", 0xA0A0A0, false},
+    {"LONG-LIFE FRAG SHIELD", "Shield / Normal", 0xA0A0A0, false},
     {"ACID-DRIP SHIELD", "Shield / Strong", 0x8CFF4C, false},
     {"FIRE-BREATH SHIELD", "Shield / Strong", 0xFF8C00, false},
     {"SNAKE-STRIKE SHIELD", "Shield / Strong", 0x4CFF4C, false},
-    {"TWIN-ARC SLAM SHIELD", "Shield / Normal", 0xFFE080, false},
+    {"SIDE-SPRAY SHIELD", "Shield / Normal", 0xFFE080, false},
     {"FREEZE-AURA SHIELD", "Shield / Powerful", 0xB0F0FF, false},
-    {"TETHER-CORRIDOR SHIELD", "Shield / Normal", 0x80C0FF, false},
+    {"REAR-FIRE SHIELD", "Shield / Normal", 0x80C0FF, false},
     {"BLAST-DOOR SHIELD", "Shield / Strong", 0x808080, false},
     {"RETURN-FIRE SHIELD", "Shield / Strong", 0xFF3030, false},
-    {"SPRING-REBOUND SHIELD", "Shield / Normal", 0xFFC0FF, false},
-    {"DECOY SHOCKWAVE SHIELD", "Shield / Strong", 0xE0E0E0, false},
-    {"PLOW-PROW SHIELD", "Shield / Normal", 0x60FFC0, false},
-    {"BULLET-FUNNEL SHIELD", "Shield / Strong", 0x4080FF, false},
-    {"FLOOR-SWEEP FRAG SHIELD", "Shield / Strong", 0xFFB060, false},
+    {"REBOUND-SPRAY SHIELD", "Shield / Normal", 0xFFC0FF, false},
+    {"PULSE-NOVA SHIELD", "Shield / Strong", 0xE0E0E0, false},
+    {"FORWARD-SPRAY SHIELD", "Shield / Normal", 0x60FFC0, false},
+    {"REFLECT + REAR SHIELD", "Shield / Strong", 0x4080FF, false},
+    {"RADIAL-FRAG SHIELD", "Shield / Strong", 0xFFB060, false},
     {"TIDAL-WAVE SHIELD", "Shield / Powerful", 0x30A0FF, false},
     {"AUTO-LASER SENTRY SHIELD", "Shield / Powerful", 0x8080FF, false},
     {"WALL-SWEEPER SHIELD", "Shield / Normal", 0xC0C0C0, false},
-    {"ELECTRIC BUMPER SHIELD", "Shield / Ultra", 0x7FFCFF, true},
-    {"NOVA-PISTON SHIELD", "Shield / Ultra", 0xFFFFFF, true},
+    {"REFLECT + ZAP SHIELD", "Shield / Ultra", 0x7FFCFF, true},
+    {"MEGA-NOVA SHIELD", "Shield / Ultra", 0xFFFFFF, true},
     {"SIX FAST ORBIT SAWS", "Buzzsaw / Powerful", 0xFF6060, false},
     {"SPLITTING THROW SAWS", "Buzzsaw / Strong", 0xFFD700, false},
     {"LASER-AXLE SAWS", "Buzzsaw / Strong", 0xFF4DFF, false},
-    {"FLINGING SAWS", "Buzzsaw / Strong", 0x5CFF5C, false},
+    {"KNOCKBACK SHARD SAWS", "Buzzsaw / Strong", 0x5CFF5C, false},
     {"SHARD-BURST SAWS", "Buzzsaw / Strong", 0xE0E0E0, false},
-    {"WIDE-SWING SAWS", "Buzzsaw / Normal", 0xB07040, false},
+    {"SLOW LONG-LIFE SAWS", "Buzzsaw / Normal", 0xB07040, false},
     {"CASH-HOOK SAWS", "Buzzsaw / Strong", 0x3DDC84, false},
     {"SCOOP-AND-FLING SAWS", "Buzzsaw / Normal", 0xFFD24A, false},
-    {"BATTING SAWS", "Buzzsaw / Strong", 0xFF9020, false},
-    {"TILTED RING SAWS", "Buzzsaw / Normal", 0xC0C0FF, false},
-    {"FOUR THROWABLE SAWS", "Buzzsaw / Normal", 0xFF60A0, false},
+    {"KNOCKBACK SLUG SAWS", "Buzzsaw / Strong", 0xFF9020, false},
+    {"FOUR FAST ORBIT SAWS", "Buzzsaw / Normal", 0xC0C0FF, false},
+    {"FOUR THROWABLE SAWS", "Buzzsaw / Strong", 0xFF60A0, false},
     {"WINDMILL GUN SAWS", "Buzzsaw / Powerful", 0xFFFFFF, false},
     {"VOLLEY-FIRE SAWS", "Buzzsaw / Strong", 0x909090, false},
-    {"SHARD-HOOK SAWS", "Buzzsaw / Normal", 0xA06030, false},
+    {"INWARD-SHARD SAWS", "Buzzsaw / Normal", 0xA06030, false},
     {"SEEKER-SHOT SAWS", "Buzzsaw / Strong", 0xF0F0FF, false},
-    {"HEAVY + LIGHT SAWS", "Buzzsaw / Strong", 0x808080, false},
+    {"FIVE LONG-LIFE SAWS", "Buzzsaw / Strong", 0x808080, false},
     {"TWIN LONG-LIFE SAWS", "Buzzsaw / Normal", 0xFFE080, false},
     {"SPIRAL-SPRAY SAWS", "Buzzsaw / Powerful", 0xFF8C00, false},
     {"MAX-SPEED SPLIT SAWS", "Buzzsaw / Powerful", 0xFF3030, false},
@@ -207,16 +207,16 @@ inline constexpr VariantInfo kVariantInfo[] = {
     {"SPIRAL-STORM SAWS", "Buzzsaw / Ultra", 0xFF4DFF, true},
     {"EXPLODING THROW SAWS", "Buzzsaw / Ultra", 0xFFD700, true},
     {"SNIPER LASER HELPER", "Helper / Strong", 0xFF4D6D, false},
-    {"BOSS-PUNCH HELPER", "Helper / Strong", 0xFF8040, false},
+    {"KNOCKOUT-PUNCH HELPER", "Helper / Strong", 0xFF8040, false},
     {"WALL CROSSFIRE GUNNERS", "Helper / Strong", 0xFFE080, false},
-    {"WALL-RUNNER GUNNER", "Helper / Normal", 0x80FF80, false},
+    {"WALL-FIRE HELPER", "Helper / Normal", 0x80FF80, false},
     {"DECOY GUN TURRET", "Helper / Strong", 0xB0B0B0, false},
     {"MIRROR-SCREEN GUNNER", "Helper / Strong", 0x9AF0FF, false},
-    {"REAR-GUARD GHOST GUNNER", "Helper / Normal", 0xC0C0FF, false},
-    {"FLASH-FRAME CAMERA DRONE", "Helper / Powerful", 0xFFFFFF, false},
-    {"FLAME-HOSE ESCORT", "Helper / Strong", 0xFF6A00, false},
+    {"REAR-BURST HELPER", "Helper / Normal", 0xC0C0FF, false},
+    {"STUN-BLAST HELPER", "Helper / Powerful", 0xFFFFFF, false},
+    {"FLAME-HOSE HELPER", "Helper / Strong", 0xFF6A00, false},
     {"BODYGUARD BLAST HELPER", "Helper / Strong", 0x90C060, false},
-    {"DEATH-BALL HELPER", "Helper / Strong", 0xFFD24A, false},
+    {"BLAST-BALL HELPER", "Helper / Strong", 0xFFD24A, false},
     {"SPINNING-SHOT HELPER", "Helper / Strong", 0x5CFF5C, false},
     {"TANK-SHELL HELPER", "Helper / Powerful", 0x909090, false},
     {"FREEZE-FLASH HELPER", "Helper / Strong", 0xFFFFA0, false},
@@ -224,25 +224,25 @@ inline constexpr VariantInfo kVariantInfo[] = {
     {"REAR-GUARD HELPER", "Helper / Normal", 0xD0D0FF, false},
     {"CASH-FETCHING HELPER", "Helper / Strong", 0x3DDC84, false},
     {"FORWARD-FIRE HELPER", "Helper / Normal", 0xFF8080, false},
-    {"BOSS-SNIPING SPOTTER", "Helper / Strong", 0xFFB060, false},
+    {"ESCORT-SNIPING SPOTTER", "Helper / Strong", 0xFFB060, false},
     {"CLOSE-ZAP HELPER", "Helper / Strong", 0xFF3030, false},
     {"SHOTGUN HELPER", "Helper / Normal", 0xFFFFFF, false},
     {"DEATH-RAY DISCO HELPER", "Helper / Powerful", 0xFF6FD8, false},
-    {"SKULL PHOTON CANNON", "Helper / Ultra", 0xF0F0F0, true},
+    {"HEAVY-HUNTER SKULL CANNON", "Helper / Ultra", 0xF0F0F0, true},
     {"CIRCLING RING GUNNER", "Helper / Strong", 0xFFD700, false},
-    {"ARMAGEDDON ESCORT DRONE", "Helper / Ultra", 0xFF3BFF, true},
+    {"MULTI-ZAP MEGA HELPER", "Helper / Ultra", 0xFF3BFF, true},
     {"DEATH-DODGE EXTRA LIFE", "Extra Man / Powerful", 0xFFB060, false},
-    {"CANNONBALL EXTRA LIFE", "Extra Man / Powerful", 0xFF4040, false},
+    {"BLAST-DODGE EXTRA LIFE", "Extra Man / Powerful", 0xFF4040, false},
     {"RING-BLAST EXTRA LIFE", "Extra Man / Strong", 0xFFD24A, false},
     {"TARGET-BLAST EXTRA LIFE", "Extra Man / Strong", 0xFFFFFF, false},
     {"DECOY-GUNNER EXTRA LIFE", "Extra Man / Strong", 0xC0C0FF, false},
     {"SPIN-SHOT EXTRA LIFE", "Extra Man / Strong", 0xFF9020, false},
     {"TWIN-SNIPER EXTRA LIFE", "Extra Man / Powerful", 0x8FD8FF, false},
-    {"INSURED EXTRA LIFE", "Extra Man / Powerful", 0x3DDC84, false},
+    {"CASH-DODGE EXTRA LIFE", "Extra Man / Powerful", 0x3DDC84, false},
     {"GIANT-BLAST EXTRA LIFE", "Extra Man / Strong", 0xFF6FD8, false},
     {"PUSH-WAVE EXTRA LIFE", "Extra Man / Strong", 0x60FFC0, false},
-    {"BLOOD-TWIN EXTRA LIFE", "Extra Man / Powerful", 0xFF3030, false},
-    {"REVENGE EXTRA LIFE", "Extra Man / Powerful", 0xFF9AE0, false},
+    {"CLONE-GUN EXTRA LIFE", "Extra Man / Powerful", 0xFF3030, false},
+    {"SHARD-DODGE EXTRA LIFE", "Extra Man / Powerful", 0xFF9AE0, false},
     {"SWEEPER EXTRA LIFE", "Extra Man / Strong", 0xE0E0E0, false},
     {"PUNCH-BLAST EXTRA LIFE", "Extra Man / Strong", 0xFF8040, false},
     {"CASH-BLAST EXTRA LIFE", "Extra Man / Strong", 0xFFD700, false},
@@ -251,56 +251,56 @@ inline constexpr VariantInfo kVariantInfo[] = {
     {"GHOST-GUNNER EXTRA LIFE", "Extra Man / Strong", 0xC0F0FF, false},
     {"ORBIT-SHARD EXTRA LIFE", "Extra Man / Strong", 0xA0A0A0, false},
     {"FREEZE-DODGE EXTRA LIFE", "Extra Man / Powerful", 0x60C0FF, false},
-    {"TRIPLE-TWIN EXTRA LIFE", "Extra Man / Ultra", 0xFF4DFF, true},
-    {"THREE-WISH EXTRA LIFE", "Extra Man / Ultra", 0xFFD700, true},
-    {"OVATION NOVA EXTRA LIFE", "Extra Man / Ultra", 0xFFFFFF, true},
+    {"CLONE + TWIN EXTRA LIFE", "Extra Man / Ultra", 0xFF4DFF, true},
+    {"3X DEATH-DODGE +1 LIFE", "Extra Man / Ultra", 0xFFD700, true},
+    {"DODGE + NOVA EXTRA LIFE", "Extra Man / Ultra", 0xFFFFFF, true},
     {"FIREWALL NUKE", "Smart Bomb / Powerful", 0xFF4A10, false},
     {"CASH-RAIN NUKE", "Smart Bomb / Strong", 0x3DDC84, false},
     {"BLAST-ROW NUKE", "Smart Bomb / Powerful", 0xFF8040, false},
     {"WALL-STAMPEDE NUKE", "Smart Bomb / Powerful", 0xFFD700, false},
     {"CASH-AVALANCHE NUKE", "Smart Bomb / Ultra", 0xFFE34D, true},
-    {"COLOUR-BAR NUKE", "Smart Bomb / Powerful", 0xFF6FD8, false},
+    {"COLUMN-SWEEP NUKE", "Smart Bomb / Powerful", 0xFF6FD8, false},
     {"SHOCK-RING NUKE", "Smart Bomb / Powerful", 0xE0E0FF, false},
     {"CASH-WALL NUKE", "Smart Bomb / Powerful", 0xFFD24A, false},
     {"SKULL STARFIELD NUKE", "Smart Bomb / Powerful", 0xF0F0F0, false},
     {"SPIRAL-STORM NUKE", "Smart Bomb / Powerful", 0xFF60FF, false},
-    {"TV-FRAME NUKE", "Smart Bomb / Strong", 0x9AF0FF, false},
+    {"WALL-CLOSING NUKE", "Smart Bomb / Strong", 0x9AF0FF, false},
     {"FREEZING FLOOD NUKE", "Smart Bomb / Powerful", 0x30A0FF, false},
     {"EARTHQUAKE NUKE", "Smart Bomb / Powerful", 0xC08040, false},
     {"TORNADO NUKE", "Smart Bomb / Powerful", 0xC0C0C0, false},
-    {"SPOTLIGHT NUKE", "Smart Bomb / Powerful", 0xFFFFA0, false},
+    {"TARGET-BLAST NUKE", "Smart Bomb / Powerful", 0xFFFFA0, false},
     {"METEOR-STORM NUKE", "Smart Bomb / Ultra", 0xFF6000, true},
     {"THREE-WALL NUKE", "Smart Bomb / Strong", 0x5CFF5C, false},
     {"LASER-GRID NUKE", "Smart Bomb / Powerful", 0xFF4DFF, false},
-    {"PINBALL NUKE", "Smart Bomb / Strong", 0x60C0FF, false},
+    {"WALL-STUN NUKE", "Smart Bomb / Strong", 0x60C0FF, false},
     {"SHREDDER NUKE", "Smart Bomb / Powerful", 0xD0D6E0, false},
     {"DEATH-WHEEL NUKE", "Smart Bomb / Ultra", 0xFFD700, true},
     {"TRIPLE NUKE", "Smart Bomb / Ultra", 0xFFFFFF, true},
-    {"DEMOLITION NUKE", "Smart Bomb / Ultra", 0xFF3030, true},
-    {"DOUBLE-BARREL SHOTGUN", "Shotgun / Strong", 0xD8D8E0, false},
+    {"WALL-BLAST MEGA NUKE", "Smart Bomb / Ultra", 0xFF3030, true},
+    {"DOUBLE-BARREL SHOTGUN", "Shotgun / Normal", 0xD8D8E0, false},
     {"ACID-POOL SHOTGUN", "Shotgun / Strong", 0x8CFF4C, false},
     {"PIERCING BUCKSHOT", "Shotgun / Strong", 0xC0C0C0, false},
     {"DRAGON-FIRE SHOTGUN", "Shotgun / Powerful", 0xFF6A00, false},
     {"LAVA-SLUG SHOTGUN", "Shotgun / Powerful", 0xFF3010, false},
-    {"MEGA-KNOCKBACK SHOTGUN", "Shotgun / Strong", 0xE0E0E0, false},
+    {"MEGA-KNOCKBACK SHOTGUN", "Shotgun / Normal", 0xE0E0E0, false},
     {"WALL-BREACH SHOTGUN", "Shotgun / Strong", 0xFFB060, false},
-    {"NAILGUN SHOTGUN", "Shotgun / Strong", 0xF0F0FF, false},
+    {"FAST PIERCE SHOTGUN", "Shotgun / Strong", 0xF0F0FF, false},
     {"WIGGLE-SHOT SHOTGUN", "Shotgun / Strong", 0x5CFF5C, false},
     {"LIGHTNING ARC SHOTGUN", "Shotgun / Powerful", 0x7FFCFF, false},
-    {"BOSS-FIST SLUG CANNON", "Shotgun / Powerful", 0xFF8040, false},
+    {"HEAVY-PUNCH SHOTGUN", "Shotgun / Powerful", 0xFF8040, false},
     {"RICOCHET SHOTGUN", "Shotgun / Strong", 0x6090FF, false},
     {"SCRAP-SPRAY SHOTGUN", "Shotgun / Strong", 0xA0A0A0, false},
-    {"THUNDERCLAP SHOTGUN", "Shotgun / Powerful", 0xFFFFFF, false},
-    {"CASH-SCATTER SHOTGUN", "Shotgun / Strong", 0xFFD700, false},
-    {"TREAD-SHRED SHOTGUN", "Shotgun / Strong", 0x909090, false},
-    {"BLACK-ICE SHOTGUN", "Shotgun / Strong", 0xB0F0FF, false},
-    {"FORE + AFT SHOTGUN", "Shotgun / Strong", 0x808080, false},
+    {"STUN-SHOCK SHOTGUN", "Shotgun / Powerful", 0xFFFFFF, false},
+    {"CASH-SCATTER SHOTGUN", "Shotgun / Normal", 0xFFD700, false},
+    {"SIDE-SHARD SHOTGUN", "Shotgun / Normal", 0x909090, false},
+    {"FREEZE-ICE SHOTGUN", "Shotgun / Strong", 0xB0F0FF, false},
+    {"FORE + AFT SHOTGUN", "Shotgun / Normal", 0x808080, false},
     {"RIVET-SLUG SHOTGUN", "Shotgun / Strong", 0xE0E0FF, false},
-    {"SNAP-JAW SHOTGUN", "Shotgun / Powerful", 0xFFD700, false},
-    {"FURNACE SHOTGUN", "Shotgun / Powerful", 0xFF4A10, false},
+    {"X-CROSS PIERCE SHOTGUN", "Shotgun / Powerful", 0xFFD700, false},
+    {"FIRE-POOL SHOTGUN", "Shotgun / Powerful", 0xFF4A10, false},
     {"EARTHQUAKE SHOTGUN", "Shotgun / Ultra", 0xC08040, true},
-    {"WRECKING-BALL SHOTGUN", "Shotgun / Ultra", 0xF0F0F0, true},
-    {"HURLING SHOTGUN", "Shotgun / Powerful", 0xFF3030, false},
+    {"PIERCE-KNOCK SHOTGUN", "Shotgun / Ultra", 0xF0F0F0, true},
+    {"SUPER-KNOCK SHOTGUN", "Shotgun / Powerful", 0xFF3030, false},
     {"FINALE MEGA SHOTGUN", "Shotgun / Ultra", 0xFF6FD8, true},
 };
 inline constexpr const char* kVariantEffect[] = {
@@ -325,63 +325,63 @@ inline constexpr const char* kVariantEffect[] = {
     "BULLDOZER BOOTS",
     "MIRROR-TWIN EXTRA LIFE",
     "DEATH-CHEAT EXTRA LIFE",
-    "MINIGUN ROUNDS",
+    "7-SHOT MINIGUN",
     "PIERCE + BACKFIRE ROUNDS",
-    "BOOMERANG PIERCE ROUNDS",
+    "BOOMERANG ROUNDS",
     "RICOCHET SEEKER ROUNDS",
     "TWIN SPIRAL DRILL ROUNDS",
     "SIDE-SHRAPNEL ROUNDS",
-    "CURVING SEEKER BULLETS",
-    "DOUBLE-LANE BULLET STREAM",
+    "HOMING SEEKER ROUNDS",
+    "TWIN-LANE ROUNDS",
     "HYPER-PIERCE NEEDLES",
-    "BOUNCING PINBALL BULLETS",
+    "PINBALL BOUNCE ROUNDS",
     "FRONT + REAR ROUNDS",
     "EXPLODING FIRE ROUNDS",
-    "SLOW-MO MINEFIELD BULLETS",
+    "SLOW MINEFIELD ROUNDS",
     "CASH-SPLIT ROUNDS",
     "CROSSFIRE SPLIT ROUNDS",
     "KNOCKBACK SLUG ROUNDS",
-    "RECALL BOOMERANG STREAM",
-    "FIRE-TRAIL INCENDIARIES",
+    "DEEP BOOMERANG ROUNDS",
+    "FIRE-TRAIL ROUNDS",
     "SWEEPING TRIPLE ROUNDS",
-    "RAILGUN BORE ROUNDS",
+    "FAST RAILGUN ROUNDS",
     "CHAIN-LIGHTNING ROUNDS",
     "TWIN FAST-DRAW ROUNDS",
     "BLAST-ON-HIT ROUNDS",
     "CRAWLING SNAKE SPREAD",
     "WHIPLASH SPREAD",
-    "CRISS-CROSS BLADE FAN",
+    "CROSS-BLADE SPREAD",
     "CANNON-WALL SPREAD",
     "HOMING SKULL SPREAD",
-    "FORKING SPLIT PELLETS",
+    "FORK-SPLIT SPREAD",
     "SEVEN-WAY SPREAD",
-    "DENSE + WIDE DOUBLE FAN",
+    "WIDE SCATTER SPREAD",
     "X-CROSS SPREAD",
     "PIERCING LANE SPREAD",
-    "WEAVING LATTICE FAN",
-    "WRAPAROUND CANOPY FAN",
-    "WALL-BOUNCING FAN",
-    "PIERCING BLADE FAN",
-    "FLAMETHROWER FAN",
+    "WEAVING WAVE SPREAD",
+    "WIDE WRAP SPREAD",
+    "WALL-BOUNCING SPREAD",
+    "COBRA BLADE SPREAD",
+    "FLAMETHROWER SPREAD",
     "PRISM LASER SPREAD",
     "SPLIT-PELLET SPREAD",
     "FREEZE-NET SPREAD",
-    "THREE-PRONG SPLITTER",
-    "PULSING SQUEEZE FAN",
-    "TWIN SNAKING SIDE STREAMS",
+    "3-WAY SPLIT SPREAD",
+    "PULSING WAVE SPREAD",
+    "SIDE-SNAKE SPREAD",
     "DOUBLE-SHOT SPREAD",
     "HOVER-MINE SPREAD",
-    "WALL-HIT SHRAPNEL ROCKETS",
+    "WALL-SHRAPNEL ROCKETS",
     "FIREWORK ROCKETS",
     "FIRE-ERUPTION ROCKETS",
     "HOMING ESCORT ROCKETS",
     "BOOMERANG ROCKETS",
-    "STEAMROLLER ROCKET",
+    "CRUSH-RAM ROCKETS",
     "HAIRPIN U-TURN ROCKETS",
-    "VACUUM ROCKETS",
+    "STUN-PULL ROCKETS",
     "TWIN PARALLEL ROCKETS",
     "HOOKING SEEKER ROCKETS",
-    "CROSSING SWITCH ROCKETS",
+    "X-CROSS ROCKETS",
     "HARPOON RAM ROCKETS",
     "FLAME-EXHAUST ROCKETS",
     "LOOPING ROCKETS",
@@ -390,13 +390,13 @@ inline constexpr const char* kVariantEffect[] = {
     "ARMOR-SHRED ROCKETS",
     "TRIPLE CHASING ROCKETS",
     "FLAME-LANE ROCKETS",
-    "CASH-SLING ROCKETS",
+    "CASH-DROP ROCKETS",
     "ZIGZAG ROCKETS",
-    "STRAFING ROCKETS",
+    "TRIPLE STRAFE ROCKETS",
     "NUKE-ROCKET BARRAGE",
     "MINE-LAYER PODS",
-    "STICKY SPLATTER PODS",
-    "DOUBLE-POPPING PODS",
+    "FIRE-SPLATTER PODS",
+    "POPCORN CLUSTER PODS",
     "HYPER-SPEED PODS",
     "TRIPLE DOMINO PODS",
     "SKIPPING BLAST PODS",
@@ -408,34 +408,34 @@ inline constexpr const char* kVariantEffect[] = {
     "MICRO-POD SCATTER",
     "HEX-CELL BLAST PODS",
     "GEYSER PODS",
-    "STEAM-SCALD PODS",
+    "STEAM-STUN PODS",
     "THREE-LANE PODS",
-    "ECHO-BLAST PODS",
+    "FORWARD-BLAST PODS",
     "ADVANCING BLAST PODS",
     "BACK-BLAST PODS",
     "BARRICADE PODS",
     "CASH-SPEW PODS",
-    "MEGA PODS",
+    "MEGA CLUSTER PODS",
     "FLAK-CANNON PODS",
     "GIANT BOUNCING BOMB",
     "FLASH-STUN SHELLS",
-    "DICE CLUSTER SHELLS",
-    "BELLY-FLOP SHELLS",
-    "BREAK-SHOT SHELLS",
+    "6-BLAST DICE SHELLS",
+    "SHOCKWAVE RING SHELLS",
+    "8-SHARD BREAK SHELLS",
     "JUGGLED SHELL VOLLEY",
     "BURNING CARPET SHELLS",
     "SEEKER-SPAWN SHELLS",
-    "TIDAL WASH SHELLS",
-    "SHADOW-STRIKE SHELLS",
+    "STUN-WAVE SHELLS",
+    "SHARD-BLAST SHELLS",
     "BLADE-SPINNING SHELLS",
     "BUNKER-BUSTER SHELLS",
-    "SHATTER BOMB SHELLS",
+    "STUN-SHATTER SHELLS",
     "FIRE-RAIN FLARE SHELLS",
-    "IMPLODING BELL SHELLS",
-    "RACK-BREAK SHELLS",
+    "INWARD-RING SHELLS",
+    "16-SHARD BREAK SHELLS",
     "FLAME-VENT SHELLS",
     "TWIN-CRATER SHELLS",
-    "ANCHOR BLAST SHELLS",
+    "INWARD-SHARD SHELLS",
     "FREEZING METEOR SHELLS",
     "SCRAP-STORM SHELLS",
     "CARPET-RAID SHELLS",
@@ -444,64 +444,64 @@ inline constexpr const char* kVariantEffect[] = {
     "LASER-MINE BOOTS",
     "CASH-BAIT BLAST BOOTS",
     "SHRAPNEL-STEP BOOTS",
-    "PUNCH-TRAP BOOTS",
+    "SIDE-BLAST STEP BOOTS",
     "BEAR-TRAP BOOTS",
     "LAVA-STEP SPEED BOOTS",
-    "LAUNCH-PAD BOOTS",
+    "SHARD-TRAP BOOTS",
     "CASH-TRAP BOOTS",
-    "PISTON-STRIKE BOOTS",
+    "MINE-DROP BOOTS",
     "SLIP-AND-STUN BOOTS",
-    "CLAW-RING BOOTS",
+    "BLAST-RING STEP BOOTS",
     "STEAM-VENT BOOTS",
-    "HAMMER SPEED BOOTS",
+    "SPEED + SEEK-BLAST BOOTS",
     "STICKY FREEZE BOOTS",
     "SPARK-PAD BOOTS",
-    "SHOVE SPEED BOOTS",
+    "SPEED + RAM BOOTS",
     "FLAME-JET BOOTS",
     "FREEZE-SNARE BOOTS",
     "SHOCK-PAD BOOTS",
     "GLASS-SHARD BOOTS",
-    "DECOY BLADE BOOTS",
-    "WARP SAW-SWEEPER BOOTS",
+    "RAM + AUTO-BLAST BOOTS",
+    "WARP RAM + SPIRAL BOOTS",
     "CATCH + BROADSIDE SHIELD",
     "SHOVE-BLAST SHIELD",
-    "RECORD-AND-REPLAY SHIELD",
+    "REFLECT + SPIRAL SHIELD",
     "CASH-VAULT SHIELD",
-    "ARMOR-PANEL SHIELD",
+    "LONG-LIFE FRAG SHIELD",
     "ACID-DRIP SHIELD",
     "FIRE-BREATH SHIELD",
     "SNAKE-STRIKE SHIELD",
-    "TWIN-ARC SLAM SHIELD",
+    "SIDE-SPRAY SHIELD",
     "FREEZE-AURA SHIELD",
-    "TETHER-CORRIDOR SHIELD",
+    "REAR-FIRE SHIELD",
     "BLAST-DOOR SHIELD",
     "RETURN-FIRE SHIELD",
-    "SPRING-REBOUND SHIELD",
-    "DECOY SHOCKWAVE SHIELD",
-    "PLOW-PROW SHIELD",
-    "BULLET-FUNNEL SHIELD",
-    "FLOOR-SWEEP FRAG SHIELD",
+    "REBOUND-SPRAY SHIELD",
+    "PULSE-NOVA SHIELD",
+    "FORWARD-SPRAY SHIELD",
+    "REFLECT + REAR SHIELD",
+    "RADIAL-FRAG SHIELD",
     "TIDAL-WAVE SHIELD",
     "AUTO-LASER SENTRY SHIELD",
     "WALL-SWEEPER SHIELD",
-    "ELECTRIC BUMPER SHIELD",
-    "NOVA-PISTON SHIELD",
+    "REFLECT + ZAP SHIELD",
+    "MEGA-NOVA SHIELD",
     "SIX FAST ORBIT SAWS",
     "SPLITTING THROW SAWS",
     "LASER-AXLE SAWS",
-    "FLINGING SAWS",
+    "KNOCKBACK SHARD SAWS",
     "SHARD-BURST SAWS",
-    "WIDE-SWING SAWS",
+    "SLOW LONG-LIFE SAWS",
     "CASH-HOOK SAWS",
     "SCOOP-AND-FLING SAWS",
-    "BATTING SAWS",
-    "TILTED RING SAWS",
+    "KNOCKBACK SLUG SAWS",
+    "FOUR FAST ORBIT SAWS",
     "FOUR THROWABLE SAWS",
     "WINDMILL GUN SAWS",
     "VOLLEY-FIRE SAWS",
-    "SHARD-HOOK SAWS",
+    "INWARD-SHARD SAWS",
     "SEEKER-SHOT SAWS",
-    "HEAVY + LIGHT SAWS",
+    "FIVE LONG-LIFE SAWS",
     "TWIN LONG-LIFE SAWS",
     "SPIRAL-SPRAY SAWS",
     "MAX-SPEED SPLIT SAWS",
@@ -510,16 +510,16 @@ inline constexpr const char* kVariantEffect[] = {
     "SPIRAL-STORM SAWS",
     "EXPLODING THROW SAWS",
     "SNIPER LASER HELPER",
-    "BOSS-PUNCH HELPER",
+    "KNOCKOUT-PUNCH HELPER",
     "WALL CROSSFIRE GUNNERS",
-    "WALL-RUNNER GUNNER",
+    "WALL-FIRE HELPER",
     "DECOY GUN TURRET",
     "MIRROR-SCREEN GUNNER",
-    "REAR-GUARD GHOST GUNNER",
-    "FLASH-FRAME CAMERA DRONE",
-    "FLAME-HOSE ESCORT",
+    "REAR-BURST HELPER",
+    "STUN-BLAST HELPER",
+    "FLAME-HOSE HELPER",
     "BODYGUARD BLAST HELPER",
-    "DEATH-BALL HELPER",
+    "BLAST-BALL HELPER",
     "SPINNING-SHOT HELPER",
     "TANK-SHELL HELPER",
     "FREEZE-FLASH HELPER",
@@ -527,25 +527,25 @@ inline constexpr const char* kVariantEffect[] = {
     "REAR-GUARD HELPER",
     "CASH-FETCHING HELPER",
     "FORWARD-FIRE HELPER",
-    "BOSS-SNIPING SPOTTER",
+    "ESCORT-SNIPING SPOTTER",
     "CLOSE-ZAP HELPER",
     "SHOTGUN HELPER",
     "DEATH-RAY DISCO HELPER",
-    "SKULL PHOTON CANNON",
+    "HEAVY-HUNTER SKULL CANNON",
     "CIRCLING RING GUNNER",
-    "ARMAGEDDON ESCORT DRONE",
+    "MULTI-ZAP MEGA HELPER",
     "DEATH-DODGE EXTRA LIFE",
-    "CANNONBALL EXTRA LIFE",
+    "BLAST-DODGE EXTRA LIFE",
     "RING-BLAST EXTRA LIFE",
     "TARGET-BLAST EXTRA LIFE",
     "DECOY-GUNNER EXTRA LIFE",
     "SPIN-SHOT EXTRA LIFE",
     "TWIN-SNIPER EXTRA LIFE",
-    "INSURED EXTRA LIFE",
+    "CASH-DODGE EXTRA LIFE",
     "GIANT-BLAST EXTRA LIFE",
     "PUSH-WAVE EXTRA LIFE",
-    "BLOOD-TWIN EXTRA LIFE",
-    "REVENGE EXTRA LIFE",
+    "CLONE-GUN EXTRA LIFE",
+    "SHARD-DODGE EXTRA LIFE",
     "SWEEPER EXTRA LIFE",
     "PUNCH-BLAST EXTRA LIFE",
     "CASH-BLAST EXTRA LIFE",
@@ -554,32 +554,32 @@ inline constexpr const char* kVariantEffect[] = {
     "GHOST-GUNNER EXTRA LIFE",
     "ORBIT-SHARD EXTRA LIFE",
     "FREEZE-DODGE EXTRA LIFE",
-    "TRIPLE-TWIN EXTRA LIFE",
-    "THREE-WISH EXTRA LIFE",
-    "OVATION NOVA EXTRA LIFE",
+    "CLONE + TWIN EXTRA LIFE",
+    "3X DEATH-DODGE +1 LIFE",
+    "DODGE + NOVA EXTRA LIFE",
     "FIREWALL NUKE",
     "CASH-RAIN NUKE",
     "BLAST-ROW NUKE",
     "WALL-STAMPEDE NUKE",
     "CASH-AVALANCHE NUKE",
-    "COLOUR-BAR NUKE",
+    "COLUMN-SWEEP NUKE",
     "SHOCK-RING NUKE",
     "CASH-WALL NUKE",
     "SKULL STARFIELD NUKE",
     "SPIRAL-STORM NUKE",
-    "TV-FRAME NUKE",
+    "WALL-CLOSING NUKE",
     "FREEZING FLOOD NUKE",
     "EARTHQUAKE NUKE",
     "TORNADO NUKE",
-    "SPOTLIGHT NUKE",
+    "TARGET-BLAST NUKE",
     "METEOR-STORM NUKE",
     "THREE-WALL NUKE",
     "LASER-GRID NUKE",
-    "PINBALL NUKE",
+    "WALL-STUN NUKE",
     "SHREDDER NUKE",
     "DEATH-WHEEL NUKE",
     "TRIPLE NUKE",
-    "DEMOLITION NUKE",
+    "WALL-BLAST MEGA NUKE",
     "DOUBLE-BARREL SHOTGUN",
     "ACID-POOL SHOTGUN",
     "PIERCING BUCKSHOT",
@@ -587,37 +587,37 @@ inline constexpr const char* kVariantEffect[] = {
     "LAVA-SLUG SHOTGUN",
     "MEGA-KNOCKBACK SHOTGUN",
     "WALL-BREACH SHOTGUN",
-    "NAILGUN SHOTGUN",
+    "FAST PIERCE SHOTGUN",
     "WIGGLE-SHOT SHOTGUN",
     "LIGHTNING ARC SHOTGUN",
-    "BOSS-FIST SLUG CANNON",
+    "HEAVY-PUNCH SHOTGUN",
     "RICOCHET SHOTGUN",
     "SCRAP-SPRAY SHOTGUN",
-    "THUNDERCLAP SHOTGUN",
+    "STUN-SHOCK SHOTGUN",
     "CASH-SCATTER SHOTGUN",
-    "TREAD-SHRED SHOTGUN",
-    "BLACK-ICE SHOTGUN",
+    "SIDE-SHARD SHOTGUN",
+    "FREEZE-ICE SHOTGUN",
     "FORE + AFT SHOTGUN",
     "RIVET-SLUG SHOTGUN",
-    "SNAP-JAW SHOTGUN",
-    "FURNACE SHOTGUN",
+    "X-CROSS PIERCE SHOTGUN",
+    "FIRE-POOL SHOTGUN",
     "EARTHQUAKE SHOTGUN",
-    "WRECKING-BALL SHOTGUN",
-    "HURLING SHOTGUN",
+    "PIERCE-KNOCK SHOTGUN",
+    "SUPER-KNOCK SHOTGUN",
     "FINALE MEGA SHOTGUN",
 };
 inline constexpr VariantRecipe kVariantRecipe[] = {
     {},
     {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 1 Hot Lead
     {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 2 Ricochet Shot
-    {1, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 3 Wall of Lead
-    {1, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 4 Shrapnel Blast
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 5 Cluster Bomb
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 6 Napalm Grenade
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 7 Tunnel Rocket
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 8 Twin Seekers
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 9 Mortar Barrage
-    {4, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 10 Quake Shell
+    {1, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 3 Wall of Lead
+    {1, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 4 Shrapnel Blast
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 5 Cluster Bomb
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 6 Napalm Grenade
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 7 Tunnel Rocket
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 8 Twin Seekers
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 9 Mortar Barrage
+    {4, 3, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 10 Quake Shell
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 11 Buzz Storm
     {7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 12 Thrown Blades
     {10, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 13 Double Tap
@@ -629,126 +629,126 @@ inline constexpr VariantRecipe kVariantRecipe[] = {
     {9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 19 Clone
     {9, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 20 Last Stand
     {0, 4, 0, 420, 6, 6, 5, 140, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 21 Minigun
-    {0, 3, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, {0, 0, 2, 2, 24, 26, 18, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 22 Exit Wound
+    {0, 3, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, {0, 0, 3, 2, 28, 28, 20, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 22 Exit Wound
     {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 40, 1, 0, 16, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 23 Pin Cushion
     {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 2, 4, 12, 26, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 24 Buyback
     {0, 2, 0, 540, 1, 10, 0, 0, 9, 5, 0, 0, 1, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 25 Corkscrew
-    {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 3, 20, 22, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 26 Scrap Cannon
-    {0, 2, 0, 540, 0, 0, 0, 0, 0, 0, 7, 80, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 27 Curveball
+    {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 3, 24, 24, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 26 Scrap Cannon
+    {0, 2, 0, 540, 0, 0, 0, 115, 0, 0, 8, 85, 1, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 27 Curveball
     {0, 1, 0, 600, 1, 10, 4, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 28 Carbon Copy
     {0, 3, 0, 480, 0, 0, 0, 150, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 29 Hot Needle
     {0, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, {0, 0, 2, 0, 0, 20, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 30 Ballpoint
     {0, 1, 0, 600, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 31 Five O'Clock
-    {0, 4, 0, 420, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, {2, 10, 4, 0, 0, 24, 12, 16, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 32 Tracer Stitch
+    {0, 4, 0, 420, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 1, {2, 12, 5, 0, 0, 26, 14, 20, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 32 Tracer Stitch
     {0, 1, 0, 600, 0, 0, 0, 45, 0, 0, 0, 90, 2, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 33 Brake Lights
     {0, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 2, 1, 40, 0, 0, 0, 6, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 34 Counterfeit
     {0, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, {0, 0, 2, 3, 10, 30, 20, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 35 Needle Threader
-    {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, {0, 0, 1, 1, 0, 24, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 36 Full Stop
+    {0, 1, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, {0, 0, 2, 1, 24, 26, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 36 Full Stop
     {0, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 36, 3, 0, 12, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 37 Backspace
     {0, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 38 Fuse Wire
     {0, 2, 0, 540, 2, 9, 0, 0, 4, 8, 0, 0, 0, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 39 Sight Reader
     {0, 3, 0, 480, 0, 0, 0, 165, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, {0, 0, 2, 3, 0, 28, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 40 Dead Center
-    {0, 4, 0, 420, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, {1, 0, 5, 4, 40, 36, 28, 0, 0, 3, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 41 Short Circuit
+    {0, 4, 0, 420, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, {1, 0, 6, 4, 45, 38, 28, 0, 0, 3, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 41 Short Circuit
     {0, 1, 0, 600, 1, 8, 0, 125, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 42 Running Start
-    {0, 3, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, {3, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 43 Primer Punch
-    {1, 2, 65, 0, 2, 16, 0, 0, 12, 5, 0, 0, 1, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 44 Snake Gun
-    {1, 1, 80, 0, 2, 26, 0, 120, 5, 7, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 45 Bead Whip
-    {1, 2, 65, 0, 2, 32, 0, 0, -7, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 46 Scissor Jack
-    {1, 2, 65, 0, 4, 12, 4, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 47 Flatface Broadside
-    {1, 3, 50, 0, 4, 14, 0, 0, 0, 0, 4, 0, 1, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 48 Skull Choir
-    {1, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 1, 50, 24, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 49 Wishbone
-    {1, 2, 65, 0, 4, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 50 Hand Fan
-    {1, 2, 65, 0, 4, 8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 51 Peacock
-    {1, 1, 80, 0, 2, 22, 0, 0, -5, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 52 Hourglass
-    {1, 2, 65, 0, 4, 8, 4, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 53 Needle Rain
-    {1, 1, 80, 0, 2, 18, 0, 0, 6, 6, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 54 Cat's Cradle
-    {1, 2, 65, 0, 4, 34, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 55 Umbrella
-    {1, 2, 65, 0, 2, 14, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 56 Broken Mirror
-    {1, 3, 50, 0, 2, 20, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, {0, 0, 2, 3, 0, 22, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 57 King Cobra
-    {1, 3, 50, 0, 2, 12, 0, 80, 0, 0, 0, 14, 2, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 58 Firebreather
-    {1, 4, 40, 0, 6, 9, 0, 160, 0, 0, 0, 0, 4, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 59 Orb Prism
-    {1, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 1, 60, 20, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 60 Birdshot
-    {1, 2, 65, 0, 2, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 0, 0, 16, 10, 0, 0, 3, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 61 Cast Net
-    {1, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 3, 1, 70, 26, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 62 Crowfoot
-    {1, 1, 80, 0, 2, 20, 0, 0, -6, 4, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 63 Accordion
-    {1, 2, 65, 0, 2, 28, 0, 0, 10, 6, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 64 Sidewinder
-    {1, 3, 50, 0, 5, 6, 5, 115, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 65 Double Exposure
-    {1, 1, 80, 0, 0, 0, 0, 40, 0, 0, 0, 80, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 66 Welcome Mat
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 4, 5, 120, 24, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 67 Bank Job
-    {2, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 0, 0, 20, 10, 0, 0, 0, 0}, {3, 18, 8, 0, 0, 22, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 68 Bottle Rocket
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 16, 0, 5, 0, 0, 0, 20, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 69 Wall Borer
-    {2, 2, 65, 0, 1, 12, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 70 Headliner
-    {2, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 71 Return Address
-    {2, 2, 65, 0, 0, 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, {2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 72 Steamroller
-    {2, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 73 Wrong Way
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {1, 0, 4, 5, 0, 16, 12, 0, 0, 4, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 74 Draft Horse
-    {2, 2, 65, 0, 1, 14, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 75 Rail Splitter
-    {2, 2, 65, 0, 0, 0, 0, 0, 3, 0, 6, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 4, 0, 26, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 76 Skyhook
-    {2, 2, 65, 0, 1, 20, 0, 0, -3, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 77 Switchyard
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, {1, 0, 2, 1, 0, 20, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 78 Harpoon Motor
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 79 Pilot Light
-    {2, 1, 80, 0, 0, 0, 0, 0, 7, 0, 0, 70, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 80 Traffic Circle
-    {2, 3, 50, 0, 2, 14, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 81 Escort Flight
-    {2, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 3, 30, 26, 20, 0, 0, 0, 0}, {1, 0, 6, 5, 90, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 82 Starboard
-    {2, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 0, 0, 22, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 83 Tin Opener
-    {2, 3, 50, 0, 2, 8, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 84 Tail Chaser
-    {2, 2, 65, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 85 Fire Escape
-    {2, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 0, 0, 20, 10, 0, 5, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 86 Dead Letter
-    {2, 1, 80, 0, 0, 0, 0, 0, 14, 6, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 87 Turn Signal
-    {2, 4, 40, 0, 2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 3, 0, 28, 18, 0, 0, 0, 0}, {3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 88 Convoy Breaker
-    {2, 4, 40, 0, 4, 9, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {4, 24, 4, 0, 0, 0, 0, 0, 0, 0, 12}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 89 Victory Lap
-    {3, 2, 65, 0, 2, 12, 4, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 90 Mine Stitcher
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 8, 0, 0, 22, 12, 16, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 91 Hot Potato
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 92 Popcorn Gun
-    {3, 1, 80, 0, 0, 0, 0, 170, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 14, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 93 Fast Forward
-    {3, 3, 50, 0, 2, 14, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 94 Domino Drum
-    {3, 2, 65, 0, 0, 0, 0, 130, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 26, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 95 Skipping Stones
-    {3, 2, 65, 0, 3, 10, 0, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 96 Grape Press
-    {3, 1, 80, 0, 2, 24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 97 Marbles
-    {3, 3, 50, 0, 2, 10, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 14, 4, 0, 0, 20, 8, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 98 Firecracker Belt
-    {3, 2, 65, 0, 2, 16, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 99 Rush Hour
-    {3, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 5, 0, 0, 24, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 100 Angle Grinder
-    {3, 2, 65, 0, 4, 30, 5, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 101 Salt Shaker
-    {3, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 102 Honeycomb
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 10, 0, 0, 18, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 103 Soda Fountain
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 30, 0, 6, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 104 Double Boiler
-    {3, 1, 80, 0, 2, 16, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 105 Rake Teeth
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 14, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 106 Rubber Stamp
-    {3, 1, 80, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 107 Ratchet
-    {3, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 3, 2, 40, 22, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 108 Backwash
-    {3, 2, 65, 0, 4, 10, 4, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 109 Picket Line
-    {3, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 4, 0, 0, 20, 10, 0, 4, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 110 Prize Dispenser
-    {3, 4, 40, 0, 2, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {5, 22, 8, 0, 0, 24, 14, 0, 0, 0, 8}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 111 Mouthful
-    {3, 4, 40, 0, 4, 10, 0, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 12, 6, 0, 0, 26, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 112 Flak Hose
-    {4, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {7, 26, 0, 0, 0, 0, 0, 0, 0, 0, 10}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 113 Big Bombs
-    {4, 2, 65, 0, 2, 28, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 114 Photo Finish
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 115 Loaded Dice
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 10, 0, 0, 20, 16, 0, 0, 0, 6}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 116 Stage Diver
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 8, 0, 0, 28, 22, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 117 Cue Ball
-    {4, 2, 65, 0, 2, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 118 Juggler
-    {4, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 14, 8, 0, 0, 14, 10, 60, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 119 Cinder Block
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 6, 4, 60, 18, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 120 Snake Basket
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {4, 30, 0, 0, 0, 0, 0, 0, 0, 6, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 121 Splashdown
-    {4, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 12, 4, 0, 0, 18, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 122 Umbra
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 10, 0, 0, 26, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 123 Lawn Dart
-    {4, 3, 50, 0, 1, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {5, 18, 0, 0, 0, 0, 0, 0, 0, 0, 8}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 124 Bunker Buster
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 10, 0, 0, 22, 12, 0, 0, 6, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 125 Dead Drop
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 4, 0, 0, 10, 14, 40, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 126 Parachute Flare
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 22, 4, 5, 0, 20, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 127 Bell Ringer
-    {4, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 14, 0, 0, 26, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 128 Billiard Break
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 10, 0, 0, 0, 0, 0, 60, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 129 Fire Escape Hatch
-    {4, 3, 50, 0, 1, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 130 Double Crater
-    {4, 1, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 4, 5, 0, 22, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 131 Anchor Drop
-    {4, 3, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 28, 0, 0, 0, 0, 0, 0, 0, 6, 12}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 132 Moon Shot
-    {4, 2, 65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 9, 0, 0, 18, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 133 Scrapyard
-    {4, 4, 40, 0, 4, 24, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 16, 4, 0, 0, 22, 12, 0, 0, 0, 4}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 134 Open Sesame
-    {4, 4, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {10, 40, 12, 0, 0, 26, 20, 60, 0, 8, 14}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 135 Sundial
-    {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 24, 0, 12, 0, {0, 0, 4, 0, 0, 14, 28, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 136 Snake Pit
+    {0, 3, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, {3, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 43 Primer Punch
+    {1, 2, 75, 0, 2, 16, 0, 0, 12, 5, 0, 0, 1, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 44 Snake Gun
+    {1, 1, 85, 0, 2, 26, 0, 120, 5, 7, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 45 Bead Whip
+    {1, 2, 75, 0, 2, 32, 0, 0, -7, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 46 Scissor Jack
+    {1, 2, 75, 0, 4, 12, 4, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 47 Flatface Broadside
+    {1, 3, 62, 0, 4, 14, 0, 0, 0, 0, 4, 0, 1, 0, 0, 3, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 48 Skull Choir
+    {1, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 1, 50, 24, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 49 Wishbone
+    {1, 2, 75, 0, 4, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 50 Hand Fan
+    {1, 2, 75, 0, 4, 8, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 51 Peacock
+    {1, 1, 85, 0, 2, 22, 0, 0, -5, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 52 Hourglass
+    {1, 2, 75, 0, 4, 8, 4, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 53 Needle Rain
+    {1, 1, 85, 0, 2, 18, 0, 0, 6, 6, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 54 Cat's Cradle
+    {1, 2, 75, 0, 4, 34, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 55 Umbrella
+    {1, 2, 75, 0, 2, 14, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 56 Broken Mirror
+    {1, 4, 50, 0, 4, 16, 0, 0, 0, 0, 0, 0, 4, 0, 0, 2, 0, 0, {1, 0, 4, 3, 0, 26, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 57 King Cobra
+    {1, 3, 62, 0, 3, 14, 0, 90, 0, 0, 0, 22, 2, 0, 0, 0, 0, 1, {1, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 58 Firebreather
+    {1, 4, 50, 0, 6, 9, 0, 160, 0, 0, 0, 0, 4, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 59 Orb Prism
+    {1, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 1, 60, 20, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 60 Birdshot
+    {1, 2, 75, 0, 2, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 0, 0, 16, 10, 0, 0, 3, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 61 Cast Net
+    {1, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 3, 1, 70, 26, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 62 Crowfoot
+    {1, 1, 85, 0, 2, 20, 0, 0, -6, 4, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 63 Accordion
+    {1, 2, 75, 0, 2, 28, 0, 0, 10, 6, 0, 0, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 64 Sidewinder
+    {1, 3, 62, 0, 6, 7, 5, 120, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 65 Double Exposure
+    {1, 1, 85, 0, 1, 18, 0, 42, 0, 0, 0, 85, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 66 Welcome Mat
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 4, 5, 100, 22, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 67 Bank Job
+    {2, 3, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 0, 0, 20, 10, 0, 0, 0, 0}, {3, 18, 8, 0, 0, 22, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 68 Bottle Rocket
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 14, 0, 5, 0, 0, 0, 10, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 69 Wall Borer
+    {2, 2, 75, 0, 1, 12, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 70 Headliner
+    {2, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 71 Return Address
+    {2, 2, 75, 0, 0, 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, {2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 72 Steamroller
+    {2, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 73 Wrong Way
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {1, 0, 4, 5, 0, 16, 12, 0, 0, 4, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 74 Draft Horse
+    {2, 2, 75, 0, 1, 14, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 75 Rail Splitter
+    {2, 2, 75, 0, 0, 0, 0, 0, 3, 0, 6, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 4, 0, 26, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 76 Skyhook
+    {2, 2, 75, 0, 1, 20, 0, 0, -3, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 77 Switchyard
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, {1, 0, 2, 1, 0, 20, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 78 Harpoon Motor
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 40, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 79 Pilot Light
+    {2, 1, 85, 0, 0, 0, 0, 0, 7, 0, 0, 75, 0, 0, 0, 0, 0, 0, {0, 0, 2, 0, 0, 20, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 80 Traffic Circle
+    {2, 3, 62, 0, 2, 14, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 81 Escort Flight
+    {2, 3, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 5, 3, 32, 28, 22, 0, 0, 0, 0}, {2, 14, 6, 5, 90, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 82 Starboard
+    {2, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 0, 0, 22, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 83 Tin Opener
+    {2, 3, 62, 0, 2, 10, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 4, 0, 24, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 84 Tail Chaser
+    {2, 2, 75, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 85 Fire Escape
+    {2, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 0, 0, 22, 12, 0, 4, 0, 0}, {1, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 86 Dead Letter
+    {2, 1, 85, 0, 0, 0, 0, 115, 14, 6, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 3, 0, 20, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 87 Turn Signal
+    {2, 4, 50, 0, 2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 3, 0, 28, 18, 0, 0, 0, 0}, {3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 88 Convoy Breaker
+    {2, 4, 50, 0, 3, 11, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 22, 4, 0, 0, 0, 0, 0, 0, 0, 10}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 89 Victory Lap
+    {3, 2, 75, 0, 1, 14, 4, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 90 Mine Stitcher
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 8, 0, 0, 22, 12, 16, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 91 Hot Potato
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 92 Popcorn Gun
+    {3, 1, 85, 0, 0, 0, 0, 175, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 16, 2, 1, 0, 24, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 93 Fast Forward
+    {3, 3, 62, 0, 2, 14, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 94 Domino Drum
+    {3, 2, 75, 0, 0, 0, 0, 130, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 26, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 95 Skipping Stones
+    {3, 2, 75, 0, 3, 10, 0, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 96 Grape Press
+    {3, 1, 85, 0, 2, 24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 97 Marbles
+    {3, 3, 62, 0, 2, 10, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 14, 4, 0, 0, 20, 8, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 98 Firecracker Belt
+    {3, 2, 75, 0, 2, 16, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 99 Rush Hour
+    {3, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 6, 0, 0, 24, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 100 Angle Grinder
+    {3, 2, 75, 0, 4, 30, 5, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 101 Salt Shaker
+    {3, 3, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 22, 4, 0, 0, 20, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 102 Honeycomb
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 10, 0, 0, 18, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 103 Soda Fountain
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 14, 0, 0, 0, 0, 0, 32, 0, 6, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 104 Double Boiler
+    {3, 1, 85, 0, 2, 16, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 105 Rake Teeth
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 14, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 106 Rubber Stamp
+    {3, 1, 85, 0, 0, 0, 0, 120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 107 Ratchet
+    {3, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 3, 2, 40, 22, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 108 Backwash
+    {3, 2, 75, 0, 4, 10, 4, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 109 Picket Line
+    {3, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 4, 0, 0, 20, 10, 0, 4, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 110 Prize Dispenser
+    {3, 4, 50, 0, 2, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {5, 22, 8, 0, 0, 24, 14, 0, 0, 0, 8}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 111 Mouthful
+    {3, 4, 50, 0, 4, 10, 0, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 12, 6, 0, 0, 26, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 112 Flak Hose
+    {4, 3, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {7, 26, 0, 0, 0, 0, 0, 0, 0, 0, 10}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 113 Big Bombs
+    {4, 2, 75, 0, 2, 28, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 114 Photo Finish
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 115 Loaded Dice
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 10, 0, 0, 20, 16, 0, 0, 0, 6}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 116 Stage Diver
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 8, 0, 0, 28, 22, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 117 Cue Ball
+    {4, 2, 75, 0, 2, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 118 Juggler
+    {4, 3, 62, 0, 1, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 16, 6, 0, 0, 16, 12, 36, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 119 Cinder Block
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 8, 4, 60, 20, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 120 Snake Basket
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {4, 30, 0, 0, 0, 0, 0, 0, 0, 6, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 121 Splashdown
+    {4, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 12, 4, 0, 0, 18, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 122 Umbra
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 10, 0, 0, 26, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 123 Lawn Dart
+    {4, 3, 62, 0, 1, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {5, 18, 0, 0, 0, 0, 0, 0, 0, 0, 8}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 124 Bunker Buster
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 16, 10, 0, 0, 22, 14, 0, 0, 6, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 125 Dead Drop
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 16, 6, 0, 0, 14, 16, 45, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 126 Parachute Flare
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 22, 4, 5, 0, 20, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 127 Bell Ringer
+    {4, 3, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 16, 16, 0, 0, 28, 22, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 128 Billiard Break
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 14, 4, 0, 0, 18, 12, 60, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 129 Fire Escape Hatch
+    {4, 3, 62, 0, 1, 48, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {4, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 130 Double Crater
+    {4, 1, 85, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 4, 5, 0, 22, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 131 Anchor Drop
+    {4, 3, 62, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 30, 0, 0, 0, 0, 0, 0, 0, 8, 12}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 132 Moon Shot
+    {4, 2, 75, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, 0, 9, 0, 0, 18, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 133 Scrapyard
+    {4, 4, 50, 0, 4, 24, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {3, 16, 4, 0, 0, 22, 12, 0, 0, 0, 4}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 134 Open Sesame
+    {4, 4, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {10, 40, 12, 0, 0, 26, 20, 60, 0, 8, 14}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 135 Sundial
+    {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 24, 0, 12, 0, {0, 0, 4, 4, 40, 16, 28, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 136 Snake Pit
     {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 0, 12, 0, {1, 0, 4, 3, 0, 30, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 137 Orb Stapler
-    {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 0, 12, 0, {2, 10, 0, 0, 0, 0, 0, 0, 4, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 138 Prize Fight
+    {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 26, 0, 12, 0, {2, 12, 0, 0, 0, 0, 0, 0, 3, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 138 Prize Fight
     {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 26, 0, 12, 0, {0, 0, 8, 0, 0, 18, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 139 Saw Gate
     {5, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 36, 0, 12, 0, {1, 0, 2, 3, 0, 24, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 140 Door Knocker
-    {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 34, 0, 12, 0, {3, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 141 Bear Trap
+    {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 28, 0, 12, 0, {3, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 141 Bear Trap
     {5, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 12, 0, {0, 0, 2, 3, 0, 16, 10, 30, 0, 0, 0}, 115, 0, 0, 0, 0, 0, 0, 0},   // 142 Floor Is Lava
     {5, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 40, 0, 12, 0, {1, 0, 3, 0, 0, 26, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 143 Trapdoor
     {5, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 36, 0, 12, 0, {0, 0, 6, 0, 0, 20, 12, 0, 12, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 144 Toll Booth
@@ -756,7 +756,7 @@ inline constexpr VariantRecipe kVariantRecipe[] = {
     {5, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 0, 12, 0, {0, 0, 2, 3, 0, 18, 10, 0, 0, 10, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 146 Banana Peel
     {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 40, 0, 12, 0, {4, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 147 Cat's Paw
     {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 0, 12, 0, {0, 0, 6, 3, 40, 22, 14, 0, 0, 4, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 148 Pressure Cooker
-    {5, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 22, 0, 1, 0, {2, 8, 0, 0, 0, 0, 0, 0, 0, 0, 4}, 120, 0, 0, 0, 0, 0, 0, 0},   // 149 Trip Hammer
+    {5, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 28, 0, 1, 0, {2, 8, 0, 0, 0, 0, 0, 0, 0, 0, 4}, 120, 0, 0, 0, 0, 0, 0, 0},   // 149 Trip Hammer
     {5, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 0, 12, 0, {0, 0, 2, 0, 0, 10, 20, 0, 0, 4, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 150 Flypaper
     {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 36, 0, 12, 0, {0, 0, 8, 0, 0, 24, 18, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 151 Trip Meter
     {5, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 120, 1, 0, 0, 0, 0, 0, 0},   // 152 One Way Street
@@ -765,22 +765,22 @@ inline constexpr VariantRecipe kVariantRecipe[] = {
     {5, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 0, 12, 0, {1, 0, 4, 3, 0, 32, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 155 Landline
     {5, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 0, 12, 0, {0, 0, 6, 0, 0, 18, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 156 Break Glass
     {5, 4, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 0, 10, 4, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 130, 1, 0, 0, 0, 0, 0, 0},   // 157 False Exit
-    {5, 4, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 10, 0, 8, 0, {0, 0, 4, 0, 0, 28, 14, 0, 0, 0, 0}, 140, 1, 0, 0, 0, 0, 0, 0},   // 158 Spring Cleaning
+    {5, 4, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 9, 0, 8, 0, {0, 0, 5, 0, 0, 28, 16, 0, 0, 0, 0}, 140, 1, 0, 0, 0, 0, 0, 0},   // 158 Spring Cleaning
     {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 45, 0, 3, 0, {0, 0, 4, 0, 60, 26, 20, 0, 0, 0, 0}, 0, 0, 1, 0, 0, 0, 0, 0},   // 159 Blast Catcher
-    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {1, 0, 2, 1, 0, 20, 10, 0, 0, 0, 0}, {8, 40, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 160 Panic Button
+    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {2, 10, 3, 1, 0, 22, 12, 0, 0, 0, 0}, {10, 42, 0, 0, 0, 0, 0, 0, 0, 0, 6}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 160 Panic Button
     {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 50, 0, 8, 0, {0, 0, 6, 0, 0, 24, 20, 0, 0, 0, 0}, 0, 0, 1, 0, 0, 0, 0, 0},   // 161 Commercial Break
     {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 0, 0, 20, 10, 0, 3, 0, 0}, {6, 30, 0, 0, 0, 0, 0, 0, 1, 0, 0}, 0, 0, 0, 0, 60, 0, 7, 0, {2, 14, 0, 0, 0, 0, 0, 0, 4, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 162 Safety Deposit
-    {6, 1, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 1, 0, 22, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 163 Pit Crew
+    {6, 1, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {1, 0, 3, 1, 0, 24, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 163 Pit Crew
     {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 0, 12, 0, {0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 164 Acid Mantle
-    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 0, 3, 0, {0, 0, 4, 0, 30, 18, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 165 Bellows Guard
+    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 32, 0, 3, 0, {0, 0, 4, 0, 32, 20, 14, 12, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 165 Bellows Guard
     {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 34, 0, 1, 0, {0, 0, 2, 4, 16, 28, 18, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 166 Venom Hood
     {6, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 40, 0, 0, 0, {0, 0, 4, 3, 40, 24, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 167 Split Decision
-    {6, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 0, 0, 16, 10, 0, 0, 4, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 60, 0, 0, 0, {1, 0, 8, 0, 0, 20, 14, 0, 0, 16, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 168 Icebox
+    {6, 3, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 0, 0, 18, 12, 0, 0, 4, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 36, 0, 0, 0, {2, 16, 8, 0, 0, 22, 16, 0, 0, 14, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 168 Icebox
     {6, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 32, 0, 4, 0, {0, 0, 3, 0, 20, 26, 18, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 169 Umbilical
-    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 170 Blast Door
-    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 4, 0, 28, 20, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 1, 0, 0, 0, 0, 0},   // 171 Bullseye
-    {6, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 1, 60, 24, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 172 Shock Absorber
-    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 60, 0, 7, 0, {4, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 173 Body Double
+    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {3, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 170 Blast Door
+    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 4, 24, 30, 22, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 1, 0, 0, 0, 0, 0},   // 171 Bullseye
+    {6, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 1, 50, 22, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 1, 0, 0, 0, 0, 0},   // 172 Shock Absorber
+    {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 72, 0, 7, 0, {4, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 173 Body Double
     {6, 1, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 24, 0, 3, 0, {0, 0, 3, 0, 50, 22, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 174 Safe Passage
     {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 36, 0, 4, 0, {0, 0, 4, 0, 40, 26, 16, 0, 0, 0, 0}, 0, 0, 1, 0, 0, 0, 0, 0},   // 175 Storm Drain
     {6, 2, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 40, 0, 0, 0, {0, 0, 8, 0, 0, 22, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 176 Blast Apron
@@ -792,122 +792,122 @@ inline constexpr VariantRecipe kVariantRecipe[] = {
     {7, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 0, 0, 22, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 6, 2, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 182 Double Circle
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 3, 0, 24, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3, 0, 0, 1, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 183 Cobra Guillotine
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 2, 0, 0, 0, 14, 0, 8, 0, {0, 0, 2, 0, 0, 30, 18, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 184 Rotisserie
-    {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, {0, 0, 2, 1, 0, 28, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 185 Serpent Reel
+    {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 0, {0, 0, 3, 1, 24, 28, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 185 Serpent Reel
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 3, 0, 0, 20, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 186 Chain Gang
     {7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3, -1, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 187 Jackknife
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 0, 0, 20, 10, 0, 4, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 188 Prize Hook
     {7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 2, 0, 0, 1, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 189 Forklift
-    {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0, {0, 0, 1, 1, 0, 34, 24, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 190 Switch Hitter
+    {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, {0, 0, 3, 1, 20, 34, 24, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 190 Switch Hitter
     {7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 1, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 191 Saturn Return
-    {7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 1, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 192 Yo-Yo
+    {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 1, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 192 Yo-Yo
     {7, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 5, 2, 0, 0, 12, 0, 8, 0, {0, 0, 4, 0, 0, 22, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 193 Windmill
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 40, 0, 3, 0, {0, 0, 2, 0, 10, 18, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 194 Rolling Stock
     {7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 2, 5, 0, 18, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 195 Shepherd's Crook
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 36, 0, 1, 0, {0, 0, 2, 4, 0, 28, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 196 Pearl Diver
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 5, 0, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 197 Counterweight
     {7, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 2, 3, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 198 Clock Hands
-    {7, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 6, 0, 8, 0, {0, 0, 1, 0, 0, 24, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 199 Spiral Stair
-    {7, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 3, 0, 26, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 5, 4, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 200 Flywheel
-    {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3, 0, 0, 0, 75, 0, 7, 0, {4, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 201 Halo Drop
+    {7, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 4, 0, 0, 0, 5, 0, 8, 0, {0, 0, 1, 0, 0, 26, 18, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 199 Spiral Stair
+    {7, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 4, 3, 0, 26, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 5, 4, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 200 Flywheel
+    {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 3, 0, 0, 0, 90, 0, 7, 0, {3, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 201 Halo Drop
     {7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 6, -1, 1, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 202 Zipper Teeth
     {7, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 5, 3, 1, 0, 5, 0, 8, 0, {0, 0, 2, 0, 0, 30, 18, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 203 Pinwheel Brake
     {7, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {1, 0, 3, 0, 0, 24, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 6, 3, 1, 1, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 204 Ribbon Cutter
-    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 1, 1, 0, {0, 0, 1, 4, 0, 40, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 205 Laser Gun
-    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 36, 1, 1, 0, {1, 0, 2, 4, 0, 26, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 206 Mutoid Haymaker
+    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 1, 1, 0, {0, 0, 2, 4, 6, 38, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 205 Laser Gun
+    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 2, 24, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 1, 1, 0, {1, 0, 3, 4, 12, 28, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 206 Mutoid Haymaker
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 24, 0, 9, 2, {0, 0, 2, 4, 10, 30, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 207 Crossfire
     {8, 1, 0, 780, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 16, 0, 9, 0, {0, 0, 2, 5, 20, 26, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 208 Gun Runner
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 3, 1, 0, {0, 0, 2, 4, 12, 30, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 209 Dead Ringer
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 2, 1, 0, {0, 0, 1, 4, 0, 32, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 210 Channel Surfer
     {8, 1, 0, 780, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 0, 4, 0, {0, 0, 2, 0, 24, 28, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 211 Instant Replay
-    {8, 3, 0, 660, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 48, 1, 2, 0, {4, 16, 0, 0, 0, 0, 0, 0, 0, 10, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 212 On the Air
+    {8, 3, 0, 660, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 34, 1, 2, 0, {4, 18, 4, 0, 0, 22, 12, 0, 0, 10, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 212 On the Air
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 3, 0, {0, 0, 2, 0, 30, 18, 12, 8, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 213 Fire Marshal
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 32, 0, 10, 2, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 214 Bodyguard
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 1, 1, 0, {1, 0, 1, 0, 0, 24, 40, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 215 Tag Team
-    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 1, 8, 0, {0, 0, 3, 0, 0, 14, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 216 Snake Charmer
+    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 1, 8, 0, {0, 0, 4, 0, 0, 16, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 216 Snake Charmer
     {8, 3, 0, 660, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 1, 1, 0, {1, 0, 3, 4, 20, 26, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 217 Tank Treads
-    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 50, 0, 3, 0, {0, 0, 5, 0, 60, 30, 12, 0, 0, 12, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 218 Camera Flash
+    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 36, 0, 3, 0, {1, 0, 6, 0, 60, 30, 14, 0, 0, 12, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 218 Camera Flash
     {8, 3, 0, 660, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 8, 1, 3, 0, {0, 0, 3, 0, 30, 20, 14, 12, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 219 Furnace Bellows
     {8, 1, 0, 780, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 10, 0, 4, 0, {0, 0, 1, 0, 6, 32, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 220 Wing Mirror
-    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 40, 1, 1, 0, {1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 221 Pickup Artist
+    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 1, 1, 0, {1, 0, 2, 4, 0, 24, 14, 0, 3, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 221 Pickup Artist
     {8, 1, 0, 780, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 0, 3, 0, {0, 0, 2, 0, 16, 34, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 222 Pace Car
-    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 1, 2, 0, {0, 0, 2, 4, 8, 34, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 223 Potshot
+    {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 24, 1, 14, 0, {0, 0, 5, 0, 0, 30, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 223 Potshot
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 32, 1, 10, 2, {0, 0, 2, 4, 0, 32, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 224 Lifeguard
     {8, 1, 0, 780, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 34, 1, 3, 0, {0, 0, 6, 0, 40, 24, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 225 Caddy
-    {8, 3, 0, 660, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 9, 1, 8, 0, {0, 0, 3, 0, 0, 30, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 226 Mirror Ball
-    {8, 4, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 1, 2, 0, {1, 0, 4, 4, 20, 32, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 227 Pit Boss
+    {8, 3, 0, 660, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 7, 1, 8, 0, {0, 0, 3, 0, 0, 30, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 226 Mirror Ball
+    {8, 4, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 2, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 1, 13, 0, {2, 12, 4, 4, 20, 34, 28, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 227 Pit Boss
     {8, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 0, 8, 0, {0, 0, 3, 0, 0, 26, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 228 Ringmaster
-    {8, 4, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 1, 10, 3, {1, 0, 2, 4, 0, 30, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 229 Door Prize
+    {8, 4, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 1, 10, 3, {1, 0, 2, 4, 0, 30, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 229 Door Prize
     {9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {4, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 1, 0, 0, 0, 0},   // 230 Stunt Double
     {9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 36, 0, 0, 0, 0, 0, 0, 0, 0, 10}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 1, 0, 0, 0, 0},   // 231 Human Cannonball
     {9, 2, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 120, 0, 7, 0, {8, 34, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 232 Encore Button
-    {9, 2, 0, 360, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 45, 0, 2, 2, {1, 0, 4, 0, 0, 22, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 233 Eight Count
+    {9, 2, 0, 360, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 60, 0, 2, 2, {1, 0, 4, 0, 0, 22, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 233 Eight Count
     {9, 2, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 3, 1, 0, {0, 0, 2, 4, 10, 30, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 234 Photo ID
-    {9, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 0, 8, 0, {0, 0, 3, 0, 0, 26, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 235 Relay Race
+    {9, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 16, 0, 8, 0, {0, 0, 3, 0, 0, 26, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 235 Relay Race
     {9, 3, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 2, 2, {0, 0, 1, 4, 0, 34, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 236 Double Trouble
-    {9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 12, 0, 0, 0, 0, 0, 0, 1, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 1, 0, 0, 0, 0},   // 237 Prize Insurance
-    {9, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {12, 56, 12, 0, 0, 28, 18, 0, 0, 40, 10}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 238 Crowd Pleaser
-    {9, 2, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 60, 0, 3, 0, {0, 0, 8, 0, 80, 24, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 239 Finish Line
+    {9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 28, 6, 0, 0, 24, 16, 0, 1, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 1, 0, 0, 0, 0},   // 237 Prize Insurance
+    {9, 2, 0, 300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {12, 56, 16, 0, 0, 28, 20, 0, 0, 40, 10}, 0, 0, 0, 0, 75, 0, 7, 0, {4, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 238 Crowd Pleaser
+    {9, 2, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 48, 0, 3, 0, {0, 0, 8, 0, 80, 24, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 239 Finish Line
     {9, 3, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 0, 1, 0, {0, 0, 1, 4, 0, 32, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 1, 0, 0, 0},   // 240 Blood Brothers
     {9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 16, 0, 0, 28, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 1, 0, 0, 0, 0},   // 241 Comeback Kid
     {9, 2, 0, 480, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 30, 0, 3, 0, {0, 0, 5, 0, 50, 30, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 242 Clean Sweep
     {9, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 26, 0, 1, 0, {1, 0, 2, 1, 0, 24, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 243 One Two Punch
-    {9, 2, 0, 420, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 30, 0, 0, 0, 0, 0, 0, 1, 0, 0}, 0, 0, 0, 0, 50, 0, 2, 0, {2, 10, 0, 0, 0, 0, 0, 0, 8, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 244 Safecracker
-    {9, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 20, 0, 3, 0, {0, 0, 2, 0, 0, 26, 40, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 245 Passing Grade
-    {9, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 0, 1, 0, {0, 0, 2, 4, 16, 30, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 246 Overtime
+    {9, 2, 0, 420, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 30, 0, 0, 0, 0, 0, 0, 1, 0, 0}, 0, 0, 0, 0, 38, 0, 2, 0, {2, 12, 0, 0, 0, 0, 0, 0, 6, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 244 Safecracker
+    {9, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 0, 3, 0, {0, 0, 3, 0, 24, 26, 40, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 245 Passing Grade
+    {9, 2, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 24, 0, 1, 0, {0, 0, 2, 4, 16, 30, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 246 Overtime
     {9, 2, 0, 540, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 2, 1, 0, {0, 0, 1, 4, 0, 32, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 247 Dead Heat
     {9, 2, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 8, 0, 8, 0, {0, 0, 2, 0, 0, 20, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 248 Spare Parts
     {9, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 12, 0, 0, 24, 16, 0, 0, 20, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 1, 0, 0, 0, 0},   // 249 Second Wind
     {9, 4, 0, 720, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 0, 2, 2, {0, 0, 2, 4, 0, 32, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 1, 0, 0, 0},   // 250 Double Feature
-    {9, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 40, 0, 0, 0, 0, 0, 0, 0, 0, 8}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 3, 0, 0, 0, 0},   // 251 Three Wishes
+    {9, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {5, 30, 0, 0, 0, 0, 0, 0, 0, 0, 8}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 3, 0, 0, 0, 0},   // 251 Three Wishes
     {9, 4, 0, 600, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {10, 50, 0, 0, 0, 0, 0, 0, 0, 0, 10}, 0, 0, 0, 0, 50, 0, 7, 0, {10, 40, 8, 0, 0, 24, 16, 0, 0, 0, 0}, 0, 0, 0, 1, 0, 0, 0, 0},   // 252 Standing Ovation
     {10, 3, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 11, 1, {1, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 253 Firewall
     {10, 2, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 15, 0, 5, 0, {2, 10, 0, 0, 0, 0, 0, 0, 1, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 12},   // 254 Cash Magnet
     {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 10, 0, 6, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 255 Mutoid Rampage
-    {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 8, 0, 9, 2, {0, 0, 3, 5, 30, 20, 40, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 256 Cobra Stampede
-    {10, 4, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 40, 0, 0, 0, 0, 0, 0, 0, 0, 12}, 0, 0, 0, 0, 12, 0, 5, 3, {2, 10, 0, 0, 0, 0, 0, 0, 2, 0, 0}, 0, 0, 0, 0, 0, 1, 40, 12},   // 257 Grand Prize
+    {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 7, 0, 9, 2, {0, 0, 4, 5, 30, 22, 40, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 256 Cobra Stampede
+    {10, 4, 0, 210, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 40, 0, 0, 0, 0, 0, 0, 0, 0, 12}, 0, 0, 0, 0, 10, 0, 5, 3, {2, 12, 0, 0, 0, 0, 0, 0, 2, 0, 0}, 0, 0, 0, 0, 0, 1, 40, 14},   // 257 Grand Prize
     {10, 3, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 10, 0, 11, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 258 Test Pattern
     {10, 3, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 32, 0, 7, 0, {10, 60, 0, 0, 0, 0, 0, 0, 0, 8, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 259 Sound Check
-    {10, 3, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 6, 0, {0, 0, 2, 1, 0, 18, 20, 0, 5, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 6},   // 260 Coin Pusher
-    {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 6, 0, 5, 0, {2, 10, 2, 0, 0, 20, 12, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 261 Skull Planetarium
+    {10, 3, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 6, 0, {0, 0, 3, 1, 0, 20, 20, 0, 4, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 8},   // 260 Coin Pusher
+    {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 6, 0, 5, 0, {2, 12, 3, 0, 0, 22, 14, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 261 Skull Planetarium
     {10, 3, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 4, 0, 8, 0, {0, 0, 2, 0, 0, 24, 40, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 262 Ball Room Blitz
     {10, 2, 0, 120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 10, 0, 9, 2, {0, 0, 4, 5, 40, 26, 30, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 263 Smash Cut
     {10, 3, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 6, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 264 Flash Flood
     {10, 3, 0, 150, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 20}, 0, 0, 0, 0, 8, 0, 11, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6}, 0, 0, 0, 0, 0, 0, 0, 0},   // 265 Fault Line
-    {10, 3, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 6, 0, 8, 0, {0, 0, 3, 0, 0, 22, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 266 Twister
+    {10, 3, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 6, 0, 8, 0, {1, 0, 3, 0, 0, 24, 24, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 266 Twister
     {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 18, 0, 2, 2, {3, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 267 Blackout Bingo
-    {10, 4, 0, 240, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20}, 0, 0, 0, 0, 6, 0, 5, 2, {2, 10, 4, 0, 0, 18, 8, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 268 Meteor Shower
+    {10, 4, 0, 240, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {6, 36, 0, 0, 0, 0, 0, 0, 0, 0, 20}, 0, 0, 0, 0, 6, 0, 5, 3, {2, 12, 4, 0, 0, 20, 10, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 268 Meteor Shower
     {10, 2, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 12, 0, 9, 3, {0, 0, 2, 5, 20, 16, 50, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 269 Snake Parade
     {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 10, 0, 9, 4, {0, 0, 2, 5, 0, 36, 40, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 270 Laser Grid
     {10, 2, 0, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 14, 0, 9, 2, {0, 0, 3, 5, 60, 26, 40, 0, 0, 4, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 271 Tilt Table
     {10, 3, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 8, 0, 6, 0, {0, 0, 2, 3, 0, 26, 20, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 272 Paper Shredder
-    {10, 4, 0, 300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {10, 48, 0, 0, 0, 0, 0, 0, 0, 20, 10}, 0, 0, 0, 0, 6, 0, 8, 0, {0, 0, 4, 0, 0, 30, 32, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 10},   // 273 Prize Wheel
+    {10, 4, 0, 300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {10, 48, 0, 0, 0, 0, 0, 0, 0, 20, 10}, 0, 0, 0, 0, 6, 0, 8, 0, {1, 0, 4, 0, 0, 30, 32, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 12},   // 273 Prize Wheel
     {10, 4, 0, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 10, 0, 6, 0, {1, 0, 2, 1, 0, 24, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 2, 30, 0},   // 274 Last Broadcast
-    {10, 4, 0, 300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 40, 0, 0, 0, 0, 0, 0, 0, 0, 16}, 0, 0, 0, 0, 8, 0, 9, 2, {1, 0, 2, 5, 40, 28, 36, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 275 Demolition Derby
-    {11, 2, 65, 0, 6, 8, 5, 0, 0, 0, 0, 13, 0, 0, 0, 2, 12, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 276 Double Barrel
-    {11, 2, 65, 0, 4, 10, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 277 Acid Shotgun
-    {11, 2, 65, 0, 6, 9, 5, 0, 0, 0, 0, 13, 1, 0, 0, 2, 16, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 278 Buckshot Bruiser
-    {11, 3, 50, 0, 6, 10, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 8, 1, {0, 0, 1, 1, 0, 20, 8, 16, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 279 Fire Spread
-    {11, 3, 50, 0, 4, 8, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {1, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 280 Lava Hammer
-    {11, 2, 65, 0, 6, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 28, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 281 Eviction Notice
-    {11, 2, 65, 0, 4, 10, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 12, 0, 5, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 282 Breaching Charge
-    {11, 2, 65, 0, 4, 5, 0, 130, 0, 0, 0, 18, 2, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 283 Flechette Press
-    {11, 2, 65, 0, 6, 12, 0, 0, 10, 4, 0, 13, 1, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 284 Snakebite Coach Gun
-    {11, 3, 50, 0, 5, 10, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 3, 4, 0, 36, 14, 0, 0, 2, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 285 Orb Discharger
-    {11, 3, 50, 0, 4, 10, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 24, 0, {2, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 286 Mutoid Shoulder Breaker
-    {11, 2, 65, 0, 4, 10, 0, 0, 0, 0, 0, 22, 0, 2, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 287 Bank Vault
-    {11, 2, 65, 0, 5, 14, 0, 0, -4, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 2, 1, 0, 22, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 288 Scrap Compactor
-    {11, 3, 50, 0, 6, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0}, {0, 0, 4, 5, 60, 24, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 289 Thunderclap
-    {11, 2, 65, 0, 5, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 290 Jackpot Scattergun
-    {11, 2, 65, 0, 5, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 2, 3, 0, 22, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 291 Treadbreaker
-    {11, 2, 65, 0, 5, 10, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 3, 0, 0, 16, 8, 0, 0, 2, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 292 Black Ice
-    {11, 2, 65, 0, 6, 14, 1, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 293 Rear Axle
-    {11, 2, 65, 0, 3, 6, 0, 0, 0, 0, 0, 13, 2, 0, 0, 2, 8, 0, {0, 0, 2, 1, 30, 26, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 294 Rivet Driver
-    {11, 3, 50, 0, 6, 16, 0, 0, -8, 0, 0, 13, 2, 0, 0, 2, 8, 0, {0, 0, 2, 3, 0, 24, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 295 Cobra Jaw
-    {11, 3, 50, 0, 6, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 1, {0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 296 Kiln Door
-    {11, 4, 40, 0, 8, 9, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 16, 0, {3, 14, 0, 0, 0, 0, 0, 0, 0, 2, 3}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 297 Seismic Twelve
-    {11, 4, 40, 0, 6, 8, 0, 0, 0, 0, 0, 13, 4, 0, 0, 2, 30, 0, {2, 12, 4, 1, 90, 26, 14, 0, 0, 0, 2}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 298 Wrecking Ball
-    {11, 3, 50, 0, 6, 10, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 36, 0, {0, 0, 2, 1, 0, 28, 14, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 299 Stampede Stopper
-    {11, 4, 40, 0, 10, 8, 0, 0, 0, 0, 0, 13, 2, 0, 0, 2, 8, 0, {2, 10, 4, 0, 0, 24, 12, 0, 0, 0, 2}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 300 Curtain Call
+    {10, 4, 0, 300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {8, 40, 0, 0, 0, 0, 0, 0, 0, 0, 16}, 0, 0, 0, 0, 7, 0, 9, 2, {2, 12, 2, 5, 40, 28, 36, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 275 Demolition Derby
+    {11, 1, 85, 0, 6, 8, 5, 0, 0, 0, 0, 13, 0, 0, 0, 2, 12, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 276 Double Barrel
+    {11, 2, 75, 0, 5, 10, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 277 Acid Shotgun
+    {11, 2, 75, 0, 6, 9, 5, 0, 0, 0, 0, 13, 1, 0, 0, 2, 16, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 278 Buckshot Bruiser
+    {11, 3, 62, 0, 7, 10, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 8, 1, {0, 0, 2, 1, 0, 22, 10, 20, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 279 Fire Spread
+    {11, 3, 62, 0, 5, 9, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 8, 1, {2, 12, 0, 0, 0, 0, 0, 26, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 280 Lava Hammer
+    {11, 1, 85, 0, 5, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 26, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 281 Eviction Notice
+    {11, 2, 75, 0, 4, 10, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {2, 12, 0, 5, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 282 Breaching Charge
+    {11, 2, 75, 0, 4, 5, 0, 130, 0, 0, 0, 18, 2, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 283 Flechette Press
+    {11, 2, 75, 0, 6, 12, 0, 0, 10, 4, 0, 13, 1, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 284 Snakebite Coach Gun
+    {11, 3, 62, 0, 6, 10, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 8, 0, {0, 0, 4, 4, 0, 36, 16, 0, 0, 2, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 285 Orb Discharger
+    {11, 3, 62, 0, 5, 10, 0, 0, 0, 0, 0, 13, 2, 0, 0, 2, 26, 0, {2, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 286 Mutoid Shoulder Breaker
+    {11, 2, 75, 0, 5, 10, 0, 0, 0, 0, 0, 22, 0, 2, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 287 Bank Vault
+    {11, 2, 75, 0, 6, 14, 0, 0, -4, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 2, 1, 0, 24, 12, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 288 Scrap Compactor
+    {11, 3, 62, 0, 6, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0}, {0, 0, 4, 5, 60, 24, 16, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 289 Thunderclap
+    {11, 1, 85, 0, 5, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 290 Jackpot Scattergun
+    {11, 1, 85, 0, 4, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 2, 3, 0, 20, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 291 Treadbreaker
+    {11, 2, 75, 0, 5, 10, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 3, 0, 0, 16, 8, 0, 0, 2, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 292 Black Ice
+    {11, 1, 85, 0, 6, 14, 1, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 293 Rear Axle
+    {11, 2, 75, 0, 3, 6, 0, 0, 0, 0, 0, 13, 2, 0, 0, 2, 8, 0, {0, 0, 2, 1, 30, 26, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 294 Rivet Driver
+    {11, 3, 62, 0, 6, 16, 0, 0, -8, 0, 0, 13, 2, 0, 0, 2, 8, 0, {0, 0, 2, 3, 0, 24, 10, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 295 Cobra Jaw
+    {11, 3, 62, 0, 6, 12, 0, 0, 0, 0, 0, 13, 0, 0, 0, 2, 8, 1, {0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 30, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 296 Kiln Door
+    {11, 4, 50, 0, 8, 9, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 16, 0, {3, 14, 0, 0, 0, 0, 0, 0, 0, 2, 3}, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 297 Seismic Twelve
+    {11, 4, 50, 0, 6, 8, 0, 0, 0, 0, 0, 13, 4, 0, 0, 2, 30, 0, {2, 12, 4, 1, 90, 26, 14, 0, 0, 0, 2}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 298 Wrecking Ball
+    {11, 3, 62, 0, 7, 10, 0, 0, 0, 0, 0, 13, 1, 0, 0, 2, 36, 0, {1, 0, 3, 1, 0, 28, 16, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 299 Stampede Stopper
+    {11, 4, 50, 0, 10, 8, 0, 0, 0, 0, 0, 13, 2, 0, 0, 2, 8, 0, {2, 10, 4, 0, 0, 24, 12, 0, 0, 0, 2}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0},   // 300 Curtain Call
 };
 // Boss rooms: false = never offered while a boss is on (catalog.py BOSS_EXCLUDE / boss_reason).
 inline constexpr bool kVariantBossOk[] = {
@@ -985,7 +985,7 @@ inline constexpr bool kVariantBossOk[] = {
     true,   // 71 Return Address
     false,   // 72 Steamroller: knockback: bosses are never knocked back
     true,   // 73 Wrong Way
-    true,   // 74 Draft Horse
+    false,   // 74 Draft Horse: freeze: bosses are never frozen
     true,   // 75 Rail Splitter
     true,   // 76 Skyhook
     true,   // 77 Switchyard
@@ -1015,7 +1015,7 @@ inline constexpr bool kVariantBossOk[] = {
     true,   // 101 Salt Shaker
     true,   // 102 Honeycomb
     true,   // 103 Soda Fountain
-    true,   // 104 Double Boiler
+    false,   // 104 Double Boiler: freeze: bosses are never frozen
     true,   // 105 Rake Teeth
     true,   // 106 Rubber Stamp
     true,   // 107 Ratchet
@@ -1032,11 +1032,11 @@ inline constexpr bool kVariantBossOk[] = {
     true,   // 118 Juggler
     true,   // 119 Cinder Block
     true,   // 120 Snake Basket
-    true,   // 121 Splashdown
+    false,   // 121 Splashdown: freeze: bosses are never frozen
     true,   // 122 Umbra
     true,   // 123 Lawn Dart
     true,   // 124 Bunker Buster
-    true,   // 125 Dead Drop
+    false,   // 125 Dead Drop: freeze: bosses are never frozen
     true,   // 126 Parachute Flare
     true,   // 127 Bell Ringer
     true,   // 128 Billiard Break
@@ -1123,7 +1123,7 @@ inline constexpr bool kVariantBossOk[] = {
     false,   // 209 Dead Ringer: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
     false,   // 210 Channel Surfer: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
     true,   // 211 Instant Replay
-    false,   // 212 On the Air: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
+    false,   // 212 On the Air: freeze: bosses are never frozen
     true,   // 213 Fire Marshal
     false,   // 214 Bodyguard: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
     false,   // 215 Tag Team: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
@@ -1138,7 +1138,7 @@ inline constexpr bool kVariantBossOk[] = {
     false,   // 224 Lifeguard: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
     true,   // 225 Caddy
     true,   // 226 Mirror Ball
-    false,   // 227 Pit Boss: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
+    true,   // 227 Pit Boss
     true,   // 228 Ringmaster
     false,   // 229 Door Prize: seeking companion: locks onto the boss but its shots never hurt it (boss cadence 0)
     true,   // 230 Stunt Double
@@ -1182,7 +1182,7 @@ inline constexpr bool kVariantBossOk[] = {
     true,   // 268 Meteor Shower
     true,   // 269 Snake Parade
     true,   // 270 Laser Grid
-    true,   // 271 Tilt Table
+    false,   // 271 Tilt Table: freeze: bosses are never frozen
     true,   // 272 Paper Shredder
     false,   // 273 Prize Wheel: cash from kills: bosses drop no cash
     true,   // 274 Last Broadcast
@@ -1200,10 +1200,10 @@ inline constexpr bool kVariantBossOk[] = {
     true,   // 286 Mutoid Shoulder Breaker
     true,   // 287 Bank Vault
     true,   // 288 Scrap Compactor
-    true,   // 289 Thunderclap
+    false,   // 289 Thunderclap: freeze: bosses are never frozen
     false,   // 290 Jackpot Scattergun: cash from kills: bosses drop no cash
     true,   // 291 Treadbreaker
-    true,   // 292 Black Ice
+    false,   // 292 Black Ice: freeze: bosses are never frozen
     true,   // 293 Rear Axle
     true,   // 294 Rivet Driver
     true,   // 295 Cobra Jaw

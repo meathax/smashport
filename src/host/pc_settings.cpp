@@ -41,16 +41,14 @@ bool valid(const PcSettings& s) {
            s.contact_shadows >= 0 && s.contact_shadows <= 3 && s.wet_materials >= 0 && s.wet_materials <= 3 &&
            s.heat_distortion >= 0 && s.heat_distortion <= 3 && s.emissive_spill >= 0 && s.emissive_spill <= 3 &&
            s.cinematic_grade >= 0 && s.cinematic_grade <= 3 && s.rt_bounce >= 0 && s.rt_bounce <= 3 && s.vol_light >= 0 && s.vol_light <= 3 &&
-           s.room_cinema >= 0 && s.room_cinema <= 3 &&
-           s.atmosphere >= 0 && s.atmosphere <= 3 && s.sprite_rim >= 0 && s.sprite_rim <= 3 &&
-           s.contact_shadows >= 0 && s.contact_shadows <= 3 && s.wet_materials >= 0 && s.wet_materials <= 3 &&
-           s.heat_distortion >= 0 && s.heat_distortion <= 3 && s.emissive_spill >= 0 && s.emissive_spill <= 3 &&
-           s.cinematic_grade >= 0 && s.cinematic_grade <= 3 &&
            s.combat_feedback >= 0 && s.combat_feedback <= 3 &&
            s.camera_shake >= 0 && s.camera_shake <= 3 && s.zoom_punch >= 0 && s.zoom_punch <= 3 &&
            s.hit_flash >= 0 && s.hit_flash <= 3 && s.edge_effects >= 0 && s.edge_effects <= 3 &&
            s.weapon_signatures >= 0 && s.weapon_signatures <= 3 &&
            s.volume >= 0 && s.volume <= 100 && s.reverb >= 0 && s.reverb <= 2 &&
+           s.announcer >= 0 && s.announcer <= 3 && s.prompt_style >= 0 && s.prompt_style <= 3 &&
+           s.outfit[0] >= 0 && s.outfit[0] <= 15 && s.outfit[1] >= 0 && s.outfit[1] <= 15 &&
+           s.character[0] >= 0 && s.character[0] <= 63 && s.character[1] >= 0 && s.character[1] <= 63 &&
            s.player_name == pc_player_name(s.player_name);
 }
 bool number(std::string_view value, int& result) {
@@ -168,11 +166,12 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
             // Accept the retired setting from existing player profiles.
             if (n != 0 && n != 1) return invalid();
         }
-        else if (key == "extended_sound" || key == "audio_wide" || key == "audio_hifi" || key == "kill_tick" || key == "remaster_music") {
+        else if (key == "extended_sound" || key == "audio_wide" || key == "audio_hifi" || key == "hires_audio" || key == "kill_tick" || key == "remaster_music") {
             if (n != 0 && n != 1) return invalid();
             if (key == "extended_sound") candidate.extended_sound = n != 0;
             if (key == "audio_wide") candidate.audio_wide = n != 0;
             if (key == "audio_hifi") candidate.audio_hifi = n != 0;
+            if (key == "hires_audio") candidate.hires_audio = n != 0;
             if (key == "kill_tick") candidate.kill_tick = n != 0;
         }
         else if (key == "smooth_motion" || key == "unlocked_fps" || key == "fullscreen" || key == "exclusive_fullscreen" || key == "vsync" || key == "fps" || key == "muted" || key == "swap_pads") {
@@ -204,7 +203,8 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         // Older files always stored the old frame-rate and run-ahead defaults,
         // so a stored 0 cannot be told apart from an untouched default. Start
         // those profiles on the new defaults; a later change is saved as 4.
-        candidate.unlocked_fps = true;
+        candidate.unlocked_fps = PcSettings{}.unlocked_fps;
+        candidate.vsync = PcSettings{}.vsync;
         if (!candidate.run_ahead) candidate.run_ahead = 1;
     }
     // A file from before the visual options, saved with every effect on, turns the later effects on too.
@@ -261,7 +261,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nvsync=" << int(settings.vsync) << "\nunlocked_fps=" << int(settings.unlocked_fps) << "\nfps=" << int(settings.show_fps)
            << "\nvolume=" << settings.volume << "\nmuted=" << int(settings.muted)
            << "\nextended_sound=" << int(settings.extended_sound) << "\nreverb=" << settings.reverb
-           << "\naudio_wide=" << int(settings.audio_wide) << "\naudio_hifi=" << int(settings.audio_hifi) << "\nkill_tick=" << int(settings.kill_tick)
+           << "\naudio_wide=" << int(settings.audio_wide) << "\naudio_hifi=" << int(settings.audio_hifi) << "\nhires_audio=" << int(settings.hires_audio) << "\nkill_tick=" << int(settings.kill_tick)
            << "\nvariant_notify=" << int(settings.variant_notify)
            << "\nupdate_check=" << int(settings.update_check)
            << "\nscore_popups=" << int(settings.score_popups)
