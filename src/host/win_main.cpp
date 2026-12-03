@@ -1053,7 +1053,8 @@ int mx_ = -1, my_ = -1;   // replay monitor position while it plays
 
 stv::host::show::Options show_options() {
     return {g_settings.score_popups, g_settings.room_clear_show, g_settings.prize_bursts,
-            g_settings.instant_replay, g_settings.reduce_flashing, g_settings.announcer, g_settings.item_names};
+            g_settings.instant_replay, g_settings.reduce_flashing, g_settings.announcer, g_settings.item_names,
+            {player_character(0), player_character(1)}};
 }
 
 // The paused room-clear replay needs the GPU presenter's frame ring; online
@@ -4703,7 +4704,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
     if (g_char_select.is_open()) {
         using S = stv::host::MenuSound;
         if (wp == 'Q' || wp == 'E' || wp == VK_TAB) g_menu_sfx.trigger(S::Move);
-        else if (wp == VK_PRIOR || wp == VK_NEXT) g_menu_sfx.trigger(S::Adjust);
+        else if (wp == VK_PRIOR || wp == VK_NEXT || wp == 'R' || wp == 'Y' || wp == VK_HOME || wp == VK_END) g_menu_sfx.trigger(S::Adjust);
         else if (wp == 'X' || wp == 'D') g_menu_sfx.trigger(S::Select);
         if (g_char_select.key(wp, g_settings.character, g_settings.outfit, GetTickCount64())) save_preferences();
         InvalidateRect(wnd, nullptr, FALSE);
@@ -5078,6 +5079,7 @@ void poll_pad_controls() {
     previous_tick = now;
     sync_menu_input();
     stv::host::PadEvent event = stv::host::PadEvent::None;
+    int event_slot = 0;   // pad that produced the menu event
     static std::array<bool,2> was_connected{};
     std::array<bool,2> now_connected{};
     std::array<std::string,2> pad_names;
@@ -5182,7 +5184,7 @@ void poll_pad_controls() {
             note_prompt_device(ps ? stv::host::prompts::Device::PlayStation : stv::host::prompts::Device::Xbox);
         }
         const auto next = g_pad_router.update(slot, state, GetForegroundWindow() == g_wnd, now);
-        if (event == stv::host::PadEvent::None || next == stv::host::PadEvent::Open) event = next;
+        if (event == stv::host::PadEvent::None || next == stv::host::PadEvent::Open) { event = next; event_slot = slot; }
     }
     // Hotplug notices by player. A pad lost while its player is in a local game
     // pauses into the PC menu, so the run is not lost to an empty battery.
@@ -5266,8 +5268,14 @@ void poll_pad_controls() {
     }
     if (g_char_select.is_open()) {
         // Shoulders, triggers and X are not menu events; read them as fresh presses from either pad.
+        // With two pads connected each drives its own player's cursor (SF2 style); a lone pad
+        // edits whichever player LB/RB selected.
+        const bool two_pads = now_connected[0] && now_connected[1];
+        auto own = [&](int slot) { if (two_pads) g_char_select.focus(g_swap_pads ? 1 - slot : slot); };
         for (int slot = 0; slot < 2 && g_char_select.is_open(); ++slot) {
             const auto fresh = g_pad_router.fresh(slot);
+            if (fresh & (stv::host::PadLT | stv::host::PadRT | stv::host::PadY)) own(slot);
+            if (fresh & stv::host::PadY) handle_menu_key(g_wnd, 'R');
             if (fresh & stv::host::PadLB) handle_menu_key(g_wnd, 'Q');
             if (fresh & stv::host::PadRB) handle_menu_key(g_wnd, 'E');
             if (fresh & stv::host::PadLT) handle_menu_key(g_wnd, VK_PRIOR);
@@ -5275,6 +5283,7 @@ void poll_pad_controls() {
             if (fresh & stv::host::PadX) handle_menu_key(g_wnd, 'X');
         }
         if (event == stv::host::PadEvent::Reset) event = stv::host::PadEvent::None;   // X is DONE here
+        if (event != stv::host::PadEvent::None && event != stv::host::PadEvent::Back && g_char_select.is_open()) own(event_slot);
     }
     switch (event) {
     case stv::host::PadEvent::Up: handle_menu_key(g_wnd, VK_UP); break;

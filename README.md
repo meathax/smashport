@@ -7,7 +7,7 @@ An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 
 | | |
 | --- | --- |
 | ![Doomguy and Duke Nukem fighting side by side in the widescreen arena](screenshots/characters.jpg) | ![A live TOTAL CARNAGE! call-out under the player mid-fight](screenshots/callout.jpg) |
-| ![Pick-your-contestant character select with the prize wheel](screenshots/character-select.jpg) | ![The Compendium of all 300 weapons, items and power-ups](screenshots/compendium.jpg) |
+| ![Pick-your-contestant character select: the whole 40-strong cast in one portrait grid](screenshots/character-select.jpg) | ![The Compendium of all 300 weapons, items and power-ups](screenshots/compendium.jpg) |
 | ![Achievements board, 106 achievements worth 1000 points](screenshots/achievements.jpg) | ![Multiplayer menu: browse or host public games, LAN and direct connections](screenshots/multiplayer.jpg) |
 | ![Live TV-studio main menu on a wall of monitors](screenshots/main-menu.jpg) | ![The monitor wall turning into giant eyes behind the menu](screenshots/menu-wall.jpg) |
 | ![Widescreen 16:9 arena with the spread gun](screenshots/widescreen.jpg) | ![Arena floor soaked in persistent blood and gibs](screenshots/gore.jpg) |
@@ -26,7 +26,7 @@ An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 
 
 - **300 new weapons, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds to Meteor-Storm Nukes. Browse every one in the new **Compendium**.
 - **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, kill chains and room bonuses, on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
-- **39 new playable characters** - spin the prize wheel and pick your contestant (full list above).
+- **39 new playable characters** - pick your contestant from a fighting-game style portrait grid, every character on one screen (full list above).
 - **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! pop up right under your character.
 - **106 achievements** - 1000 points to earn, unlocked live mid-game.
 - **Post-round slo-mo replay** - relive your biggest kill streak after each room.

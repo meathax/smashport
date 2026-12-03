@@ -10,6 +10,7 @@
 // game pixels into a colour-keyed canvas (kKey = transparent).
 #include "stv/gsp/object_lifecycle.hpp"
 #include "stv/gsp/variants.hpp"
+#include "stv/host/character_calls.hpp"
 #include "stv/host/pixel_font_data.hpp"
 #include <algorithm>
 #include <array>
@@ -179,6 +180,7 @@ struct Options {
     bool popups = true, room_clear = true, prizes = true, replay = true; bool reduce_flashing = false;
     int callouts = 2;   // announcer: 0 off, 1 rarely, 2 normal, 3 frequent
     bool item_names = true;   // name label for every collected item; own toggle, never muted by the announcer
+    std::array<int, 2> character{};   // each player's character (characters.hpp); 0 keeps the announcer's lines
 };
 
 // Object lifecycle intake (Machine::on_object on the confirmed machine).
@@ -440,6 +442,24 @@ inline constexpr std::array<Bank, std::size_t(Ev::Count)> kBanks{{
     {6,  300, 0xff3b30u, true,  false, {"POWER UP!", "HEAVY ARTILLERY!", "MAXIMUM CARNAGE!", "NOW THAT'S A WEAPON!", "THE CROWD GOES WILD!"}},
     {7,  120, 0x7ffcffu, true,  true,  {"ULTRA WEAPON!!!", "JACKPOT! ULTRA PRIZE!", "GODLIKE ARSENAL!", "TOTAL ANNIHILATION!", "I LOVE IT!!!", "BIG MONEY! BIG PRIZES! ULTRA!"}},
 }};
+// Which of a character's own lines (character_calls.hpp) stands in for an event; -1 keeps the
+// announcer (lines that tell the players something, e.g. the open door).
+constexpr int call_kind(Ev e) {
+    using K = character::CallKind;
+    const auto in = [e](Ev a, Ev b) { return e >= a && e <= b; };
+    // The signature lines: long chains, streak peaks, screen clears and room massacres.
+    if (in(Ev::Multi3, Ev::Multi5) || in(Ev::Tier3, Ev::Tier5) || e == Ev::StreakEnd || e == Ev::Boom ||
+        e == Ev::CarnageClear || e == Ev::FlawlessClear || in(Ev::RoomCentury, Ev::RoomBodyCount)) return int(K::Big);
+    if (in(Ev::Multi1, Ev::FirstBlood) || e == Ev::SpeedClear || e == Ev::Marathon) return int(K::Kill);
+    if (e == Ev::Item || in(Ev::VarHotLead, Ev::VarLastStand) || in(Ev::ShoppingSpree, Ev::TestDrive) ||
+        in(Ev::VarNormal, Ev::VarUltra)) return int(K::Weapon);
+    if (e == Ev::Cash || e == Ev::Key || e == Ev::Jackpot || in(Ev::ScoreSixFig, Ev::ScoreMillion) ||
+        e == Ev::MoneyMagnet) return int(K::Money);
+    if (e == Ev::Death || e == Ev::DeathQuick) return int(K::Hurt);
+    if (e == Ev::Revenge || e == Ev::ExtraLife || e == Ev::CloseCall || e == Ev::Survivor) return int(K::Comeback);
+    if (e == Ev::LeadChange || e == Ev::RoomEntry || e == Ev::Lull || e == Ev::Camper) return int(K::Taunt);
+    return -1;
+}
 inline int bank_size(const Bank& b) { int n = 0; while (n < int(b.say.size()) && b.say[std::size_t(n)]) ++n; return n; }
 
 // ------------------------------------------------------------------ show
@@ -483,6 +503,7 @@ public:
         step_names(f);
         step_extras(f);
         calls_ = std::clamp(o.callouts, 0, 3);
+        chars_ = o.character;
         if (!calls_) { call_.ev = pending_.ev = -1; }
         // The scoring hook runs at DRW_ARW entry, before any arrow sprite is
         // observed. Keep the clear tied to this room through a scene change.
@@ -640,15 +661,16 @@ public:
 
 private:
     struct Combo { int count = 0, since = 1000, tier = -1, pop = 0, final = 0, final_age = 1000; };
-    struct Call { int ev = -1, player = -1, age = 0; const char* text = nullptr; float x = 0, y = 0; std::uint64_t expire = 0; };
+    struct Call { int ev = -1, player = -1, age = 0; const char* text = nullptr; float x = 0, y = 0; std::uint64_t expire = 0; int who = -1; };
 
     // Queue `e` for `player` (-1 = whole show). Waits at most `wait` ticks for the gap.
     void say(Ev e, int player, int wait = kCallWait) {
         const auto i = std::size_t(e);
         if (!calls_ || tick_ < ready_[i]) return;
         if (pending_.ev >= 0 && kBanks[std::size_t(pending_.ev)].priority >= kBanks[i].priority) return;
+        const int who = player;   // whose catchphrase it is, even when the call is shown centre-screen
         if (kBanks[i].global) player = -1;
-        pending_ = {int(e), player, 0, nullptr, 0, 0, tick_ + std::uint64_t(wait)};
+        pending_ = {int(e), player, 0, nullptr, 0, 0, tick_ + std::uint64_t(wait), who};
     }
     void pump(const Frame& f) {
         if (call_.ev >= 0) {
@@ -669,6 +691,29 @@ private:
         ready_[i] = tick_ + std::uint64_t(kBanks[i].cooldown * kCooldownPct[std::size_t(calls_)] / 100);
         call_ = pending_; pending_.ev = -1;
         call_.text = kBanks[i].say[std::size_t(pick)];
+        // A pack character speaks for itself: its own line for the player behind the event.
+        // An event of the whole show goes to a pack character on the floor (with two, either
+        // one, so they trade lines). Each kind deals its lines out like a deck: none comes
+        // round again before the others have been heard.
+        int who = call_.who;
+        if (who < 0) {
+            const bool can[2] = {f.player[0] && character::calls(chars_[0]), f.player[1] && character::calls(chars_[1])};
+            who = can[0] && can[1] ? int(next() & 1u) : can[0] ? 0 : can[1] ? 1 : -1;
+        }
+        const int kind = call_kind(Ev(i));
+        if (const auto* cc = who >= 0 && kind >= 0 ? character::calls(chars_[std::size_t(who)]) : nullptr) {
+            const auto& lines = cc->say[std::size_t(kind)];
+            const int m = character::call_lines(lines);
+            auto& deck = deck_[std::size_t(who)][std::size_t(kind)];
+            if (deck.character != chars_[std::size_t(who)]) deck = {chars_[std::size_t(who)], 0u, -1};
+            const unsigned all = (1u << m) - 1u;
+            const bool fresh = (deck.used & all) == all;   // a new deck never opens on the line just heard
+            if (fresh) deck.used = 0u;
+            int line = int(next() % std::uint32_t(m));
+            while ((deck.used & (1u << line)) || (fresh && line == deck.last)) line = (line + 1) % m;
+            deck.used |= 1u << line;
+            call_.text = lines[std::size_t(deck.last = line)];
+        }
         if (call_.player >= 0 && !f.player[std::size_t(call_.player)]) call_.player = -1;
         if (call_.player >= 0) { call_.x = float(f.px[std::size_t(call_.player)]); call_.y = float(f.py[std::size_t(call_.player)]); }
     }
@@ -1188,6 +1233,9 @@ private:
 
     // Announcer state.
     int calls_ = 2;   // Options::callouts of the frame being stepped
+    std::array<int, 2> chars_{};   // Options::character of the frame being stepped
+    struct Deck { int character = 0; unsigned used = 0; int last = -1; };   // lines already dealt
+    std::array<std::array<Deck, character::kCallKinds>, 2> deck_{};
     Call call_{}, pending_{};
     std::uint64_t quiet_until_ = 0, room_tick_ = 0, quiet_since_ = 0;
     std::array<std::uint64_t, std::size_t(Ev::Count)> ready_{};

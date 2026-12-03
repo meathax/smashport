@@ -7,6 +7,7 @@
 // against, into a private copy of the DMA graphics that Machine::dma_draw reads for that
 // player's palette bank. Game state, RAM, replays and netplay hashes never change.
 #include "stv/gsp/machine.hpp"
+#include "stv/host/character_calls.hpp"
 #include "stv/host/outfits.hpp"
 
 #include <algorithm>
@@ -21,6 +22,12 @@ namespace stv::host::character {
 #include "stv/host/character_packs.inc"
 
 inline constexpr int kCount = 1 + kPackCount;
+constexpr bool calls_match_packs() {
+    if (kCallsCount != kPackCount) return false;
+    for (int i = 0; i < kPackCount; ++i) if (!same_text(kCalls[i].id, kPack[i].id)) return false;
+    return true;
+}
+static_assert(calls_match_packs(), "character_calls.hpp needs one row per pack, in kPack order");
 inline bool valid(int c) { return c >= 0 && c < kCount; }
 inline const char* name(int c) { return c > 0 && c < kCount ? kPack[c - 1].name : "THE CONTESTANT"; }
 inline const char* tagline(int c) {
