@@ -1,5 +1,7 @@
 # Smash T.V. Enhanced
 
+> **Want the latest news?** For development updates, previews of what's coming next and to keep up to date with this and my other projects, visit [my Patreon](https://www.patreon.com/cw/Meathax). Your support keeps these ports coming!
+
 [![Get it on RecompLauncher](screenshots/recomplauncher-badge.svg)](https://recomplauncher.com/)
 
 An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 4:3 original or a rebuilt 16:9 widescreen campaign with 300 new weapons, 39 new playable characters, online play, ray tracing and unlocked frame rates.
