@@ -582,6 +582,12 @@ void Machine::render_line(int scanline) {
             const u16 under=under_row[column];
             clean[x]=(under&has_shadow_underlay)?u16(under&~has_shadow_underlay):s;
             const u16 tag=tag_row[column];
+            if(tag && hide_stock_blasts && tag<blast_tags.size() && blast_tags[tag]){
+                // Stock explosion disc: present the floor captured beneath it.
+                const u16 floor=display_pen(back_row[column]);
+                shown[x]=clean[x]=behind[x]=floor;tagged[x]=0;
+                continue;
+            }
             tagged[x]=tag;
             if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
             // Background art keeps its own coverage; under a world sprite it is floor.
@@ -808,7 +814,14 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
             const bool still=history[0].valid && history[1].valid &&
                              history[0].x==history[1].x && history[0].y==history[1].y;
             dma_object_tag=u16(slot+1);
-            if(still)dma_object_tag=0;
+            // Explosion frames (the same image range host/enhance.cpp classifies)
+            // keep their tag while still: the host blast renderer replaces that
+            // disc with the sprite-free floor, so it must not be in that page.
+            const u32 image=rlong(*this,node+0x130);
+            const bool blast=image>=0xfffbf1a0u && image<=0xfffbf5a0u && (image-0xfffbf1a0u)%0x80u==0;
+            if(still && !blast)dma_object_tag=0;
+            if(blast_tags.size()<=slot)blast_tags.resize(object_slots+1,0);
+            blast_tags[slot+1]=blast;
         }
     }
     if (enhanced && (offset >> 3) >= aim_graphics_base && (command & 0x3f) == 2) {

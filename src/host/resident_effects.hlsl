@@ -177,27 +177,36 @@ float3 explosionRamp(uint style,float t){
   return lerp(c,float3(1,1,1),saturate(t*2-1))*saturate(t*3);
  }
  float3 c=blackbody(t);
- return style==3?lerp(c,float3(1,1,.92)*saturate(t*2),.5):c; // magnesium-white thermite
+ return style==3?lerp(c,float3(1,1,.92)*saturate(t*2),.2):c; // slightly whiter thermite
 }
 float fbm3(float2 q){return noise(q)*.5+noise(q*2.03+17.1)*.3+noise(q*4.1+41.7)*.2;}
+// Blast fire tag for the display pass (top byte of outputImage): how hot this
+// pixel's flame is, so the output-resolution pass can re-render it finely.
+static float blastHeat=0;
 // One procedural fireball. extent bounds the drawn area; age runs 0..1.
 float3 fireball(float3 rgb,float2 delta,float extent,float age,uint style,float seed,float energy,bool sprite,float3 tint){
- float R=extent/1.7;
+ float R=extent/2.4;                               // extent also covers the retail flame ball's growth
  float grow=style==1?3.5:style==4?14:style==2?10:style==3?9:7;
  float r=R*(.25+.75*(1-exp(-age*grow)));          // drag-limited expansion
  float2 q=delta/max(r,.5);
  q.y+=age*(style==1?.5:.35);                       // buoyant rise of the hot gas
  float d=length(q);
- if(d>1.75)return rgb;
- float flashLen=style==4?.14:style==2?.1:.06;
+ if(d>1.75 && !sprite)return rgb;
+ float2 dir=q/max(d,.001);
+ // Flame tongues: a few ragged jets punch out of the ball early, then fall back.
+ float tongue=noise(dir*2.6+seed*5.3+age*1.2);
+ tongue=tongue*tongue*tongue*saturate(1-age*1.5)*((style==2 || style==4)?.5:1);
+ float flashLen=style==4?.1:style==2?.075:.045;
  float flash=saturate(1-age/flashLen);flash*=flash;
  float3 flashC=(style==2 || style==4)?float3(.8,.9,1):float3(1,.97,.9);
- float flashDisk=saturate(1.6-d*.9)*flash;
+ // The detonation flash is a ragged star, not a flat disk.
+ float rays=noise(dir*5.5+seed*9.1);rays*=rays;rays*=rays;
+ float flashDisk=saturate(1.6-d*.9)*flash*(.75+rays*1.5);
  // Rolling turbulence: domain-warped noise advected outward with age.
  float2 polar=q*2.2+seed*13.7;
  float warp=noise(polar*1.3-age*1.5);
  float billow=fbm3(polar+warp*1.4-q*age*2.5);
- float shell=d-(billow-.5)*(style==1?.75:.55);
+ float shell=d*(1-tongue*.55)-(billow-.5)*(style==1?.75:.55);
  float density=smoothstep(1.02,.62,shell);
  if(style==5)density*=lerp(1,smoothstep(.18,.55,d+(billow-.5)*.3),saturate(age*3));
  if(style==4)density*=lerp(1,smoothstep(.35,.75,d),saturate(age*4));
@@ -214,15 +223,153 @@ float3 fireball(float3 rgb,float2 delta,float extent,float age,uint style,float 
   float lum=dot(rgb,float3(.299,.587,.114));
   bool fiery=(rgb.r>.4 && rgb.r>=rgb.g && rgb.g>=rgb.b*.85 && rgb.r-rgb.b>.2) || lum>.88;
   if(!fiery)return rgb+flashC*flashDisk*window*.6;
-  float Ts=saturate(lum*1.1*exp(-age*cool*.8)*(.8+.4*billow)*energy);
-  base=lerp(rgb,explosionRamp(style,Ts)*1.25+float3(.06,.045,.04)*(1-Ts),.75);
+  blastHeat=max(blastHeat,window*saturate(.2+.8*lum)*(1-age*.5));
+  float boil=fbm3(delta*.3+seed*3.1+float2(age*.7,age*2.4));
+  float Ts=saturate(lum*exp(-age*cool*.7)*(.55+.8*boil)*min(energy,1.15));
+  base=lerp(rgb,explosionRamp(style,Ts*.92)*1.18+float3(.06,.045,.04)*(1-Ts),.8); // keep the core textured, never flat white
+  float crack=saturate(1-abs(fbm3(delta*.45-seed*2.3-float2(0,age*3.))-.5)*9);
+  base+=explosionRamp(style,.8)*crack*crack*saturate(Ts*2.2)*saturate(1.1-Ts)*(1-age)*.6;
+  base*=1-saturate((.3-lum)*3.5)*saturate(age*1.6)*(1-boil)*.6;  // soot curls at the cooling rim
  }
  float3 emission=explosionRamp(style,T)*density*(1.5+energy*.4);
  if(style==2 || style==4)emission+=float3(.35,.55,1)*saturate(1-abs(d-1.15-age*.6)*6)*(1-age)*.6;
  float2 cell=floor(q*7+seed*31);
- emission+=explosionRamp(style,1)*step(.94,hash(cell+floor(age*12)))*density*saturate(T*3)*(1-age)*.6;
+ emission+=explosionRamp(style,1)*step(.93,hash(cell+floor(age*18)))*density*saturate(T*3)*(1-age)*.9;
+ // Incandescent filaments: bright cracks where fresh fuel rolls through the cooling shell.
+ float vein=saturate(1-abs(fbm3(polar*1.6-q*age*3.+7.3)-.5)*7);
+ emission+=explosionRamp(style,saturate(T+.3))*vein*vein*density*saturate(T*2.5)*.7;
+ // Short soft bloom on the floor around the ball; gone within a few frames.
+ emission+=explosionRamp(style,.62)*exp(-d*d*.9)*exp(-age*6)*energy*.3;
+ if(!sprite)emission+=explosionRamp(style,.5)*exp(-d*d*.35)*(1-age)*(1-age)*energy*.16;
  emission*=fade*window;
+ if(!sprite)blastHeat=max(blastHeat,saturate(density*fade*window*(.35+T)*1.4));
  return lerp(rgb,base,window)+emission/(1+emission*.35)+flashC*flashDisk*window*2.2;
+}
+// Real-explosion renderer. The retail explosion is a filled disc; while a blast
+// lives, that sprite's own pixels (identified by its motion tag, never by
+// colour) show the sprite-free floor, and the blast is drawn as seven
+// billowing lobes that expand, rise, cool from flame to lit smoke and thin
+// out. foreign = another object's sprite pixel (players, enemies): those only
+// receive the detonation flash, so the fire never hides who is where.
+float lobeHash(float n){return frac(sin(n)*43758.5453);}
+// variant (shape, rolled per blast): 0 classic fireball, 1 mushroom column,
+// 2 ground burst, 3 chain cluster, 4 fuel-air (huge core, long flash, fire ring).
+float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint variant,float seed,float energy,bool foreign,float3 tint){
+ float dist=length(delta);
+ float window=smoothstep(extent,extent*.6,dist);
+ if(window<=0)return rgb;
+ float R=extent*.44;
+ float2 dir=delta/max(dist,.001);
+ float flashLen=(style==4?.1:style==2?.075:.045)*(variant==4?1.5:1.);
+ float flash=saturate(1-age/flashLen);flash*=flash;
+ // Warm, compact detonation pop: a tight core and short ragged rays, not a screen wash.
+ float3 flashC=(style==2 || style==4)?float3(.72,.85,1):float3(1,.88,.68);
+ float rays=noise(dir*5.5+seed*9.1);rays*=rays;rays*=rays;
+ float core=saturate(1.25-dist/R*(variant==4?.75:.95));core*=core;
+ float flashDisk=(core+saturate(1.3-dist/R*.85)*rays*.7)*flash*window;
+ if(foreign)return rgb+flashC*flashDisk*.3;
+ float grow=1-exp(-age*(style==4?12.:style==2?9.:style==1?3.2:6.)*(variant==4?1.25:1.));
+ float cool=style==1?1.1:style==2?2.2:style==3?1.8:style==4?3.:1.5;
+ float D=0,T=0;
+ [unroll]for(int i=0;i<7;i++){
+  float h1=lobeHash(seed*7.13+i*1.71),h2=lobeHash(seed*3.71+i*5.13),h3=lobeHash(seed*9.37+i*2.29);
+  float ang=6.2831853*(h1*.35+i/7.);
+  float la=age;   // this lobe's own age (cluster lobes ignite late)
+  float2 c;float r;
+  if(variant==1){ // mushroom: narrow stem rising into a wide cap
+   float k=i/6.;
+   c=float2(cos(ang),sin(ang)*.8)*R*(.3+.5*h2)*(.35+.65*grow)-float2(0,R*.7*k*(.25+.75*grow)+age*R*(.45+.5*k));
+   r=R*(.38+.3*k+.2*h3)*(.3+.7*grow)*(1+age*.75);
+  }else if(variant==2){ // ground burst: wide and flat, hugging the floor
+   c=float2(cos(ang)*1.3,sin(ang)*.65)*R*(.35+.6*h2)*(.35+.65*grow)-float2(0,age*R*.25);
+   r=R*(.38+.35*h3)*(.3+.7*grow)*(1+age*.85);
+  }else if(variant==3){ // chain cluster: three blasts igniting one after another
+   uint g=uint(i)%3u;float delay=g*.07;
+   la=saturate((age-delay)/(1-delay));
+   float ga=6.2831853*(lobeHash(seed*2.9)+g/3.);
+   float lg=1-exp(-la*7);
+   c=float2(cos(ga),sin(ga)*.8)*R*(g==0?0.:.55)+float2(cos(ang),sin(ang))*R*.35*h2*lg-float2(0,la*R*.5);
+   r=age<delay?0.:R*(.42+.3*h3)*(.3+.7*lg)*(1+la*.7);
+  }else if(variant==4){ // fuel-air: one huge core ringed by burning gas
+   c=i==0?float2(0,-age*R*.45):float2(cos(ang),sin(ang)*.8)*R*(.6+.3*h2)*(.4+.6*grow)-float2(0,age*R*(.3+.4*h3));
+   r=(i==0?R*.9:R*(.36+.3*h3))*(.3+.7*grow)*(1+age*.6);
+  }else{ // classic fireball
+   c=float2(cos(ang),sin(ang)*.8)*R*(.35+.6*h2)*(.35+.65*grow)-float2(0,age*R*(.3+.6*h3));
+   r=R*(.42+.4*h3)*(.3+.7*grow)*(1+age*.8);   // smoke keeps billowing out as it cools
+   if(i==0){c=float2(0,-age*R*.55);r=R*.78*(.3+.7*grow)*(1+age*.6);}
+  }
+  if(r<.3)continue;
+  float2 l=(delta-c)/r;
+  float b=fbm3(l*1.7+float2(seed*7.1+i*3.3,age*1.4));
+  float dl=length(l)+(b-.5)*.75;
+  float dens=smoothstep(1.,.45,dl);
+  D=max(D,dens);
+  T=max(T,dens*saturate(1.15-dl)*(i==0?1.:.7+.3*h2)*exp(-la*cool*1.9));
+ }
+ float billow=fbm3(delta/max(R,1)*2.2+seed*13.7-float2(0,age*2.));
+ // Burning pockets: the fire survives only in the turbulent cores as it cools.
+ float pocket=smoothstep(.38+.3*age,.78+.15*age,fbm3(delta/max(R,1)*1.6+seed*5.3-float2(0,age*2.8))); // pockets shrink as it burns out
+ T*=(.6+.8*billow)*lerp(1.,pocket,saturate(age*3.))*energy;
+ float fade=1-smoothstep(.6,1,age);
+ // Cooling gas becomes soot: dense, lit from inside while it still burns.
+ float soot=D*saturate(age*3.2-.15)*fade*((style==2 || style==4)?.25:style==3?.6:.92)*window;
+ float3 smokeC=lerp(float3(.07,.063,.06),variant==2?float3(.23,.19,.15):float3(.2,.18,.16),fbm3(delta*.2+seed*3.-float2(0,age*1.5))); // ground bursts kick up brown dust
+ smokeC=smokeC*lerp(float3(1,1,1),tint,.6)+explosionRamp(style,.5)*saturate(T*3.)*saturate(T*3.)*.28;
+ rgb=lerp(rgb,smokeC,saturate(soot));
+ float3 em=explosionRamp(style,T)*D*(1.6+energy*.4);
+ float2 polar=delta/max(R,1)*2.2+seed*13.7;
+ float vein=saturate(1-abs(fbm3(polar*1.6-delta/max(R,1)*age*3.+7.3)-.5)*7);
+ em+=explosionRamp(style,saturate(T+.3))*vein*vein*D*saturate(T*2.5)*.7;
+ float2 cell=floor(delta/max(R,1)*7+seed*31);
+ em+=explosionRamp(style,1)*step(.95,hash(cell+floor(age*18)))*D*saturate(T*3)*pow(1-age,3)*.8;
+ if(style==2 || style==4)em+=float3(.35,.55,1)*saturate(1-abs(dist/R-1.6-age*1.2)*3)*(1-age)*.6;
+ em+=explosionRamp(style,.6)*exp(-dist*dist/(R*R)*1.4)*exp(-age*14)*energy*.1;      // brief flash bloom on the floor
+ em+=explosionRamp(style,.92)*saturate(T*1.6)*exp(-age*9)*D*.2;                      // the pop lives inside the fire: incandescent core
+ em+=explosionRamp(style,.5)*exp(-dist*dist/(R*R)*.25)*(1-age)*(1-age)*energy*.14*(1-D); // floor lit by the burn
+ em*=fade*window;
+ blastHeat=max(blastHeat,saturate(D*fade*window*(.35+T)*1.4));
+ // Compressed highlight: the hottest core stays yellow-white, never a flat white sheet.
+ return rgb+em/(1+em*.6)+flashC*flashDisk*.55;
+}
+// Ground fire left burning around a blast: a floor patch with licking flame
+// tongues in the blast's own palette, a lit floor pool, then glowing scorch.
+// delta is from the patch base; extent covers the tallest tongue.
+float3 groundFire(float3 rgb,float2 delta,float extent,float age,uint style,uint variant,float seed,float t){
+ float rx=extent*(variant==2?.55:.46),H=extent*(variant==1?1.:.94);
+ float ignite=saturate(age*9),dying=saturate((1-age)*1.9);
+ float burn=ignite*dying;                                   // flames: catch fast, hold, die down
+ float glow=ignite*saturate((1-age)*3.5);                   // embers outlive the flames
+ float2 e2=delta/float2(rx,rx*.42);
+ float e=length(e2);
+ // Scorch and floor light under the patch.
+ float scorch=saturate(1.15-e)*saturate(age*2.5);
+ rgb*=1-.5*scorch*(.6+.4*noise(delta*.7+seed*9));
+ float flick=.8+.2*noise(float2(t*9,seed*31));
+ rgb+=explosionRamp(style,.5)*pow(saturate(1-e*.42),2)*burn*.3*flick;
+ float cell=noise(delta*.95+seed*17+float2(0,t*.05));
+ float ember=smoothstep(.58,.8,cell)*saturate(1.05-e)*glow*(.55+.45*noise(float2(t*4,cell*40)));
+ // Flame field: noise scrolling upward, narrowing with height.
+ // Each column licks to its own flickering height, so the edge reads as tongues.
+ float col=noise(float2(delta.x*.42+seed*7,t*3.3));
+ float h=saturate(-delta.y/max(H*(.35+.65*burn)*(.4+.75*col),.5));
+ float u=delta.x/rx;
+ float base=delta.y>0?saturate(1.1-e):1;                    // below the base line only inside the patch
+ float n=fbm3(float2(delta.x*.5+seed*13,(delta.y+t*26)*.15));
+ float n2=noise(float2(delta.x*.9-seed*5,(delta.y+t*42)*.4));
+ float D=(n*.85+n2*.3)*1.3-h*1.-u*u*(.6+.9*h)-.08;
+ D*=base*step(-1.15,-abs(u))*burn;
+ float T=saturate(D*2.6);
+ // Yellow at the root, orange body, red tips: never a white sheet.
+ float temp=T*(1-h*.6)*(.85+.15*flick);
+ float3 fc=explosionRamp(style,.3+.26*temp);
+ float a=saturate(T*2.4);
+ rgb=lerp(rgb,fc,a*.85)+fc*a*.12;
+ // Thin smoke curling off the tongue tips.
+ float wisp=saturate((n-.45)*3)*smoothstep(.55,1,h)*saturate(1-abs(u))*burn*(1-a);
+ rgb=lerp(rgb,float3(.09,.08,.075),wisp*.3);
+ rgb+=explosionRamp(style,.42)*ember*.9;
+ blastHeat=max(blastHeat,saturate(a*(.25+temp)*.8+ember*.3));
+ return rgb;
 }
 float3 roomTint(uint mood) {
  switch(mood&255){
@@ -951,7 +1098,8 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
    if(variant==2){
     float radial=length(delta*float2(1,1.45));
     float front=saturate(1-abs(radial-(4+age*19))*.55);
-    float dust=front*fade*(.2+.8*noise(delta*.23));rgb=lerp(rgb,float3(.65,.48,.32),dust*.74);
+    // Broken skirt of floor dust riding the blast wave, tinted by the room light.
+    float dust=front*fade*smoothstep(.3,.8,noise(delta*.3+state.misc.z*7));rgb=lerp(rgb,float3(.55,.45,.34)*sceneTint,dust*.3);
    }else if(variant==1){
     float arc=abs(dot(delta,perp)-sin(floor(t*.5)+state.misc.z)*1.25*age);
     if(t>=0 && t<12*fade && arc<1.25)rgb+=float3(.15,.72,1)*fade*(1-arc*.64);
@@ -961,24 +1109,40 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
    continue;
   }
   if(kind==7) {
-   // An elliptical pressure front refracts just the source texels it crosses.
+   // Blast wave as air, not paint: a thin compressed shell refracts the floor
+   // outward, a shallow rarefaction behind it pulls it back. No coloured ring;
+   // only a faint lit edge and a style hint (dust, vapour, ion) ride on it.
    float2 radial=delta*float2(1,1.35);
    float dist=length(radial);
-   float crest=saturate(1-abs(dist-(size-2))*.65)*p.phase.x;
+   float rf=max(size-1.4,1.);
+   float s=dist-rf;
    uint ring=uint(state.misc.z);
-   // Rarefaction behind the front: the over-pressured shell leaves thinner, darker air.
-   float wake=saturate(1-dist/max(size-2,1))*saturate((size-2-dist)*.5)*p.phase.x;
-   rgb*=1-wake*.10;
-   if(crest>0){
-    int2 shift=int2(round(radial/max(dist,.1)*(2+p.phase.x*1.5)));
-    int2 samplePos=clamp(int2(id.xy)-shift,int2(4,25),int2(width-5,height-5));
-    uint texel=originalPixel(samplePos);
-    float3 behind=float3((texel>>16)&255,(texel>>8)&255,texel&255)/255.*sceneTint;
-    float edge=saturate(1-abs(dist-(size-1.4))*1.6)*p.phase.x;   // thin compressed leading edge
-    float3 front=ring==1?float3(.25,.5,1):ring==2?float3(.55,.55,.58):ring==3?float3(.45,.32,.18):float3(.39,.16,.035);
-    rgb=lerp(rgb,behind,crest*.55)+front*crest+float3(1,.95,.85)*edge*edge*(ring==1?.25:.18);
-    if(ring==2)rgb=lerp(rgb,float3(.86,.88,.9),crest*.22*noise(radial*.4+size)); // condensation veil
-    if(ring==3)rgb=lerp(rgb,float3(.5,.4,.28),crest*.35*noise(radial*.3+size*.2)); // kicked-up dust
+   float strength=pow(p.phase.x,1.5)*saturate(.55+.45*state.misc.y);
+   float compress=exp(-s*s*.4);
+   float trough=s<0?exp(-(s+3.2)*(s+3.2)*.12):0;
+   float disp=(compress*1.7-trough*.7)*strength;
+   // Brief warm ground flash under the burst, gone within the first third of the wave.
+   float bloom=saturate(1-dist/max(size,1))*p.phase.x*p.phase.x*p.phase.x;
+   rgb+=(ring==1?float3(.06,.12,.24):float3(.24,.12,.04))*bloom*.35;
+   if(abs(disp)>.02){
+    float2 dir=radial/max(dist,.1);dir.y/=1.35;
+    float2 at=clamp(float2(id.xy)+.5-dir*disp,float2(4.5,25.5),float2(width-5.5,height-5.5))-.5;
+    int2 i0=int2(floor(at));float2 f=at-i0;
+    float3 t00=decoded(originalPixel(uint2(i0))),t10=decoded(originalPixel(uint2(i0+int2(1,0))));
+    float3 t01=decoded(originalPixel(uint2(i0+int2(0,1)))),t11=decoded(originalPixel(uint2(i0+1)));
+    float3 behind=lerp(lerp(t00,t10,f.x),lerp(t01,t11,f.x),f.y)*sceneTint;
+    // Only the texture shift is applied, so flash and fire light already on this pixel survive.
+    float3 here=decoded(originalPixel(id.xy))*sceneTint;
+    rgb=max(rgb+(behind-here)*saturate(abs(disp))*.85,0);
+    // Compressed air reads a touch brighter, the thinned wake a touch darker.
+    // Shadowgraph doublet: light caustic on the shell, soft shadow just inside it.
+    float shadow=exp(-(s+1.8)*(s+1.8)*.45);
+    rgb*=1+compress*strength*.07-shadow*strength*.09-trough*strength*.04;
+    rgb+=float3(1,.96,.88)*compress*compress*strength*.012;
+    float n=noise(radial*.35+size*.3);
+    if(ring==3)rgb=lerp(rgb,float3(.46,.38,.27)*sceneTint,compress*strength*.16*n);  // dust skimmed off the floor
+    if(ring==2)rgb=lerp(rgb,float3(.82,.84,.86),compress*strength*.04*n);           // faint condensation
+    if(ring==1)rgb+=float3(.08,.16,.32)*compress*strength*.25;                     // ion glow
    }
    continue;
   }
@@ -1033,15 +1197,25 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
   if(kind==0 && state.misc.y>.5){
    // Blast spark: motion-blurred streak cooling white -> orange -> red as it flies.
    float2 v=float2(state.vel.x,state.vel.y-state.vel.z);
-   float2 tail=-v*.024;
+   // color.x: 1 spark, 2 ember, 3 burning fragment (comet).
+   bool ember=state.color.x>1.5 && state.color.x<2.5,comet=state.color.x>2.5;
+   float2 tail=-v*(comet?.085:.046);
    float h=saturate(dot(delta,tail)/max(dot(tail,tail),.01));
-   float cov=saturate(1.1-length(delta-tail*h)*1.6)*(1-h*.7);
-   if(cov<=0)continue;
+   float cov=saturate((comet?1.7:1.15)-length(delta-tail*h)*(comet?.85:1.35))*(1-h*(comet?.8:.65));
+   float halo=ember?0:saturate(1-length(delta)*(comet?.24:.45));halo*=halo*(comet?.5:.2);
+   if(cov+halo<=0)continue;
    uint style=uint(state.misc.y)-1;
    float heat=p.phase.x*state.misc.z;
    float flick=.7+.3*hash(float2(slot,tick));
-   if(state.color.x>1.5){flick=.35+.65*hash(float2(slot,tick>>2));heat=.25+.6*heat;}
-   rgb+=explosionRamp(style,.35+.75*heat)*cov*flick*(.5+heat);
+   if(ember){flick=.35+.65*hash(float2(slot,tick>>2));heat=.25+.6*heat;}
+   else if(!comet && heat<.3)flick*=.4+1.5*step(.55,hash(float2(slot,tick>>1))); // dying sparks crackle
+   if(comet){
+    // White-hot head, flame tail that licks and cools along its length.
+    float lick=.6+.4*noise(float2(h*5-tick*.35,slot));
+    rgb+=explosionRamp(style,saturate(.95-h*.6)*(.45+.55*heat))*cov*lick*(.7+heat)+explosionRamp(style,.6)*halo*heat;
+    continue;
+   }
+   rgb+=explosionRamp(style,.35+.75*heat)*(cov*flick*(.5+heat)+halo*heat);
    continue;
   }
   if(kind==0) { // one native pixel, no streak or halo
@@ -1056,7 +1230,13 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
     uint displaced=originalPixel(uint2(clamp(float2(id.xy)+warp,float2(4,25),float2(width-5,height-5))));
     rgb=lerp(rgb,decoded(displaced)*sceneTint,heat*(.1+.06*heatLevel));
    }
-   rgb=fireball(rgb,delta,size,1-p.phase.x,uint(state.misc.y),state.misc.z,state.misc.w,visibleSprite,sceneTint);
+   // The stock disc is not presented (Machine::hide_stock_blasts); any sprite
+   // pixel here belongs to someone else and only receives the flash.
+   rgb=explosion(rgb,delta,size,1-p.phase.x,uint(state.misc.y),uint(state.color.x),state.misc.z,state.misc.w,visibleSprite,sceneTint);
+   continue;
+  }
+  if(kind==4 && state.misc.w<-.5){
+   rgb=groundFire(rgb,delta,size,1-p.phase.x,uint(state.misc.y),uint(state.color.x),state.misc.z,(tick%65536u)*.0167);
    continue;
   }
   if(kind==3||kind==4) {
@@ -1140,7 +1320,9 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
   rgb=rgb*exp(-density*.13)+(1-exp(-scatter*1.6))*.625;
  }
  if(!combatProtected)applyCombatGlyphs(rgb,float2(id.xy)+.5);
- uint3 c=(uint3)(saturate(rgb)*255+.5);outputImage[id.xy]=(c.x<<16)|(c.y<<8)|c.z;
+ uint3 c=(uint3)(saturate(rgb)*255+.5);
+ uint heat=blastHeat>.02?1+uint(saturate(blastHeat)*254):0;
+ outputImage[id.xy]=(c.x<<16)|(c.y<<8)|c.z|(heat<<24);
 }
 
 RWStructuredBuffer<State> pool : register(u2);
@@ -1441,7 +1623,7 @@ void settlePlayerGore(State p){
   }
   pool[id]=p;return;
  }
- if(kind==6||kind==7||kind==10||kind==15){pool[id]=p;return;}
+ if(kind==6||kind==7||kind==10||kind==15||(kind==4 && p.misc.w<-.5)){pool[id]=p;return;} // ground fires stay put
  float2 before=p.pos.xy;
  p.pos.xyz+=p.vel.xyz*dt;
  if(kind==16){
@@ -1455,14 +1637,14 @@ void settlePlayerGore(State p){
  else if(kind==4){if(p.misc.w>0)p.vel.xy*=exp(-dt*3);else{p.color.w+=dt*.4;p.vel.x+=sin(p.pos.w*17+p.pos.y)*dt*5;}}
  else {
   bool hotSpark=kind==0 && p.misc.y>.5;
-  if(hotSpark && p.color.x>1.5){
+  if(hotSpark && p.color.x>1.5 && p.color.x<2.5){
    // Ember: buoyant in the blast's hot air, heavy drag, lazy side-to-side flutter.
    p.vel.xy*=exp(-dt*1.4);p.vel.z=p.vel.z*exp(-dt*1.1)-14*dt;
    p.vel.x+=sin(p.pos.w*11+p.misc.z*37)*dt*22;
    if(p.pos.z<0){p.pos.z=0;p.vel.xyz=0;}
    collideArena(p,before);pool[id]=p;return;
   }
-  if(hotSpark)p.vel.xy*=exp(-dt*1.6); // air drag on small incandescent fragments
+  if(hotSpark)p.vel.xy*=exp(-dt*(p.color.x>2.5?.6:1.6)); // air drag; heavy burning fragments carry further
   p.vel.z-=180*dt;if(p.pos.z<0){p.pos.z=0;p.vel.z=-p.vel.z*(hotSpark?.45:.28);p.vel.xy*=hotSpark?.7:.6;
   if(kind==1||abs(p.vel.z)<3)p.vel.xyz=0;}}
  collideArena(p,before);
@@ -1715,17 +1897,30 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
     float energy=max(b.y,.3);
     uint style=uint(b.x);
     p.pos.z=3;p.vel=float4(0,0,style==1?9:6,0);
-    p.pos.w=(style==1?1.25:style==4?.7:style==2?.8:style==3?.75:.95)*(.85+.25*energy);
-    p.color=float4(1,1,1,(style==1?26:style==3?17:21)*energy*(.9+.2*random(seed)));
+    p.pos.w=(style==1?1.7:style==4?.95:style==2?1.1:style==3?1.:1.3)*(.85+.25*energy);
+    p.color=float4(clamp(b.z,0.,4.),1,1,min(46.,(style==1?39:style==3?26:32)*energy*(.9+.2*random(seed)))); // host sprite-protection test allows 48
     p.misc.y=style;p.misc.z=b.w+random(seed);p.misc.w=energy;
+   }else if(kind==4 && b.w<0){
+    // Ground fire: b=(style,energy,variant,-seed). Fixed on the floor; misc.w=-1 marks it.
+    float energy=max(b.y,.3);
+    p.pos.z=0;p.vel=0;
+    p.pos.w=(1.5+random(seed)*1.4)*(.8+.3*energy);
+    p.color=float4(clamp(b.z,0.,4.),1,1,min(22.,(11+random(seed)*6)*(.8+.3*energy)));
+    p.misc.y=uint(b.x);p.misc.z=-b.w+random(seed);p.misc.w=-1;
    }else if(kind==0 && b.w>0){
     // Blast spark: fast incandescent fragment thrown up and out.
     float angle=random(seed)*6.2831853,energy=max(b.y,.3);
-    float speed=(55+random(seed)*150)*energy*(b.x==2 || b.x==4?1.3:1);
+    // One spark in five is a fast streaker that outruns the rest.
+    float speed=(55+random(seed)*150)*energy*(b.x==2 || b.x==4?1.3:1)*(i%5==0?1.5:1);
     p.vel=float4(cos(angle)*speed,sin(angle)*speed*.8,20+random(seed)*85*energy,0);
     p.pos.z=3+random(seed)*4;p.pos.w=.35+random(seed)*.7;
     p.color=float4(1,1,1,7);p.misc.y=1+b.x;p.misc.z=.6+.4*random(seed);
-    if(b.z>.5){
+    if(b.z>1.5){
+     // Burning fragment (b.z=2): a heavier chunk on a high arc trailing flame.
+     float toss=(50+random(seed)*70)*energy;
+     p.vel=float4(cos(angle)*toss,sin(angle)*toss*.8,55+random(seed)*60,0);
+     p.pos.w=.7+random(seed)*.6;p.color=float4(3,1,1,11);p.misc.z=.8+.2*random(seed);
+    }else if(b.z>.5){
      // Fire ember (b.z=1): slow glowing fleck lofted by the blast heat, drifting
      // and twinkling as it cools. color.x=2 marks it for update and draw.
      float lift=(12+random(seed)*45)*energy;

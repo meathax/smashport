@@ -436,7 +436,7 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
 size_t EnhanceEffects::voxel_count() const { return size_t(std::count_if(particles_.begin(),particles_.end(),[](const auto& p){return p.kind==Kind::Voxel;})); }
 void EnhanceEffects::reset_weapon_fx() { packet_.weaponFx={}; }
 void EnhanceEffects::reset() {
-    bossSmokeDeath_=false;blastStart_={};blastSeen_={};blastStyle_={};
+    bossSmokeDeath_=false;blastStart_={};blastSeen_={};blastStyle_={};blastNext_={};blastLeft_={};
     packet_.remains.clear();packet_.spawns.clear();packet_.reset=true;packet_.dt=0;
     packet_.boxes.clear();packet_.casters.clear();packet_.hud.clear();packet_.lamps={};packet_.cinema={};
     reset_weapon_fx();++packet_.serial;particles_.clear();contacts_.clear();
@@ -923,17 +923,44 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             // Every blast rolls its own style and yield, so successive explosions differ:
             // 0 high explosive, 1 thermobaric, 2 plasma, 3 thermite, 4 annihilation, 5 toroidal.
             if(newly_visible){
-                const unsigned style=std::min(5u,unsigned(random()*6.f));
+                // Mostly warm fireballs; the blue ionised styles (2, 4) are a rare 10%.
+                static constexpr unsigned warm[4]={0,1,3,5};
+                const unsigned style=random()<.1f?(random()<.5f?2u:4u):warm[std::min(3u,unsigned(random()*4.f))];
                 const float energy=(scene.studio.boss?1.3f:1.f)*(.78f+random()*.5f);
                 blastStyle_[obj.slot&255]=uint8_t(style);
                 // Fireball: b=(style,energy,0,seed>0) marks the procedural blast over the retail sprite.
-                if(settings.fire)command(4,obj.x,obj.y,1,float(style),energy,0,1+random());
+                // Shape variant: classic, mushroom, ground burst, chain cluster, fuel-air.
+                const unsigned variant=std::min(4u,unsigned(random()*5.f));
+                if(settings.fire)command(4,obj.x,obj.y,1,float(style),energy,float(variant),1+random());
                 // White-hot ballistic sparks with drag, gravity and floor bounce.
-                if(settings.particles)command(0,obj.x,obj.y,std::round((style==1?14.f:style==3?34.f:22.f)*energy+random()*10.f),float(style),energy,0,1);
+                if(settings.particles)command(0,obj.x,obj.y,std::round((style==1?22.f:style==3?46.f:32.f)*energy+random()*10.f),float(style),energy,0,1);
+                // Burning fragments (b.z=2): a few heavy chunks arcing out on flame tails.
+                if(settings.particles && resident_)command(0,obj.x,obj.y,std::round(3.f+energy*2.f+random()*2.f),float(style),energy,2,1);
+                // Ground fires (b.w<0): burning floor patches left around the blast in its palette.
+                if(settings.fire && resident_){
+                    const unsigned patches=(variant==4?4u:2u)+(random()<.5f?1u:0u);
+                    for(unsigned i=0;i<patches;++i){
+                        const float a=random()*6.2831853f,reach=6.f+random()*(variant==2?14.f:10.f);
+                        command(4,obj.x+std::cos(a)*reach,obj.y+5.f+std::sin(a)*reach*.55f,1,float(style),energy,float(variant),-(1.f+random()));
+                    }
+                }
+                // Chained secondary detonations follow at three-frame intervals.
+                // Chain clusters crackle with more, quicker pops.
+                blastNext_[obj.slot&255]=scene.frame+3;
+                blastLeft_[obj.slot&255]=uint8_t((scene.studio.boss?3:2)+(variant==3?1:0));
                 // Pressure front: radius follows yield; style picks condensation, ion or dust ring.
                 const float ring=style==2||style==4?1.f:style==1?3.f:style==0?2.f:0.f;
                 if(settings.shockwaves)spawn_arena(ArenaEffect::Shockwave,obj.x,obj.y,
                     energy*(style==1?1.35f:style==4?1.5f:style==3?.75f:1.f),ring);
+            }
+            else if(auto& left=blastLeft_[obj.slot&255];left && settings.fire && resident_ && scene.frame>=blastNext_[obj.slot&255]){
+                // Small off-centre pop with its own sparks: the blast crackles instead of ending in one puff.
+                --left;blastNext_[obj.slot&255]=scene.frame+3;
+                const float a=random()*6.2831853f,reach=13.f+random()*12.f;
+                const float sx=obj.x+std::cos(a)*reach,sy=obj.y+std::sin(a)*reach*.75f;
+                const float style=float(blastStyle_[obj.slot&255]),energy=(scene.studio.boss?.62f:.48f)+random()*.16f;
+                command(4,sx,sy,1,style,energy,0,1+random());
+                if(settings.particles)command(0,sx,sy,6,style,energy,0,1);
             }
             if(newly_visible && settings.voxels) emit(Kind::Voxel,obj.x,obj.y,8,true);
             if(newly_visible && settings.debris) emit(Kind::Debris,obj.x,obj.y,6,true);
@@ -941,7 +968,8 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             // Stable per-object patterns share the existing Fire/Smoke controls.
             // Cosmetic origins only: never replace the retail explosion/damage.
             const unsigned variant=((obj.slot>>4)^unsigned(obj.x*17)^unsigned(obj.y*31))&3u;
-            if(settings.fire) {
+            // Legacy flame puffs only on the CPU fallback; the GPU blast renderer owns the fire.
+            if(settings.fire && !resident_) {
                 switch(variant) {
                 case 0: // ragged three-lobe fireball
                     emit(Kind::Fire,obj.x-3,obj.y+1,1);emit(Kind::Fire,obj.x+3,obj.y,1);emit(Kind::Fire,obj.x,obj.y-3,1);break;
@@ -956,7 +984,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             // Explosion smoke replaced by fire embers/sparks (user request 2026-11-29):
             // slow buoyant flecks that twinkle and cool (resident shader kind 0, b.z=1).
             if(newly_visible && (settings.fire || settings.smoke)) {
-                if(resident_)command(0,obj.x,obj.y-2,float(10+variant*4)+std::round(random()*6.f),float(variant&1?2:0),.9f,1,1);
+                if(resident_)command(0,obj.x,obj.y-2,float(14+variant*4)+std::round(random()*6.f),float(variant&1?2:0),.9f,1,1);
                 else emit(Kind::Spark,obj.x,obj.y-2,10);
             }
 

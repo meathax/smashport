@@ -120,6 +120,11 @@ struct Machine {
     // step can flicker by a pixel or two while the image stays put.
     // A zero step means not drawn, stale, a new occupant or a teleport.
     std::vector<u16> vram_tag, vram_back, presentation_tag, presentation_back;
+    // Host presentation only: when set, the stock explosion disc is left out of
+    // the presented picture (the floor beneath it is shown) because the host
+    // draws its own explosion. VRAM, the machine frame and game state are unchanged.
+    bool hide_stock_blasts = false;
+    std::vector<u8> blast_tags;   // indexed by object tag (slot + 1): 1 = explosion image
     // x/y: 16.16 world position (or the camera, in queued_positions);
     // cx/cy: the camera the record was queued against.
     struct SlotPosition { s32 x{}, y{}; u64 frame{}; bool valid{}; s16 cx{}, cy{}; };

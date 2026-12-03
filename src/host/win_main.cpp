@@ -1457,6 +1457,9 @@ double display_refresh_hz(HWND wnd) {
 void run_one_frame() {
     sync_variant_state();
     apply_characters(g_m);
+    // The resident GPU path draws its own explosion animation (Fire on), so the
+    // stock explosion disc is left out of the presented picture.
+    g_m.hide_stock_blasts = g_enhanced && g_settings.enhance && g_settings.fire && g_resident_ready;
     g_frame_done = false;
     // YM synthesis runs on a worker unless an exact per-timeslice PCM audit or
     // online play needs the synchronous path (both read PCM per base).

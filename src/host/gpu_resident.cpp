@@ -91,7 +91,7 @@ struct ResidentEffects::Impl {
  ComPtr<ID3D11UnorderedAccessView> outputBackUAV,motionNearUAV[2],motionBufferUAV;
  int motionW{},motionH{},backW{},backH{};std::vector<uint16_t> motionTagRows;
  std::span<const uint16_t> pendingTags,pendingBack;std::span<const float> pendingMotion;
- bool motionValid{};float motionLag{};
+ bool motionValid{};float motionLag{};unsigned fxTick{};
  // CPU copies for re-placing sprite-attached effects between game frames.
  std::vector<float> motionCpu;std::array<CombatGlyphGpu,kCombatGlyphCapacity> heldGlyphs{};CombatParamsGpu heldCombat{};
  unsigned heldCombatTiles{};bool glyphsShifted{};
@@ -667,7 +667,7 @@ struct ResidentEffects::Impl {
   std::copy_n(packet.spawns.begin(),p.spawns,p.commands);
   if(sourceMode==2)for(unsigned i=0;i<p.spawns;++i)
    if(p.commands[i].kind==10)p.commands[i].x+=68; // centered native aperture
-  p.tick=unsigned(packet.frame);
+  p.tick=unsigned(packet.frame);fxTick=unsigned(packet.frame);
   if(packet.in_arena && packet.studio.mountY!=0)p.vent={packet.studio.mountX-sw*.5f+66+(sourceMode==2?68.f:0.f),packet.studio.mountY+155,1,0};
   if(p.mask&(2048|32768|65536|(1u<<24))){
    p.casterCount=unsigned(std::min(packet.casters.size(),std::size(p.casters)));
@@ -971,6 +971,7 @@ struct ResidentEffects::Impl {
   d.vignette=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.vignette,director.vignette)*overall*effect_level(s.edge_effects);
   d.chromatic=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.chromatic_split,director.chromatic_split)*overall*effect_level(s.edge_effects);
   d.sourceMode=sourceMode;
+  d.padding2=s.enhance?float(fxTick%65536u)+phase:-1.f; // blast fire clock for hiresFire
   const bool moving=motionValid && s.filter<8 && allowMotion && motionLag>=0;
   d.pad[0]=moving?motionLag:0.f;d.pad[1]=moving?1.f:0.f;
   ctx->UpdateSubresource(displayConstants.Get(),0,nullptr,&d,0,0);auto cb=displayConstants.Get();ctx->PSSetConstantBuffers(1,1,&cb);
@@ -1247,7 +1248,7 @@ struct ResidentEffects::Impl {
   auto hr=swap->Present((syncMotion||inExclusive) && !oneShot ? 1 : 0,(oneShot ? 0u : DXGI_PRESENT_DO_NOT_WAIT)|(useTearing?DXGI_PRESENT_ALLOW_TEARING:0));retryPresent=hr==DXGI_ERROR_WAS_STILL_DRAWING;if(retryPresent)++presentRetries;if(retryPresent||hr==DXGI_STATUS_OCCLUDED)return false;check(hr,"Present");settleLatency();return true;
  }
  void finish(){D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};ComPtr<ID3D11Query> q;check(device->CreateQuery(&d,&q),"completion query");ctx->End(q.Get());ctx->Flush();auto start=GetTickCount64();for(;;){auto hr=ctx->GetData(q.Get(),nullptr,0,0);check(hr,"completion");if(hr==S_OK)break;if(GetTickCount64()-start>10000)throw std::runtime_error("GPU completion timeout");SwitchToThread();}}
- void capture(std::vector<uint32_t>& pixels,bool display){auto source=display?screen.Get():output.Get();if(!source)throw std::runtime_error("No image to capture");D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;ComPtr<ID3D11Texture2D> readback;check(device->CreateTexture2D(&d,nullptr,&readback),"diagnostic readback");ctx->CopyResource(readback.Get(),source);D3D11_MAPPED_SUBRESOURCE mapped{};check(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&mapped),"diagnostic capture");pixels.resize(size_t(d.Width)*d.Height);for(UINT y=0;y<d.Height;y++)memcpy(pixels.data()+size_t(y)*d.Width,(char*)mapped.pData+size_t(y)*mapped.RowPitch,size_t(d.Width)*4);ctx->Unmap(readback.Get(),0);reads+=pixels.size()*4;}
+ void capture(std::vector<uint32_t>& pixels,bool display){auto source=display?screen.Get():output.Get();if(!source)throw std::runtime_error("No image to capture");D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;ComPtr<ID3D11Texture2D> readback;check(device->CreateTexture2D(&d,nullptr,&readback),"diagnostic readback");ctx->CopyResource(readback.Get(),source);D3D11_MAPPED_SUBRESOURCE mapped{};check(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&mapped),"diagnostic capture");pixels.resize(size_t(d.Width)*d.Height);for(UINT y=0;y<d.Height;y++)memcpy(pixels.data()+size_t(y)*d.Width,(char*)mapped.pData+size_t(y)*mapped.RowPitch,size_t(d.Width)*4);ctx->Unmap(readback.Get(),0);if(!display)for(auto& px:pixels)px&=0xffffffu; /* top byte: blast heat tag */reads+=pixels.size()*4;}
 };
 ResidentEffects::ResidentEffects():impl_(std::make_unique<Impl>()){}ResidentEffects::~ResidentEffects()=default;
 #define STV_RESIDENT_TRY(expression) try{impl_->failure.clear();expression;return true;}catch(const std::exception& e){impl_->failure=e.what();return false;}

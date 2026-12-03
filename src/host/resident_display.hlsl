@@ -74,6 +74,48 @@ bool protectedPixel(float2 uv){
  if(sourceMode==2){p.x-=68;if(p.x<0||p.x>=410)return false;}
  return (arcadePixels.Load(int3(p,0))&4096)!=0;
 }
+// Output-resolution blast fire. The composite tags flame pixels with a heat
+// byte; here the flame is rebuilt from smooth (bilinear) colour and heat with
+// sub-pixel, rising turbulence, so explosions boil at display resolution
+// instead of showing 4x4 source blocks. padding2 is the effect clock (frames;
+// negative = off). Untagged pixels, so players, enemies and HUD, are untouched.
+float dHash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
+float dNoise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
+ return lerp(lerp(dHash(i),dHash(i+float2(1,0)),f.x),lerp(dHash(i+float2(0,1)),dHash(i+1),f.x),f.y);}
+float dFbm(float2 p){float a=.5,s=0;[unroll]for(int i=0;i<4;i++){s+=a*dNoise(p);p=p*2.07+float2(17.1,9.3);a*=.48;}return s/.92;}
+float3 hiresFire(float3 rgb,float2 uv,bool sprite){
+ float2 xy=uv*float2(sw,sh);int2 c=int2(floor(xy));
+ // Heat-weighted flame colour and a dilated heat field from the 3x3 source
+ // neighbourhood, so the flame edge is soft and licks past the block outline.
+ float H=0,wsum=0;float3 col=0;bool own=false;
+ [unroll]for(int j=-1;j<=1;j++)[unroll]for(int i=-1;i<=1;i++){
+  int2 q=clamp(c+int2(i,j),int2(0,0),int2(sw-1,sh-1));uint t=image.Load(int3(q,0));
+  float h=float(t>>24)/255.;if(h==0)continue;
+  own=own||(i==0&&j==0);
+  float w=saturate(1-length(xy-(float2(q)+.5))/1.75);w=w*w*(3-2*w);
+  H=max(H,h*w);col+=unpack(t)*h*w;wsum+=h*w;
+ }
+ if(wsum<=0)return rgb;
+ // Untagged sprite pixels stay exact, except the blast's own dark ember rim.
+ float l0=dot(rgb,float3(.299,.587,.114));
+ if(sprite && !own && !(l0<.22 && rgb.r>=rgb.g && rgb.r+.02>=rgb.b))return rgb;
+ col/=wsum;
+ float time=padding2;
+ float2 q=xy*.75;
+ // Domain-warped, rising flow: big rolling lobes with flame tongues inside.
+ float2 warp=float2(dFbm(q*.45+float2(0,time*.04)),dFbm(q*.45+float2(5.2,1.3+time*.035)))-.5;
+ float n=smoothstep(.2,.85,dFbm(q+warp*1.8+float2(0,time*.12)));
+ float ridge=1-abs(2*dFbm(q*1.7+warp*2.5+float2(0,time*.21))-1);ridge*=ridge;ridge*=ridge;
+ float alpha=smoothstep(.1,.45,H+(n-.5)*.35);
+ float lum=dot(col,float3(.299,.587,.114));
+ float hot=saturate(lum*2.2-1.1);
+ float3 fire=col*(1+(n-.5)*lerp(.45,.95,saturate(lum*2.5))*(1-hot*.7)); // smoke keeps soft texture, flame boils
+ fire=lerp(fire,col*float3(1,.72,.38),saturate(.55-n)*hot*.8);          // cooler wisps in the white core go orange, never grey
+ fire+=normalize(col+.001)*ridge*H*(.45+lum)*.8*saturate(lum*3-.35); // flame tongues only in flame, not in smoke
+ fire=lerp(fire,float3(1,.97,.9)*max(lum,.85),saturate((n-.8)*3.5)*H*saturate(lum*1.6-.4)); // white-hot pockets
+ fire*=1-(1-H)*saturate(.55-n)*.8*saturate(1.4-lum*1.8);     // sooty edge where it cools (never inside the flash)
+ return lerp(rgb,fire,alpha);
+}
 float4 ps(V v):SV_Target{
  float2 baseUv=v.uv;if(mode>=4&&curvature>0){float2 p=baseUv*2-1;p*=1+curvature*.04*dot(p,p);baseUv=p*.5+.5;if(any(baseUv<0)||any(baseUv>1))return float4(0,0,0,1);}
  float2 uv=saturate(baseUv+pan/float2(sw,sh));
@@ -86,6 +128,7 @@ float4 ps(V v):SV_Target{
  // Protect the pixel actually displayed here, after the tube warp.
  bool protect=protectedPixel(suv);
  float3 rgb=sampleImage(suv);
+ if(!hud && padding2>=0 && mode!=8)rgb=hiresFire(rgb,suv,protect);
  if(!protect && chromatic>0){
   float edge=smoothstep(.26,.70,length(v.uv-.5));
   float shift=chromatic*1.45*edge/max(sw,1);
