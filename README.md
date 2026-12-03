@@ -1,6 +1,6 @@
 # Smash T.V. Enhanced
 
-> **Want the latest news?** For development updates, previews of what's coming next and to keep up to date with this and my other projects, visit [my Patreon](https://www.patreon.com/cw/Meathax). Your support keeps these ports coming!
+> Visit [my Patreon](https://www.patreon.com/cw/Meathax) for development updates and previews of what's coming next! Your support keeps these ports coming!
 
 [![Get it on RecompLauncher](screenshots/recomplauncher-badge.svg)](https://recomplauncher.com/)
 
