@@ -2,7 +2,7 @@
 
 [![Get it on RecompLauncher](screenshots/recomplauncher-badge.svg)](https://recomplauncher.com/)
 
-An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 4:3 original or a rebuilt 16:9 widescreen campaign with 300 new weapons, 26 new playable characters, online play, ray tracing and unlocked frame rates.
+An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 4:3 original or a rebuilt 16:9 widescreen campaign with 300 new weapons, 39 new playable characters, online play, ray tracing and unlocked frame rates.
 
 | | |
 | --- | --- |
@@ -18,15 +18,15 @@ An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 
 
 ## New characters!
 
-26 new playable contestants, each with their own catchphrase, plus the original contestant with outfits:
+39 new playable contestants, each with their own catchphrase, plus the original contestant with outfits:
 
-**Doomguy** · **Duke Nukem** · **Rambo** · **Dutch** · **Terminator** · **Sarah Connor** · **Robocop** · **Judge Dredd** · **Ellen Ripley** · **Boba Fett** · **Han Solo** · **Chewbacca** · **Deadpool** · **Wolverine** · **Homer Simpson** · **Ned Flanders** · **Walter White** · **The Joker** · **Rick Sanchez** · **Ghostbuster** · **Mad Max** · **Snake Plissken** · **The Punisher** · **Spawn** · **The Announcer** · **The Hostess**
+**Doomguy** · **Duke Nukem** · **Rambo** · **Dutch** · **Terminator** · **Sarah Connor** · **Robocop** · **Judge Dredd** · **Ellen Ripley** · **Boba Fett** · **Han Solo** · **Chewbacca** · **Deadpool** · **Wolverine** · **Homer Simpson** · **Ned Flanders** · **Walter White** · **The Joker** · **Rick Sanchez** · **Ghostbuster** · **Mad Max** · **Snake Plissken** · **The Punisher** · **Spawn** · **Aragorn** · **Gandalf** · **Iron Man** · **Lara Croft** · **Master Chief** · **Samus Aran** · **Stormtrooper** · **Doc Brown** · **Marty McFly** · **Running Man** · **Richard Simmons** · **Donald Trump** · **Joe Biden** · **The Announcer** · **The Hostess**
 
 ## Key features
 
 - **300 new weapons, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds to Meteor-Storm Nukes. Browse every one in the new **Compendium**.
 - **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, kill chains and room bonuses, on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
-- **26 new playable characters** - spin the prize wheel and pick your contestant (full list above).
+- **39 new playable characters** - spin the prize wheel and pick your contestant (full list above).
 - **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! pop up right under your character.
 - **106 achievements** - 1000 points to earn, unlocked live mid-game.
 - **Post-round slo-mo replay** - relive your biggest kill streak after each room.

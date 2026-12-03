@@ -1278,6 +1278,7 @@ bool ResidentEffects::recover(bool dxr){
   next->fadeLevel=impl_->fadeLevel;
   next->overlayAlpha=impl_->overlayAlpha;
   next->menuBudget=impl_->menuBudget;
+ next->menuAuto=impl_->menuAuto;
   next->menuScene=impl_->menuScene;
   next->menuTime=impl_->menuTime;
   next->menuScale=impl_->menuScale;

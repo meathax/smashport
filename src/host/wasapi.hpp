@@ -47,6 +47,11 @@ public:
     // Cold open selects the source rate once (48000 if no stream can open).
     // Thereafter service() reopens output only; the board/mixer is never reset.
     bool open();                          // default render device, shared mode
+    // Online play already carries rollback confirmation latency and bursts of
+    // confirmed frames. Online mode lowers the steady-state/priming target to
+    // keep device headroom for jitter bursts and widens the software burst cap.
+    void set_online_mode(bool online) noexcept;
+    bool online_mode() const noexcept { return online_mode_; }
     static constexpr uint64_t kRecoveryRetryMs = 1000;
     // Call on the output owner with a monotonic clock, including while silent.
     // One due attempt at most; availability is the result, not a game-clock cue.
@@ -75,7 +80,7 @@ public:
     void push(const float* s, std::size_t n); // immutable source PCM, matched to the device clock only
     void push_stereo(const float* lr, std::size_t frames); // interleaved stereo (enhanced output)
     void pump();                          // move pending samples into the device buffer
-    void clear() { finish_priming(false); pending_.clear(); pending_r_.clear(); servo_.reset(); newly_queued_ = 0; resync_pending_ = false; }
+    void clear() { finish_priming(false); pending_.clear(); pending_r_.clear(); servo_.reset(); newly_queued_ = 0; resync_pending_ = false; fade_in_remaining_ = fade_in_total_ = 0; }
     // Explicit game restart/disconnect only, on the output owning thread.
     bool discard_pending();              // reset software and already queued device audio
     // device buffer found empty after playback started (an audible gap), and the
@@ -99,6 +104,7 @@ public:
 private:
     void close();
     bool open_stream(bool preserve_rate);
+    void recompute_queue_bounds() noexcept;
     void finish_priming(bool completed);
     bool fail(const char* stage, int32_t code);
     void* enumerator_{};
@@ -118,8 +124,11 @@ private:
     AudioQueueServo servo_;
     std::size_t newly_queued_{};
     uint32_t pending_target_{}, pending_limit_{}, maximum_pending_{};
+    uint32_t servo_target_frames_{};
     uint64_t output_resyncs_{}, dropped_source_samples_{}, dropped_device_frames_{};
     bool resync_pending_{};
+    bool online_mode_{};
+    uint32_t fade_in_remaining_{}, fade_in_total_{};
     AudioLevel level_;
     bool started_{false}, underrun_latched_{false};
     uint64_t underruns_{};

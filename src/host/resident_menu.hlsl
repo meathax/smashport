@@ -3,8 +3,8 @@
 // (uploaded at runtime; nothing is shipped). A lacquered desk with a mixing
 // console, microphone and ashtray faces a curved wall of CRT monitors. The
 // screens are the lights: every monitor illuminates the room with its current
-// picture, with SDF soft shadows from the desk lamp, AO, glossy desk
-// reflections, volumetric haze and a cigarette smoke plume. Rendered into an
+// picture. Built for low-end GPUs: one primary ray per pixel, no shadow, AO or
+// reflection rays, analytic haze and short beam marches. Rendered into an
 // HDR target at an adaptive internal resolution, then upscaled with bloom.
 cbuffer MenuScene:register(b3){float time,rw,rh,calm;float ow,oh,hasImage,leaders;float phrases,mpad0,mpad1,mpad2;}; // leaders: top-ten cards, phrases: catch-phrase cards in the atlas
 Texture2D<float4> sceneHdr:register(t5);
@@ -588,11 +588,6 @@ float2 march(float3 ro,float3 rd,float tmax,int steps){
  float t=.01;float m=-1;
  [loop]for(int i=0;i<steps;++i){float2 h=map(ro+rd*t);if(h.x<.0008*t){m=h.y;break;}t+=h.x;if(t>tmax)break;}
  return float2(t,m);}
-float softShadow(float3 ro,float3 rd,float tmax){
- float res=1,t=.02;
- [loop]for(int i=0;i<28&&t<tmax;++i){float h=mapD(ro+rd*t);res=min(res,12*h/t);if(res<.01)break;t+=clamp(h,.01,.25);}
- return saturate(res);}
-float ambientOcc(float3 p,float3 n){float o=0,w=1;[loop]for(int i=1;i<=4;++i){float h=.05*i;o+=(h-mapD(p+n*h))*w;w*=.6;}return saturate(1-o*2.5);}
 
 
 // Two ceiling spots wash the desk; their beams hang in the haze with dust.
@@ -616,7 +611,7 @@ float3 rackFace(float3 p,out float3 alb){
   e+=bar*lerp(float3(.1,1,.2),float3(1,.15,.05),smoothstep(.6,.8,x6))*1.4;}
  return e;}
 
-float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
+float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px){
  float3 alb=.3,emi=0;float gloss=.1;float3 sc=1; // sc: specular tint (gold)
  if(mat==0){ // studio carpet: a worn diamond weave
   float2 c=p.xz*6;float2 d=abs(frac(float2(c.x+c.y,c.x-c.y)*.5)-.5);float dia=smoothstep(.06,.0,abs(d.x-d.y)-.02);
@@ -764,7 +759,7 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
   float2 cuv=uv*2-1;float glare=exp(-pow((cuv.x*.55+cuv.y*.85+.35)*3.2,2))*.03+exp(-pow(length(cuv-float2(-.55,-.6))*3,2))*.025;
   emi+=glare*float3(.9,.92,1)*(1-dot(cuv,cuv)*.3);                           // curved glass catching the room
  }
- float3 v=-rd;float ao=full?ambientOcc(p,n):1;
+ float3 v=-rd;const float ao=1;   // no AO rays: the booth runs on low-end GPUs
  float3 col=alb*float3(.012,.013,.02)*ao;
  float spe=20+gloss*300;
  float self=-1;if(mat==9||mat==11){float sc,sr;monitorCell(p,sc,sr);self=sc+2+sr*5;}  // a tube does not light its own glass
@@ -778,17 +773,17 @@ float3 shade(float3 p,float3 n,float3 rd,float mat,float t,float2 px,bool full){
  // anglepoise bulb: the shade itself casts the cut-off (soft shadow), the cone
  // only shapes the falloff where no shadow ray is traced
  {float3 L=LAMP_P-p;float dl=length(L);L/=dl;float cd=dot(-L,LAMP_S);
-  float cone=full?smoothstep(.2,.55,cd)*(.55+.45*smoothstep(.75,.95,cd)):smoothstep(.62,.85,cd);
-  float nl=saturate(dot(n,L));if(cone*nl>0&&mat!=28){float s=full?softShadow(p+n*.004,L,dl-.03):1;float3 h=normalize(L+v);
-   col+=LAMP_C*cone/(dl*dl+.004)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04)*sc)*s;}}
+  float cone=smoothstep(.62,.85,cd);   // the cone stands in for the shade's shadow
+  float nl=saturate(dot(n,L));if(cone*nl>0&&mat!=28){float3 h=normalize(L+v);
+   col+=LAMP_C*cone/(dl*dl+.004)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04)*sc);}}
  // warm bounce off the lit pool on the desk
  {float3 L=float3(-1.72,DT+.1,.38)-p;float d2=dot(L,L);col+=LAMP_C*float3(1,.55,.32)*.01*alb*saturate(dot(n,L*rsqrt(d2))*.7+.3)/(d2+.04);}
  // the cigarette's ember lights its own ash and the ashtray
  {float3 L=CIG_E1-p;float d2=dot(L,L);if(d2<.05)col+=emberC()*alb*saturate(dot(n,L*rsqrt(d2))+.25)*.00003/(d2+.0003);}
- // ceiling spots, shadowed in the primary view
+ // ceiling spots (unshadowed)
  [loop]for(int k=0;k<2;++k){float3 L=SPOT_P[k]-p;float dl=length(L);L/=dl;float cone=spotCone(k,p);
-  float nl=saturate(dot(n,L));if(cone*nl>0){float s=full?softShadow(p+n*.01,L,dl-.1):1;float3 h=normalize(L+v);
-   col+=SPOT_C*cone/(dl*dl)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04)*sc)*s;}}
+  float nl=saturate(dot(n,L));if(cone*nl>0){float3 h=normalize(L+v);
+   col+=SPOT_C*cone/(dl*dl)*(alb*nl+pow(saturate(dot(n,h)),spe)*gloss*nl*(spe*.04)*sc);}}
  if(mat==9){float fr=.04+.5*pow(1-saturate(dot(n,v)),5);col+=fr*float3(.08,.07,.06);} // glass sheen
  return col+emi;
 }
@@ -797,67 +792,30 @@ float3 inscatter(float3 ro,float3 rd,float tm,float3 L,float3 I){
  float3 q=ro-L;float b=dot(rd,q);float h=sqrt(max(dot(q,q)-b*b,1e-3));
  return I*(atan((tm+b)/h)-atan(b/h))/h;}
 
-// cigarette smoke rising from the ashtray
-float4 smoke(float3 ro,float3 rd,float tm){
- const float3 base=CIG_E1+float3(-.004,.002,-.003);
- float2 o=ro.xz-base.xz;float a=dot(rd.xz,rd.xz);float b=dot(o,rd.xz);float R=.32;float c=dot(o,o)-R*R;float disc=b*b-a*c;
- if(disc<0||a<1e-5)return float4(0,0,0,1);float sq=sqrt(disc);float t0=max((-b-sq)/a,0),t1=min((-b+sq)/a,tm);if(t1<=t0)return float4(0,0,0,1);
- float3 acc=0;float T=1;float st=(t1-t0)/12;float j=h21(rd.xy*917+frac(time));
- float3 lightC=monitorGlow(0,1)*.5+LAMP_C*.4;
- [loop]for(int i=0;i<12;++i){float3 p=ro+rd*(t0+(i+j)*st);float y=p.y-base.y;if(y<0||y>1.9)continue;
-  float3 q=p-base;q.xz-=float2(sin(y*2.3+time*.6),cos(y*1.7+time*.5))*.06*y;
-  q.xz+=(float2(n3(float3(y*3,time*.4,1)),n3(float3(y*3,time*.4,7)))-.5)*.25*y*y;   // curls as it climbs
-  float width=.008+y*.05;float rr=length(q.xz);
-  float wisp=fbm(float3(q.xz*14,y*4-time*.9));wisp=smoothstep(.35,.8,wisp);
-  float d=exp(-rr*rr/(width*width))*wisp*saturate(1-y/1.7)*1.1;
-  float a2=1-exp(-d*st*14);acc+=T*a2*lightC*(.5+y*.4);T*=1-a2;}
- return float4(acc,T);}
-
-// the lamp's light cone hanging in the room haze
-float3 lampHaze(float3 ro,float3 rd,float tm,float2 px){
- const float3 C=float3(-1.82,1.06,.31);const float R=.42;float3 oc=ro-C;float b=dot(oc,rd);float c=dot(oc,oc)-R*R;float h=b*b-c;
- if(h<0)return 0;h=sqrt(h);float t0=max(-b-h,0),t1=min(-b+h,tm);if(t1<=t0)return 0;
- float3 acc=0;float st=(t1-t0)/12;float j=h21(px*.917+.31);
- [loop]for(int i=0;i<12;++i){float3 p=ro+rd*(t0+st*(i+j));float3 L=p-LAMP_P;float d2=dot(L,L);
-  float cone=smoothstep(.62,.85,dot(L*rsqrt(d2),LAMP_S));
-  acc+=LAMP_C*cone/(d2+.01)*(.5+.8*fbm(p*3+float3(0,-time*.05,0)))*.0045*st;}
- return acc;}
+// Spot beams in the haze: 6 flat-haze steps (low-end budget; no fbm or dust).
 float3 beams(float3 ro,float3 rd,float tm,float2 px){
- float3 acc=0;float tEnd=min(tm,9.);float st=tEnd/18;float j=h21(px*.731+.17);
- [loop]for(int i=0;i<18;++i){float3 p=ro+rd*(st*(i+j));if(p.y>3.3)continue;
+ float3 acc=0;float tEnd=min(tm,9.);float st=tEnd/6;float j=h21(px*.731+.17);
+ [loop]for(int i=0;i<6;++i){float3 p=ro+rd*(st*(i+j));if(p.y>3.3)continue;
   [unroll]for(int k=0;k<2;++k){float cone=spotCone(k,p);if(cone<=0)continue;
    float3 L=p-SPOT_P[k];float d2=dot(L,L);
-   float haze=.5+.8*fbm(p*1.6+float3(time*.03,-time*.02,0));
-   float3 dq=p*55+float3(time*.21,time*.13,-time*.17);float dust=pow(n3(dq),22)*40;
-   acc+=SPOT_C*cone/d2*(haze*.0055+dust*.006)*st;}}
+   acc+=SPOT_C*cone/d2*.9*.0055*st;}}
  return acc;}
+// One primary ray per pixel and no secondary rays: the desk and the gold plate
+// take a fresnel tint of the wall light / studio softbox instead of a mirror march.
 float3 render(float3 ro,float3 rd,float2 px){
- float2 hit=march(ro,rd,14,110);float t=hit.x;float3 col=0;
+ float2 hit=march(ro,rd,14,80);float t=hit.x;float3 col=0;
  if(hit.y>=0){
   float3 p=ro+rd*t;float3 n=normalAt(p,t);
-  col=shade(p,n,rd,hit.y,t,px,true);
-  if(hit.y==2){ // lacquered desk mirrors the monitor wall
-   float3 rr=reflect(rd,n);float2 h2=march(p+n*.004,rr,10,64);float3 rc=0;
-   if(h2.y>=0){float3 q=p+rr*h2.x;rc=shade(q,normalAt(q,h2.x),rr,h2.y,h2.x,px,false);}
-   float fres=.06+.94*pow(1-saturate(dot(n,-rd)),5);
-   float rough=.75+.25*n3(float3(p.x*6,p.z*60,1));
-   col+=rc*lerp(.18,.9,fres)*rough;
-  }
-  else if(hit.y==32){ // gold: Schlick metal reflection of the room and the studio softbox
-   float3 pq=npPQ(p);float ink=npInk(pq,t);float br=n3(float3(pq.x*25,pq.y*2600,1));
-   float3 rr=reflect(rd,n);float2 h2=march(p+n*.004,rr,10,48);float3 rc=softbox(rr);
-   if(h2.y>=0){float3 q=p+rr*h2.x;rc+=shade(q,normalAt(q,h2.x),rr,h2.y,h2.x,px,false);}
-   float3 G=float3(1,.77,.34);float3 F=G+(1-G)*pow(1-saturate(dot(n,-rd)),5);
-   col+=rc*F*(.75+.4*br)*(1-ink*.92);
-  }
+  col=shade(p,n,rd,hit.y,t,px);
+  if(hit.y==2){float fres=.06+.94*pow(1-saturate(dot(n,-rd)),5);col+=monitorGlow(0,1)*.05*lerp(.18,.9,fres);}
+  else if(hit.y==32){float3 pq=npPQ(p);float ink=npInk(pq,t);float3 G=float3(1,.77,.34);
+   float3 F=G+(1-G)*pow(1-saturate(dot(n,-rd)),5);col+=softbox(reflect(rd,n))*F*(1-ink*.92);}
  }
- // haze lit by the screens and the lamp
+ // haze lit by the screens and the lamp (analytic, no march)
  [loop]for(int i=0;i<15;++i){float c=float(i%5)-2,r=float(i/5);float3 ctr;float yaw;monitorAt(c,r,ctr,yaw);
   float3 sn=float3(sin(yaw),0,cos(yaw));col+=inscatter(ro,rd,t,ctr+sn*.45,monitorGlow(c,r)*.0045);}
- col+=inscatter(ro,rd,t,LAMP_P,LAMP_C*.0012);
- col+=lampHaze(ro,rd,t,px);
+ col+=inscatter(ro,rd,t,LAMP_P,LAMP_C*.0024);
  col+=beams(ro,rd,t,px);
- float4 sm=smoke(ro,rd,t);col=col*sm.w+sm.rgb;
  return col;
 }
 
@@ -923,13 +881,16 @@ float4 menuBlitPS(V v):SV_Target{
  // Bloom radii are in 1080-line reference pixels of the output, not texels of
  // the adaptive internal target, so the glow keeps its size at any resolution.
  float3 bl=0;float2 px=float2(oh/ow,1)/1080.;
- [unroll]for(int i=0;i<12;++i){float a=i*.5236;float2 o=float2(cos(a),sin(a));
+ // 4 bloom directions (8 taps) and a 3-step streak keep the post cheap on low-end GPUs.
+ const int nb=4,ns=3;const float da=6.28319/nb,ss=8./ns;
+ [unroll]for(int i=0;i<nb;++i){float a=i*da+.3927;float2 o=float2(cos(a),sin(a));
   float3 s1=sceneHdr.SampleLevel(linearSampler,uv+o*px*3,0).rgb;
   float3 s2=sceneHdr.SampleLevel(linearSampler,uv+o*px*10+o.yx*px*2,0).rgb;
   bl+=max(s1-.9,0)*.6+max(s2-.7,0)*.4;}
+ bl*=12./nb;
  c+=bl*.07+bl*float3(.05,.012,.004);        // bloom plus a warm film halation
  float3 streak=0;                                  // anamorphic flare off the brightest screens
- [unroll]for(int si=1;si<=8;++si){float o=px.x*si*si*2.4;float w=1-si/9.;
+ [unroll]for(int sj=1;sj<=ns;++sj){float si=sj*ss;float o=px.x*si*si*2.4;float w=(1-si/9.)*ss;
   streak+=(max(min(sceneHdr.SampleLevel(linearSampler,uv+float2(o,0),0).rgb,4)-1.6,0)+max(min(sceneHdr.SampleLevel(linearSampler,uv-float2(o,0),0).rgb,4)-1.6,0))*w;}
  c+=dot(streak,float3(.3,.5,.2))*float3(.25,.45,1)*.02;
  // scanlines: a fixed 360-line virtual raster (fewer below 1080 rows to keep

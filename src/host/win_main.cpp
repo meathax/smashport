@@ -1645,7 +1645,12 @@ void refresh_presentation_phase() {
 // the exact newest picture unless they ask for the unlocked frame rate.
 bool smooth_motion() { return g_settings.unlocked_fps || !scripted_run(); }
 
-bool ym_async_allowed() { return !g_net.on && !g_net.audio_audit.enabled; }
+bool ym_async_allowed() { return !g_net.audio_audit.enabled; }
+// Staged inputs applied inside g_m.on_vblank so CoScheduler's coupled sound
+// machine reads the exact same inputs at the exact same vblank cycle as
+// FrameRunner (g_net.mr), before CoScheduler::start_slice() runs the VBLANK ISR.
+bool g_vblank_inputs_pending = false;
+stv::net::PlayerInput g_vblank_p1 = 0, g_vblank_p2 = 0;
 bool big_replay_path() {
     static const bool replay_debug = std::getenv("STV_REPLAY_DEBUG") != nullptr;
     return g_resident_ready && !g_net.on && (!scripted_run() || replay_debug);
@@ -1810,6 +1815,10 @@ void connect_machine_callbacks() {
         }
     };
     g_m.on_vblank = [] {
+        if (g_vblank_inputs_pending) {
+            stv::net::apply_inputs(g_m, g_vblank_p1, g_vblank_p2);
+            g_vblank_inputs_pending = false;
+        }
         if (!g_script1.empty()) apply_script(g_m.frame_number);
         g_achievements.frame(g_m, g_net.on);
         for (auto& n : g_achievements.take_notices()) g_ach_toasts.push(std::move(n.title), std::move(n.description), n.points);
@@ -2256,6 +2265,17 @@ bool snapshot_main(const std::vector<u8>& snap, std::vector<u8>& main) {
     main.assign(snap.begin() + sizeof size, snap.begin() + std::ptrdiff_t(sizeof size + size));
     return true;
 }
+void reset_audio_presentation() {
+    g_voices.stop();
+    g_snd.set_hifi(nullptr);
+    g_hifi.reset();
+    g_hifi_retail_tail.clear();
+    g_hifi_fade = 0.0f;
+    g_hifi_limiter_live = false;
+    g_hifi_limiter_rate = 0;
+    g_fx_configured = false;
+}
+
 bool load_coupled_snapshot(const std::vector<u8>& snap) {
     g_proof.taint();   // a joined snapshot has no controls history from power-on
     std::vector<u8> main;
@@ -2265,6 +2285,7 @@ bool load_coupled_snapshot(const std::vector<u8>& snap) {
     const u8* p = snap.data() + sizeof(u64) + main.size();
     const u8* end = snap.data() + snap.size();
     if (!g_snd.load_state(p, end) || !g_sched->load_state(p, end) || !g_mixer->load_state(p, end) || p != end) return false;
+    reset_audio_presentation();
     g_started = true;
     g_pcm.clear();
     return true;
@@ -2403,6 +2424,7 @@ bool net_connect(const std::filesystem::path& zip) {
     }
     g_net.runner = std::make_unique<stv::net::FrameRunner>(*g_net.mr);
     g_net.runner->start();
+    sync_variant_state();
     // Drop-in: start both machines from the host's live game.
     if (agreed_cmos.size() > cmos_words) {
         std::vector<u8> snapshot, main;
@@ -2414,6 +2436,7 @@ bool net_connect(const std::filesystem::path& zip) {
         g_net.mr->external_timers = false;   // the rollback machine runs main-only
         g_net.mr->check_requested = false;
         g_net.mr->recompute_next_event();
+        sync_variant_state();
         if (!g_net.host && !load_coupled_snapshot(snapshot)) {
             g_menu_status = "The host's game could not be loaded.";
             return false;
@@ -2453,8 +2476,9 @@ bool net_connect(const std::filesystem::path& zip) {
             g_net.runner->step(p1,p2);
             if (before) g_net.mr->ports[1] = agreed_cmos[i+6];
             if (!resume_host) {
+                if (!before) { g_vblank_p1 = p1; g_vblank_p2 = p2; g_vblank_inputs_pending = true; }
                 run_one_frame();
-                if (!before) stv::net::apply_inputs(g_m,p1,p2);
+                g_vblank_inputs_pending = false;
                 g_pcm.clear();
             }
             if (g_net.runner->frame() % 64 == 0) {
@@ -2522,6 +2546,8 @@ bool start_rollback_session() {
     // Commit only after every handshake/setup check succeeded. Partial or
     // cancelled transfers leave the coupled owner's CMOS unchanged.
     g_host_solo = g_record_local = false;
+    g_audio.set_online_mode(!g_net.audio_audit.enabled);
+    if (g_audio.ok()) (void)g_audio.discard_pending();
     return true;
 }
 
@@ -2560,8 +2586,12 @@ void net_tick(bool audio, bool& output_was_paused) {
         s.confirmed_inputs(g_net.played, p1, p2);
         const u32 playing = g_net.played;
         if (g_net.audio_audit.enabled) g_net.audio_audit.begin_frame(playing, s.confirmed(), g_pcm.size());
+        // Apply confirmed inputs inside g_m.on_vblank at the exact vblank cycle
+        // before CoScheduler::start_slice() executes the post-vblank ISR,
+        // matching FrameRunner (g_net.mr) so audio never diverges from video.
+        g_vblank_p1 = p1; g_vblank_p2 = p2; g_vblank_inputs_pending = true;
         run_one_frame();                       // to vblank 'played'
-        stv::net::apply_inputs(g_m, p1, p2);   // that frame's inputs from its vblank on, as FrameRunner does
+        g_vblank_inputs_pending = false;
         if (g_lobby && g_net.host) record_room_frame(p1,p2);
         ++g_net.played;
         const bool accepted = audio && g_audio.ok();
@@ -3073,6 +3103,9 @@ bool reset_coupled_game(bool keep_cmos) {
     fresh->reset();
     if (keep_cmos) fresh->cmos = g_m.cmos;
     g_sched.reset();
+    reset_audio_presentation();
+    g_vblank_inputs_pending = false;
+    g_audio.set_online_mode(false);
     g_snd.host = nullptr;
     g_m = std::move(*fresh);
     if (!keep_cmos) load_cmos();
@@ -3588,6 +3621,7 @@ bool service_frontend_requests() {
         if (g_net.on && g_net.session && !g_net.ended) net_report("left");
         close_lobby();
         g_net = NetPlay{};
+        g_audio.set_online_mode(false);
         if (closing_public && !g_mode_menu) {
             g_host_solo=false; g_record_local=true; g_snd.on_access={};
             g_menu=g_paused=false; g_toast="Public room closed"; g_toast_until=GetTickCount64()+4000;
@@ -6194,8 +6228,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             if (g_host_solo || g_net.on) g_proof.taint();   // room play is not a plain local run
             if (g_host_solo) {
                 const u32 p1 = local_player_input();
+                g_vblank_p1 = p1; g_vblank_p2 = 0; g_vblank_inputs_pending = true;
                 run_one_frame();
-                stv::net::apply_inputs(g_m,p1,0);
+                g_vblank_inputs_pending = false;
                 record_room_frame(p1,0);
             } else {
                 sample_inputs();

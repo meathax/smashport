@@ -30,8 +30,9 @@ void AudioOut::close() {
     servo_.reset();
     newly_queued_ = 0;
     resync_pending_ = false;
+    fade_in_remaining_ = fade_in_total_ = 0;
     underrun_latched_ = false;
-    buffer_frames_ = priming_target_frames_ = 0;
+    buffer_frames_ = priming_target_frames_ = servo_target_frames_ = 0;
     last_pad_ = UINT32_MAX;
     started_ = false;
     if (com_owned_) { CoUninitialize(); com_owned_ = false; }
@@ -187,16 +188,40 @@ bool AudioOut::open_stream(bool preserve_rate) {
     // Commit the cold-open source rate only after the complete stream opens.
     // A late startup failure must leave the host's 48000 Hz fallback intact.
     rate_ = stream_rate;
-    // Keep the existing six-frame software bound and three-frame backlog target.
+    recompute_queue_bounds();
+    return true;
+}
+
+void AudioOut::recompute_queue_bounds() noexcept {
+    if (!rate_ || !buffer_frames_) return;
+    // Three-frame backlog target (54.8 ms at 54.7 Hz).
     pending_target_ = std::max<uint32_t>(2u, uint32_t(
         (uint64_t(rate_) * FrameClock::kRateDenominator * 3u + FrameClock::kRateNumerator - 1) /
         FrameClock::kRateNumerator));
-    pending_limit_ = pending_target_ * 2u;
-    // Fill the existing device target after starvation, rather than restoring
-    // playback one fragile arcade block at a time. The software bound is not
-    // enlarged; two source samples cover interpolation lookahead/phase.
-    priming_target_frames_ = std::min(buffer_frames_, pending_limit_ - 2u);
-    return true;
+    if (online_mode_) {
+        // Online play already carries rollback confirmation latency and bursts
+        // of confirmed frames. Keep ~45 ms of free headroom inside the 100 ms
+        // WASAPI buffer, prime in 3 frames instead of 6, and absorb up to 12
+        // frames of burst backlog before trimming/resyncing.
+        pending_limit_ = pending_target_ * 4u;
+        servo_target_frames_ = std::min(buffer_frames_, pending_target_);
+        // Two source samples cover interpolation lookahead/phase so 3 arcade frames complete priming cleanly.
+        priming_target_frames_ = std::min(buffer_frames_, std::max<uint32_t>(1u, pending_target_ - 2u));
+    } else {
+        // Keep the existing six-frame software bound and full-buffer priming target.
+        pending_limit_ = pending_target_ * 2u;
+        servo_target_frames_ = buffer_frames_;
+        // Two source samples cover interpolation lookahead/phase.
+        priming_target_frames_ = std::min(buffer_frames_, pending_limit_ - 2u);
+    }
+}
+
+void AudioOut::set_online_mode(bool online) noexcept {
+    if (online_mode_ == online) return;
+    online_mode_ = online;
+    recompute_queue_bounds();
+    servo_.reset();
+    fade_in_remaining_ = fade_in_total_ = 0;
 }
 
 bool AudioOut::discard_pending() {
@@ -205,6 +230,7 @@ bool AudioOut::discard_pending() {
     servo_.reset();
     newly_queued_ = 0;
     resync_pending_ = false;
+    fade_in_remaining_ = fade_in_total_ = 0;
     underrun_latched_ = false;
     started_ = false; // an intentional reset is not an underrun
     last_pad_ = UINT32_MAX;
@@ -321,8 +347,9 @@ void AudioOut::pump() {
             if (pending_.available(priming_target_frames_) < priming_target_frames_) return;
             newly_queued_ = 0;
         } else if (newly_queued_) {
+            const uint32_t target = servo_target_frames_ ? servo_target_frames_ : buffer_frames_;
             set_ratio_both(servo_.update(std::uint64_t(pad) + pending_.queued(),
-                                            buffer_frames_, rate_, newly_queued_));
+                                            target, rate_, newly_queued_));
             newly_queued_ = 0;
         }
     }
@@ -330,6 +357,12 @@ void AudioOut::pump() {
     if (!n) {
         if (restarting) fail("BacklogPrime", E_UNEXPECTED);
         return;
+    }
+    if (online_mode_ && (restarting || priming_)) {
+        // Short 3 ms ramp after a genuine network discontinuity/underrun so
+        // recovery into a freshly started/drained endpoint never clicks.
+        fade_in_total_ = std::max<uint32_t>(1u, rate_ * 3u / 1000u);
+        fade_in_remaining_ = fade_in_total_;
     }
     BYTE* data = nullptr;
     hr = rc->GetBuffer(n, &data);
@@ -339,6 +372,12 @@ void AudioOut::pump() {
         float v = 0.0f, w = 0.0f;
         pending_.take(v); // n was bounded by source availability, including interpolation history
         pending_r_.take(w);
+        if (fade_in_remaining_) {
+            const float ramp = float(fade_in_total_ - fade_in_remaining_ + 1u) / float(fade_in_total_);
+            v *= ramp;
+            w *= ramp;
+            --fade_in_remaining_;
+        }
         v = level_.apply(v);   // Device copy only; the pending/raw PCM stays unscaled.
         w = level_.apply(w);
         for (uint32_t c = 0; c < channels_; ++c) {
