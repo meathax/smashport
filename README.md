@@ -1,5 +1,7 @@
 # Smash T.V. Enhanced
 
+[![Smash T.V. Enhanced video](https://img.youtube.com/vi/_vC6bwNYwsY/maxresdefault.jpg)](https://youtu.be/_vC6bwNYwsY)
+
 > Visit [my Patreon](https://www.patreon.com/cw/Meathax) for development updates and previews of what's coming next! Your support keeps these ports coming!
 
 [![Get it on RecompLauncher](screenshots/recomplauncher-badge.svg)](https://recomplauncher.com/)
