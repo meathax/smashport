@@ -763,6 +763,15 @@ def main():
         0xffe354e0: (1284, "m.aim_grenade_step(false)"),
         0xffe356c0: (1305, "m.aim_grenade_step(true)"),
     }
+    # SHOTS.ASM reward flights (KOFFC cash/keys/extra life, KOFFC2 floor items,
+    # KOFF prizes): the enhanced player drops the flight to the TV monitor. The
+    # score is already paid; a nonzero result is the retail continuation.
+    flight_sites = {
+        0xffe2d580: ("MOVE @{L1},A0,1", "SHOTS.ASM:168"),               # KOFFC entry
+        0xffe2d780: ("MOVE @{L1},A0,1", "SHOTS.ASM:188"),               # KOFFC2 after KILL
+        0xffe2e040: ("MOVI {W1},A0", "SHOTS.ASM:288>SLEEP:258"),        # KOFF SLP
+    }
+    flight_emitted = set()
     # SOUNDS.ASM SNDLD observation for the host's extended sound channels: the
     # sound passed suppression (A0 = sound table), was accepted, and the exit.
     # Observe-only; profile independent; nothing in the machine changes.
@@ -978,6 +987,13 @@ def main():
                     if note != f"SHOTS.ASM:{line}":
                         raise SystemExit(f"Changed analog weapon owner at {i.pc:08x}: {note}")
                     body.insert(0, f"if (m.enhanced) {hook};")
+                if i.pc in flight_sites:
+                    if (i.text, note) != flight_sites[i.pc]:
+                        raise SystemExit(f"Changed reward flight owner at {i.pc:08x}: {i.text} [{note}]")
+                    body = list(body)
+                    body.insert(0, f"if (m.enhanced) {{ if (const u32 fr = enhanced_skip_reward_flight(m, {h(i.pc)})) "
+                                "{ c.cyc += 1; return m.boundary(fr); } }")
+                    flight_emitted.add(i.pc)
                 if i.pc in variant_sites:
                     site = variant_sites[i.pc]
                     if i.text != site[0] or (site[1] is not None and note != site[1]):
@@ -1129,6 +1145,8 @@ def main():
         raise SystemExit("unresolved enhancement scene-write sites")
     if sound_emitted != set(sound_sites):
         raise SystemExit("unresolved sound loader probe sites")
+    if flight_emitted != set(flight_sites):
+        raise SystemExit(f"unbound reward flight sites: {sorted(hex(x) for x in set(flight_sites)-flight_emitted)}")
     if variant_emitted != set(variant_sites) or variant_victims != 9:
         missing = sorted(set(variant_sites) - variant_emitted)
         raise SystemExit("unresolved weapon variant sites: " + ", ".join(f"{pc:08x}" for pc in missing) +

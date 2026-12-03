@@ -451,6 +451,8 @@ void enhanced_room_clear(Machine& m);
 // ordinary waves and stiffens boss armour. Call with A0 == 3.
 void enhanced_encore(Machine& m);
 unsigned enhanced_season(const Machine& m);
+// SHOTS.ASM KOFFC/KOFFC2/KOFF: skip the reward flight to the TV monitor; returns the retail continuation or 0.
+u32 enhanced_skip_reward_flight(Machine& m, u32 pc);
 bool enhanced_money_room(const Machine& m);   // DOUBLE MONEY room: kill awards x2
 
 } // namespace stv::gsp

@@ -1357,6 +1357,20 @@ u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data) {
 }
 
 unsigned enhanced_season(const Machine& m) { return (m.skill.meta >> 16) & 15u; }
+// Collected cash, keys, extra lives, floor items and prizes no longer fly to the
+// player's TV monitor (the pickup's cash animation is the feedback). Score, lives
+// and KOFFC2's KILL of the floor-item process have already run at these sites.
+u32 enhanced_skip_reward_flight(Machine& m, u32 pc) {
+    switch (pc) {
+    case 0xffe2d580u: return 0xffe2d6b0u;   // KOFFC  -> DNSLPC: DELOBJ, DIE
+    case 0xffe2d780u: return 0xffe2d8b0u;   // KOFFC2 -> NSLPC:  DELOBJ, DIE
+    case 0xffe2e040u:                       // KOFF SLP: arrive now, keep the monitor gift display
+        m.ww(m.c.a[8] + 0x90u, u16(m.c.a[11]));   // OYPOS = arrival line (A11)
+        return 0xffe2e090u;                 // SLP2
+    }
+    return 0;
+}
+
 bool enhanced_money_room(const Machine& m) { return m.enhanced && (m.skill.meta & kMoneyActive); }
 
 void enhanced_encore(Machine& m) {

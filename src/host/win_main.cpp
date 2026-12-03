@@ -1456,10 +1456,10 @@ double display_refresh_hz(HWND wnd) {
 // sound samples are produced as timeslices end.
 void run_one_frame() {
     sync_variant_state();
-    apply_characters(g_m);
     // The resident GPU path draws its own explosion animation (Fire on), so the
     // stock explosion disc is left out of the presented picture.
     g_m.hide_stock_blasts = g_enhanced && g_settings.enhance && g_settings.fire && g_resident_ready;
+    apply_characters(g_m);
     g_frame_done = false;
     // YM synthesis runs on a worker unless an exact per-timeslice PCM audit or
     // online play needs the synchronous path (both read PCM per base).
@@ -4487,14 +4487,20 @@ void paint(HWND wnd) {
             else
                 stv::host::draw_pc_menu(dc,cw,ch,std::move(lines),nullptr,&layout.controls);
             if(g_menu_font_ready&&g_settings.update_check&&g_update_check.available()) {
-                // Small bottom-right notice, shown only after a newer release was found.
-                const int bh=std::max(14,ch/30),w=bh*8,pad=std::max(8,cw/80);
-                RECT box{cw-pad-w,ch-pad-bh*3/2,cw-pad,ch-pad};
-                const COLORREF paper=live_scene?stv::host::kOverlayGlass:RGB(4,18,22);
-                SetDCBrushColor(dc,paper);
-                FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-                InflateRect(&box,-bh/4,-bh/4);
-                g_menu_font.draw(dc,box,"UPDATE AVAILABLE",false,RGB(255,212,78),paper,DT_CENTER);
+                // Banner sitting directly above the main menu card, same width,
+                // shown only after a newer release was found.
+                const RECT menu=live_scene?stv::host::arcade_scene_panel(cw,ch):layout.controls;
+                const int bh=std::max(16,ch/26),gap=std::max(4,ch/120),unit=std::max(1,bh/14);
+                const int top=std::max(0,int(menu.top)-gap-bh);
+                const COLORREF paper=RGB(127,26,28),gold=RGB(255,212,78);
+                auto fill=[&](int l,int t,int r,int b,COLORREF c){
+                    RECT r_{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&r_,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                };
+                fill(menu.left,top,menu.right,top+bh,paper);
+                fill(menu.left,top,menu.right,top+unit,gold);
+                fill(menu.left,top+bh-unit,menu.right,top+bh,gold);
+                RECT box{menu.left+bh/4,top+bh/5,menu.right-bh/4,top+bh-bh/5};
+                g_menu_font.draw(dc,box,"UPDATE AVAILABLE",true,gold,paper,DT_CENTER);
             }
         } else {
             stv::host::RoomBoard board;
