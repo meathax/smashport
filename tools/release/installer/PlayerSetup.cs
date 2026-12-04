@@ -64,12 +64,48 @@ internal static class PlayerSetup {
             }
         } catch (Exception e) {
             if (IsRecompLauncher()) {
+                if (BlockedByPolicy(e)) Console.Error.WriteLine(SmartAppControlText);
                 Console.Error.WriteLine(e.ToString());
                 return Array.IndexOf(args, "--prepare") >= 0 ? ExitPrepare : ExitLaunch;
             }
-            MessageBox.Show(e.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(BlockedByPolicy(e) ? SmartAppControlText : e.Message, Title,
+                            MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
+    }
+
+    // Smart App Control (Windows 11) only runs signed or Microsoft-reputable code.
+    // The player is compiled and linked on this PC from the user's own ROM, so it
+    // can never carry a publisher signature or cloud reputation: with SAC in
+    // enforce mode Windows blocks it (and any unsigned kit tool) at start.
+    // VerifiedAndReputablePolicyState: 0 off, 1 enforce, 2 evaluation.
+    const string SmartAppControlText =
+        "Windows Smart App Control blocks Smash T.V.\r\n\r\n" +
+        "Smash T.V. builds the game on this PC from your own ROM, so the finished game " +
+        "is new to Microsoft and has no publisher signature. Smart App Control blocks " +
+        "every such program, even when SmashTV.exe itself is signed.\r\n\r\n" +
+        "To play, open Windows Security > App & browser control > Smart App Control " +
+        "settings and choose Off, then start SmashTV.exe again. On some Windows " +
+        "versions Smart App Control cannot be turned back on without resetting Windows.";
+
+    static bool SmartAppControlEnforced() {
+        try {
+            object v = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\CI\Policy",
+                "VerifiedAndReputablePolicyState", null);
+            return v is int && (int)v == 1;
+        } catch (Exception) { return false; }
+    }
+
+    // Code-integrity refusals of CreateProcess: 4551 ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION
+    // (Smart App Control / App Control), 577 ERROR_INVALID_IMAGE_HASH, 1260 blocked by policy.
+    static bool BlockedByPolicy(Exception e) {
+        for (; e != null; e = e.InnerException) {
+            var w = e as Win32Exception;
+            if (w != null && (w.NativeErrorCode == 4551 || w.NativeErrorCode == 577 ||
+                              w.NativeErrorCode == 1260)) return true;
+        }
+        return false;
     }
 
     static bool IsRecompLauncher() {
@@ -78,6 +114,10 @@ internal static class PlayerSetup {
 
     static int Run(string[] args) {
         if (IsRecompLauncher()) return RunRecompLauncher(args);
+        if (SmartAppControlEnforced() &&
+            MessageBox.Show(SmartAppControlText + "\r\n\r\nSmart App Control is on. Continue anyway?",
+                            Title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return 1;
         // A ROM ZIP or folder dropped onto SmashTV.exe (or passed on the command line).
         string dropped = null;
         foreach (var arg in args)
@@ -149,6 +189,7 @@ internal static class PlayerSetup {
         string data = Argument(args, "--data") ??
                       Environment.GetEnvironmentVariable("RECOMPLAUNCHER_DATA");
         if (string.IsNullOrEmpty(data) || (prepare == play)) return ExitUsage;
+        if (SmartAppControlEnforced()) Console.Error.WriteLine("warning: " + SmartAppControlText);
         data = Path.GetFullPath(data);
         Directory.CreateDirectory(data);
         string state = Path.Combine(data, "native-player");

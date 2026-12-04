@@ -24,6 +24,30 @@ def profile_for(version):
     return profile
 
 
+def authenticode_size(data):
+    """Bytes in the PE certificate table (0 = no Authenticode signature).
+
+    Windows Smart App Control and SmartScreen refuse or warn on an unsigned
+    downloaded SmashTV.exe; a release needs a publicly trusted signature.
+    """
+    try:
+        if data[:2] != b"MZ":
+            return 0
+        pe = int.from_bytes(data[0x3C:0x40], "little")
+        if data[pe:pe + 4] != b"PE\0\0":
+            return 0
+        opt = pe + 24
+        magic = int.from_bytes(data[opt:opt + 2], "little")
+        dirs = opt + {0x10B: 96, 0x20B: 112}[magic]
+        if int.from_bytes(data[dirs - 4:dirs], "little") < 5:
+            return 0
+        offset = int.from_bytes(data[dirs + 32:dirs + 36], "little")
+        size = int.from_bytes(data[dirs + 36:dirs + 40], "little")
+        return size if size and offset and offset + size <= len(data) else 0
+    except (KeyError, IndexError):
+        return 0
+
+
 def validate_clean_installer(installer):
     data = installer.read_bytes()
     markers = (b"player.zip", "player.zip".encode("utf-16le"))
@@ -52,12 +76,17 @@ def validate_clean_installer(installer):
     return data
 
 
-def package(installer, out_dir, version):
+def package(installer, out_dir, version, allow_unsigned=False):
     installer = installer.resolve()
     out_dir = out_dir.resolve()
     if out_dir.is_relative_to(ROOT):
         raise ValueError("RecompLauncher package output must be outside the checkout")
     installer_bytes = validate_clean_installer(installer)
+    signed = authenticode_size(installer_bytes) > 0
+    if not signed and not allow_unsigned:
+        raise ValueError("SmashTV.exe has no Authenticode signature; Smart App Control blocks unsigned "
+                         "downloads. Build it with tools/release/installer/build.py --sign "
+                         "(or pass --allow-unsigned for a local test package only)")
     out_dir.mkdir(parents=True, exist_ok=True)
     name = f"SmashTV-{version}-Windows-x64.zip"
     destination = out_dir / name
@@ -82,6 +111,7 @@ def package(installer, out_dir, version):
         "zip": str(destination),
         "zip_sha256": digest(destination.read_bytes()),
         "version": version,
+        "authenticode_signed": signed,
         "files": inventory,
         "scope": "Clean installer and metadata only; no ROM, ROM-derived executable, cache, art or game data"
     }
@@ -95,8 +125,10 @@ def main():
     parser.add_argument("--installer", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--version", default="1.0.0")
+    parser.add_argument("--allow-unsigned", action="store_true",
+                        help="Local test package only; never publish an unsigned SmashTV.exe")
     args = parser.parse_args()
-    zip_path, audit_path = package(args.installer, args.out_dir, args.version)
+    zip_path, audit_path = package(args.installer, args.out_dir, args.version, args.allow_unsigned)
     print(zip_path)
     print(audit_path)
 

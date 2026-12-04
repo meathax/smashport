@@ -226,6 +226,41 @@ def check_host_sources(eos):
         raise ValueError("Installer HOST list is missing player sources: " + ", ".join(missing))
 
 
+sys.path.insert(0, str(HERE.parent))
+from launcher_package import authenticode_size  # noqa: E402
+
+
+def signer(args):
+    """Authenticode signing: Windows Smart App Control blocks an unsigned
+    downloaded SmashTV.exe ("could not verify its publisher"), and SmartScreen
+    warns on it. Only a publicly trusted code-signing certificate fixes that
+    (Azure Artifact Signing, or an OV/EV certificate); self-signed does not.
+
+    STV_SIGN_ARGS selects the certificate, e.g.
+      /dlib C:\\...\\Azure.CodeSigning.Dlib.dll /dmdf C:\\...\\metadata.json
+      /sha1 <thumbprint of a certificate in the user store>
+    STV_SIGNTOOL overrides signtool.exe; STV_SIGN_TIMESTAMP the RFC 3161 server.
+    """
+    if not args.sign:
+        return None
+    select = os.environ.get("STV_SIGN_ARGS", "").split()
+    if not select:
+        raise ValueError("--sign needs STV_SIGN_ARGS (certificate selection for signtool)")
+    tool = os.environ.get("STV_SIGNTOOL") or shutil.which("signtool.exe")
+    if not tool:
+        raise ValueError("--sign needs signtool.exe on PATH or STV_SIGNTOOL")
+    stamp = os.environ.get("STV_SIGN_TIMESTAMP", "http://timestamp.acs.microsoft.com")
+    def sign(paths):
+        paths = [p for p in paths if authenticode_size(p.read_bytes()) == 0]
+        for i in range(0, len(paths), 50):
+            subprocess.run([tool, "sign", "/fd", "SHA256", "/tr", stamp, "/td", "SHA256", *select,
+                            *map(str, paths[i:i + 50])], check=True)
+        for p in paths:
+            if authenticode_size(p.read_bytes()) == 0:
+                raise RuntimeError("signtool left " + str(p) + " unsigned")
+    return sign
+
+
 def assemble(args):
     if not args.eos or not args.config:
         raise ValueError("The shipping player requires the EOS SDK and game-client configuration")
@@ -264,6 +299,11 @@ def assemble(args):
         host_objects(stage,temp,args.llvm,args.eos,args.dxc,args.sdl)
         toolchain(stage,args.llvm)
         copy(HERE / "player_setup.py", stage / "player_setup.py")
+        sign = signer(args)
+        if sign:
+            # Kit tools (clang, lld, python, DLLs) run on the user's PC too; sign any
+            # that arrive unsigned before the manifest hashes them.
+            sign(sorted(p for p in stage.rglob("*") if p.suffix.lower() in (".exe", ".dll")))
         files = sorted(p for p in stage.rglob("*") if p.is_file())
         manifest = {p.relative_to(stage).as_posix():sha(p) for p in files}
         write(stage / "manifest.json", json.dumps(manifest, sort_keys=True))
@@ -272,6 +312,11 @@ def assemble(args):
                 z.write(p,p.relative_to(stage).as_posix())
         # One distributed file: SmashTV.exe installs, prompts for the ROM, builds and launches.
         build_cs(temp / "SmashTV.exe", ["/target:winexe", "/resource:" + str(temp / "kit.zip") + ",player.zip"])
+        if sign:
+            sign([temp / "SmashTV.exe"])
+        else:
+            print("warning: SmashTV.exe is unsigned; Smart App Control will block it (use --sign for releases)",
+                  file=sys.stderr, flush=True)
         os.replace(temp / "SmashTV.exe", out)
         print(out, sha(out), flush=True)
 
@@ -283,6 +328,8 @@ if __name__ == "__main__":
     parser.add_argument("--eos", type=Path, default=ROOT / "build/dependencies/eos/1.19.2.1")
     parser.add_argument("--config", type=Path, default=ROOT / "build/dependencies/eos/eos-client.ini")
     parser.add_argument("--sdl", type=Path, default=SDL_DEFAULT)
+    parser.add_argument("--sign", action="store_true",
+                        help="Authenticode-sign SmashTV.exe and unsigned kit binaries (see signer())")
     assemble(parser.parse_args())
 
 
