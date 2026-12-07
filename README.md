@@ -6,7 +6,7 @@
 
 [![Get it on RecompLauncher](screenshots/recomplauncher-badge.svg)](https://recomplauncher.com/)
 
-An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 4:3 original or a rebuilt 16:9 widescreen campaign with 300 new weapons, 39 new playable characters, online play, ray tracing and unlocked frame rates.
+An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 4:3 original or a rebuilt 16:9 widescreen campaign with 300 new weapons, 100 playable characters, online play, ray tracing and unlocked frame rates.
 
 | | |
 | --- | --- |
@@ -20,17 +20,17 @@ An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 
 > [!IMPORTANT]
 > Bring your own **Smash T.V. retail L8 arcade ROM set**. Setup builds the native player on your PC from your ROMs. No game data is included with this release — no ROMs, game art, audio or prebuilt game executable — so you must provide your own legally obtained copy.
 
-## New characters!
+## 100 playable characters
 
-39 new playable contestants, each with their own catchphrase, plus the original contestant with outfits:
+All 100 playable contestants — the original contestant with outfits plus 99 new characters, each with their own catchphrase:
 
-**Doomguy** · **Duke Nukem** · **Rambo** · **Dutch** · **Terminator** · **Sarah Connor** · **Robocop** · **Judge Dredd** · **Ellen Ripley** · **Boba Fett** · **Han Solo** · **Chewbacca** · **Deadpool** · **Wolverine** · **Homer Simpson** · **Ned Flanders** · **Walter White** · **The Joker** · **Rick Sanchez** · **Ghostbuster** · **Mad Max** · **Snake Plissken** · **The Punisher** · **Spawn** · **Aragorn** · **Gandalf** · **Iron Man** · **Lara Croft** · **Master Chief** · **Samus Aran** · **Stormtrooper** · **Doc Brown** · **Marty McFly** · **Running Man** · **Richard Simmons** · **Donald Trump** · **Joe Biden** · **The Announcer** · **The Hostess**
+**The Contestant** · **Agent 47** · **Aragorn** · **Ash Williams** · **Austin Powers** · **Axel Stone** · **B.J. Blazkowicz** · **Bayonetta** · **Bill Rizer** · **Bob Ross** · **Boba Fett** · **Borat** · **Caleb** · **Chewbacca** · **Chuck Norris** · **Chun-Li** · **Cloud Strife** · **Commander Keen** · **Dante** · **Deadpool** · **Doc Brown** · **Donald Trump** · **Doomguy** · **Duke Nukem** · **Dutch** · **Earthworm Jim** · **Ellen Ripley** · **Gandalf** · **Geralt** · **Ghostbuster** · **Gordon Freeman** · **Gordon Ramsay** · **Guile** · **Han Solo** · **Heavy** · **Homer Simpson** · **Iron Man** · **Jacket** · **Joe Biden** · **John McClane** · **John Wick** · **Johnny Cage** · **Judge Dredd** · **Kazuya** · **Kratos** · **Lara Croft** · **Leon Kennedy** · **Link** · **Lo Wang** · **M. Bison** · **Macho Man** · **Mad Max** · **Marco Rossi** · **Mario** · **Marty McFly** · **Master Chief** · **Max Payne** · **Mega Man** · **Mike Haggar** · **Ned Flanders** · **Neo** · **Rambo** · **Richard Simmons** · **Rick Astley** · **Rick Sanchez** · **RoboCop** · **Ron Burgundy** · **Running Man** · **Ryu** · **Ryu Hayabusa** · **Samus Aran** · **Sans** · **Sarah Connor** · **Saul Goodman** · **Scorpion** · **Sephiroth** · **Serious Sam** · **Shaggy** · **Shepard** · **Simon Belmont** · **Sir Arthur** · **Snake Plissken** · **Solaire** · **Solid Snake** · **Spawn** · **Steve** · **Steve Irwin** · **Stormtrooper** · **Terminator** · **Terry Bogard** · **The Announcer** · **The Dude** · **The Hostess** · **The Joker** · **The Punisher** · **Tony Montana** · **V1** · **Vault Dweller** · **Walter White** · **Wolverine**
 
 ## Key features
 
 - **300 new weapons, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds to Meteor-Storm Nukes. Browse every one in the new **Compendium**.
 - **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, kill chains and room bonuses, on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
-- **39 new playable characters** - pick your contestant from a fighting-game style portrait grid, every character on one screen (full list above).
+- **100 playable characters** - pick your contestant from a fighting-game style portrait grid (full list above).
 - **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! pop up right under your character.
 - **106 achievements** - 1000 points to earn, unlocked live mid-game.
 - **Post-round slo-mo replay** - relive your biggest kill streak after each room.
