@@ -252,7 +252,7 @@ struct Machine {
     u64 frame_number{};        // MAME screen frame_number(): increments at vblank end
     bool stop{};               // set by fatal faults
     bool enhanced{};           // enhanced_l8_16_9 profile: patch points take their enhanced values (PLAN D7)
-    bool bonus_skip_enabled{}; // player-initiated skip of end-of-circuit bonus results (off in reference_l8)
+    bool bonus_skip_enabled{}; // Widescreen-only player-initiated skip of end-of-circuit bonus results (off in Classic / reference_l8)
     // diagnostics / recording hooks
     std::vector<Fault> faults;
     u64 big_field_quirks{};

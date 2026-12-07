@@ -796,8 +796,8 @@ def main():
         0xffe2e040: ("MOVI {W1},A0", "SHOTS.ASM:288>SLEEP:258"),        # KOFF SLP
     }
     flight_emitted = set()
-    # WAVES.ASM CTP (MOVB @CANT2,A0): player-initiated skip of the end-of-circuit
-    # bonus results tally. Guarded by m.bonus_skip_enabled (false in reference_l8).
+    # WAVES.ASM CTP (MOVB @CANT2,A0): Widescreen-only player-initiated skip of the
+    # end-of-circuit bonus results tally. Guarded by m.enhanced && m.bonus_skip_enabled.
     bonus_skip_sites = {
         0xffe7dfc0: ("MOVB @{L1},A0", 0x010eb608),
     }
@@ -1038,7 +1038,7 @@ def main():
                             i.ops[0].value != exp_addr or i.ops[1].reg != "A0"):
                         raise SystemExit(f"Changed bonus results skip owner at {i.pc:08x}: {i.text}")
                     body = list(body)
-                    body.insert(0, "if (m.bonus_skip_enabled) { if (const u32 sr = enhanced_bonus_results_skip(m)) "
+                    body.insert(0, "if (m.enhanced && m.bonus_skip_enabled) { if (const u32 sr = enhanced_bonus_results_skip(m)) "
                                 "{ c.cyc += 5; return m.boundary(sr); } }")
                     bonus_skip_emitted.add(i.pc)
                 if i.pc in variant_sites:

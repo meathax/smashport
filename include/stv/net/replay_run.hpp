@@ -59,7 +59,7 @@ inline stv::host::ReplayProof::Roster companion_roster_bytes(const stv::gsp::Mac
 // recorded frame. `m` must have its ROMs loaded.
 inline ReplayResult run_replay(stv::gsp::Machine& m, const stv::host::ReplayProof::Decoded& proof) {
     ReplayResult result;
-    m.bonus_skip_enabled = true;
+    m.bonus_skip_enabled = proof.wide;
     if (proof.wide) {
         m.enhanced = true;
         m.set_wide(1024, 137);

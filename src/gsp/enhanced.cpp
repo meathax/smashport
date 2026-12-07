@@ -1496,8 +1496,9 @@ u32 enhanced_skip_reward_flight(Machine& m, u32 pc) {
 }
 
 // WAVES.ASM CTP (L8 FFE7DFC0: MOVB @CANT2,A0): player-initiated skip of the
-// end-of-circuit bonus results rack-up. Gated by m.bonus_skip_enabled (false in
-// reference_l8 / MAME lockstep). When an active player presses their START bit
+// end-of-circuit bonus results rack-up. Widescreen-only: gated by m.enhanced &&
+// m.bonus_skip_enabled so Classic 4:3 / reference_l8 retains exact retail behavior.
+// When an active player presses their START bit
 // (P1 IN1 bit 2 / P2 IN1 bit 5, ignored by retail P1START/P2START once active),
 // settle every unpaid prize and cash bonus identically to RACKUP/ADDIT/SCRADD3
 // (including extra lives), cleanly retire bonus processes, prize icons and any
@@ -1505,7 +1506,7 @@ u32 enhanced_skip_reward_flight(Machine& m, u32 pc) {
 // and return into the retail CTP exit (FFE7E000 -> 40-frame fadeout -> F0
 // studio podium -> walkout -> Wave 1).
 u32 enhanced_bonus_results_skip(Machine& m) {
-    if (!m.bonus_skip_enabled) return 0;
+    if (!m.enhanced || !m.bonus_skip_enabled) return 0;
     if (game_scene_state(m) != 0x18u) return 0;
     if (rb(m, 0x010eb608u) == 0) return 0; // CANT2
     const u16 status = m.rw(0x010ee600u);  // STATUS (bit 0 = P1, bit 1 = P2)
