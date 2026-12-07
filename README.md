@@ -6,7 +6,7 @@
 
 [![Get it on RecompLauncher](screenshots/recomplauncher-badge.svg)](https://recomplauncher.com/)
 
-An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 4:3 original or a rebuilt 16:9 widescreen campaign with 300 new weapons, 100 playable characters, online play, ray tracing and unlocked frame rates.
+An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 4:3 original or a rebuilt 16:9 widescreen campaign with 325 new weapons and turrets, 100 playable characters, AI companions, online play, ray tracing and unlocked frame rates.
 
 | | |
 | --- | --- |
@@ -28,16 +28,18 @@ All 100 playable contestants — the original contestant with outfits plus 99 ne
 
 ## Key features
 
-- **300 new weapons, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds to Meteor-Storm Nukes. Browse every one in the new **Compendium**, where your own contestant test-fires whichever prize you highlight on a live **Test Range**.
-- **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, kill chains and room bonuses, on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
-- **100 playable characters** - pick your contestant from a fighting-game style portrait grid (full list above).
+- **325 new weapons, turrets, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds and Meteor-Storm Nukes to **25 deployable animated turrets**. Browse every one in the **Compendium**, where your own contestant test-fires whichever prize you highlight on a live **Test Range**.
+- **AI Companions** - recruit smart AI squadmates from the 100-character roster for solo or online Widescreen play, each with signature weapons, team-fair difficulty scaling and their own **COMPANIONS 16:9** global leaderboard.
+- **Encyclopedia** - inspect every enemy and boss in the game on a spotlit TV-studio podium with live animations, threat ratings, attack breakdowns and tips on how to beat them.
+- **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, killable Spinning Razors, kill chains and room bonuses, on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
+- **100 playable characters** - pick your contestant from a fighting-game style portrait grid with podium showcase and per-character kill counts (full list above).
 - **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! pop up right under your character.
 - **106 achievements** - 1000 points to earn, unlocked live mid-game.
 - **Post-round slo-mo replay** - relive your biggest kill streak after each room.
 - **3D TV-studio menus** - a live broadcast booth with animated monitors, game-show menus, Quick Join and Xbox/PlayStation/keyboard button prompts.
-- **Online and LAN multiplayer** - browse or host public games, drop-in partners, direct IP, LAN and couch co-op.
-- **Global leaderboards** - all-time, 7-day and 24-hour boards per mode, replay-verified, with in-game rank pop-ups.
-- **Unlocked frame rates** - display-rate presentation, VRR/exclusive fullscreen and optional run-ahead.
+- **Online and LAN multiplayer** - browse or host public games, drop-in partners, AI companions, direct IP, LAN and couch co-op.
+- **Global leaderboards & VCR replays** - Arcade 4:3, Widescreen 16:9 and Companions 16:9 boards (all-time, 7-day and 24-hour), replay-verified with built-in VCR playback (0.5x–8x speed, rewind bookmarks and offline-cached downloads), game version tracking on Widescreen boards, and live global rank pop-ups.
+- **Unlocked frame rates** - display-rate presentation, smooth room-to-room camera panning, VRR/exclusive fullscreen and optional run-ahead.
 - **Ray tracing and effects** - optional DXR ray tracing, per-room lighting, persistent gore and a toggle for every effect.
 - **Hi-res audio** - chip-exact sound with extra channels so the announcer never cuts gunfire; optional stereo and reverb, or the original mono mix.
 - **Twin-stick controls** - analog move and aim, fully remappable keyboard and controller.
