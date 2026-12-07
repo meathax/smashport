@@ -3,13 +3,18 @@
 
 #include "stv/game/cosched.hpp"
 #include "stv/gsp/rom_import.hpp"
+#include "stv/host/bonus_skip.hpp"
+#include "stv/host/drop_player.hpp"
 #include "stv/host/recomp_achievements.hpp"
+#include "stv/host/scale.hpp"
 #include "stv/host/sdl_pads.hpp"
 #include "stv/snd/audio.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -26,6 +31,10 @@ struct Options {
     fs::path data, rom;
     bool wide = true;
     unsigned frames = 0;
+    bool swap_pads = false;
+    bool swap_pads_set = false;
+    int deadzone = 12000;
+    bool deadzone_set = false;
 };
 
 bool parse(Options& options, int argc, char** argv) {
@@ -34,6 +43,15 @@ bool parse(Options& options, int argc, char** argv) {
         const std::string_view arg = argv[i];
         if (arg == "--classic") options.wide = false;
         else if (arg == "--widescreen") options.wide = true;
+        else if (arg == "--swap-pads") { options.swap_pads = true; options.swap_pads_set = true; }
+        else if (arg.starts_with("--deadzone=")) {
+            const auto value = arg.substr(11);
+            int dz = 0;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), dz);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || dz < 4000 || dz > 24000) return false;
+            options.deadzone = dz;
+            options.deadzone_set = true;
+        }
         else if (arg.starts_with("--data=")) options.data = arg.substr(7);
         else if (arg.starts_with("--rom=")) options.rom = arg.substr(6);
         else if (arg.starts_with("--frames=")) {
@@ -66,62 +84,211 @@ bool select_rom(Options& options) {
     return !options.rom.empty();
 }
 
-u16 directions(int x, int y) {
-    constexpr int threshold = 9000;
-    return u16((y > threshold ? 1 : y < -threshold ? 2 : 0) |
-               (x < -threshold ? 4 : x > threshold ? 8 : 0));
+enum class StartContext { Other, Attract, Continue };
+
+StartContext start_context(const Machine& m, int player) {
+    const auto scene = game_scene_state(m);
+    const auto lives = m.ram[((player ? 0x01086520u : 0x01086360u) - 0x01000000u) >> 4];
+    if (scene == 0x30) return StartContext::Attract;
+    if ((scene == 0x10 || scene == 0x18 || scene == 0x50) && lives == 0) return StartContext::Continue;
+    return StartContext::Other;
 }
 
 struct Controls {
+    enum Action {
+        P1_UP, P1_DOWN, P1_LEFT, P1_RIGHT, P1_FUP, P1_FDOWN, P1_FLEFT, P1_FRIGHT,
+        P2_UP, P2_DOWN, P2_LEFT, P2_RIGHT, P2_FUP, P2_FDOWN, P2_FLEFT, P2_FRIGHT,
+        COIN1, COIN2, START1, START2, ACTION_COUNT
+    };
+    static_assert(ACTION_COUNT == stv::host::PadBindings::Count);
+
+    static constexpr std::array<SDL_Scancode, ACTION_COUNT> kDefaultKeys = {
+        SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D,
+        SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+        SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L,
+        SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_5, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6,
+        SDL_SCANCODE_5, SDL_SCANCODE_6, SDL_SCANCODE_1, SDL_SCANCODE_2,
+    };
+
+    std::array<SDL_Scancode, ACTION_COUNT> keys = kDefaultKeys;
     stv::host::PadRouter router;
     stv::host::PadBindings bindings;
+    stv::host::ConfirmStartRouter confirm_start;
+    stv::host::BonusSkipRouter bonus_skip;
+    std::array<bool, 2> firing{};
+    int deadzone = 12000;
+    bool swap_pads = false;
+    bool keyboard_blocked = false;
+    bool was_focused = true;
+    bool was_paused = false;
+
+    void load_config(const fs::path& file, const Options& options) {
+        keys = kDefaultKeys;
+        bindings.reset();
+        deadzone = 12000;
+        swap_pads = false;
+        if (std::ifstream in(file); in) {
+            std::string line;
+            while (std::getline(in, line)) {
+                int idx = 0, val = 0;
+                unsigned btn = 0;
+                if (std::sscanf(line.c_str(), "key %d %d", &idx, &val) == 2 &&
+                    idx >= 0 && idx < ACTION_COUNT && val > 0 && val < SDL_SCANCODE_COUNT) {
+                    keys[std::size_t(idx)] = static_cast<SDL_Scancode>(val);
+                } else if (std::sscanf(line.c_str(), "pad %d %u", &idx, &btn) == 2) {
+                    bindings.assign(idx, btn);
+                } else if (std::sscanf(line.c_str(), "deadzone %d", &val) == 1 &&
+                           val >= 4000 && val <= 24000) {
+                    deadzone = val;
+                } else if (std::sscanf(line.c_str(), "swap_pads %d", &val) == 1) {
+                    swap_pads = val != 0;
+                }
+            }
+        }
+        if (options.deadzone_set) deadzone = options.deadzone;
+        if (options.swap_pads_set) swap_pads = options.swap_pads;
+    }
+
+    void suppress_keyboard() {
+        keyboard_blocked = true;
+        confirm_start.reset();
+        bonus_skip.suppress_until_release();
+    }
+
+    void note_key_down(const Machine& m, SDL_Scancode sc, bool paused) {
+        if (paused || !m.bonus_skip_enabled || !in_bonus_results_screen(m)) return;
+        if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER || sc == SDL_SCANCODE_SPACE)
+            bonus_skip.note_key_press(-1);
+        else if (sc == keys[START1]) bonus_skip.note_key_press(0);
+        else if (sc == keys[START2]) bonus_skip.note_key_press(1);
+    }
 
     void sample(Machine& m, const bool* keyboard, stv::host::SdlPads& pads,
-                SDL_Window* window, bool& paused, bool& quit) {
+                SDL_Window* window, bool& paused, bool& quit, bool wide) {
         using namespace stv::host;
         const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-        const auto key = [&](SDL_Scancode code) { return focused && keyboard[code]; };
-        constexpr SDL_Scancode keys[2][8] = {
-            {SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D,
-             SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT},
-            {SDL_SCANCODE_I, SDL_SCANCODE_K, SDL_SCANCODE_J, SDL_SCANCODE_L,
-             SDL_SCANCODE_KP_8, SDL_SCANCODE_KP_2, SDL_SCANCODE_KP_4, SDL_SCANCODE_KP_6},
-        };
-        u16 in0 = 0, in1 = 0;
+        if (focused != was_focused) {
+            was_focused = focused;
+            suppress_keyboard();
+            router.suppress_until_neutral();
+        }
+        if (paused != was_paused) {
+            was_paused = paused;
+            suppress_keyboard();
+        }
         router.set_overlay(paused);
         pads.refresh();
-        for (int p = 0; p < 2; ++p) {
-            auto pad = pads.read(p);
-            pad.state.move = static_cast<u8>(directions(pad.lx, pad.ly));
-            pad.state.fire = static_cast<u8>(directions(pad.rx, pad.ry));
-            if (pad.state.connected)
-                pad.state.buttons |= stick_buttons(pad.lx, pad.ly, 9000, false) |
-                                     stick_buttons(pad.rx, pad.ry, 9000, true);
-            const auto event = router.update(p, pad.state, focused, SDL_GetTicks());
+        for (const auto& n : pads.take_notices()) {
+            const int player = swap_pads ? 1 - n.slot : n.slot;
+            if (n.kind == PadNotice::Kind::Connected) {
+                std::cerr << "Pad: Player " << (player + 1) << " connected"
+                          << (n.name.empty() ? "" : ": " + n.name) << '\n';
+            } else if (n.kind == PadNotice::Kind::Disconnected) {
+                std::cerr << "Pad: Player " << (player + 1) << " disconnected\n";
+                if (!paused && player_active(m, player)) {
+                    paused = true;
+                    was_paused = true;
+                    suppress_keyboard();
+                    router.set_overlay(true);
+                }
+            } else if (n.kind == PadNotice::Kind::BatteryLow) {
+                std::cerr << "Pad: Player " << (player + 1) << " battery low\n";
+            }
+        }
+        const auto now = SDL_GetTicks();
+        for (int slot = 0; slot < 2; ++slot) {
+            auto pad = pads.read(slot);
+            apply_analog_sticks(pad.state, pad.lx, pad.ly, pad.rx, pad.ry,
+                                deadzone, wide, firing[std::size_t(slot)], kPixelAspect);
+            const auto event = router.update(slot, pad.state, focused, now);
             if (event == PadEvent::Open || (paused && event == PadEvent::Back)) {
                 paused = !paused;
+                was_paused = paused;
+                suppress_keyboard();
                 router.set_overlay(paused);
             }
             if (paused && event == PadEvent::Confirm) quit = true;
-            auto state = router.game(p);
-            // A stick bound to actions gives up its built-in move/fire role.
-            if (bindings.uses(p, PadLeftStick)) state.move = 0;
-            if (bindings.uses(p, PadRightStick)) state.fire = 0;
-            u16 contacts = state.move | (state.fire << 4);
-            for (int b = 0; b < 8; ++b)
-                if (key(keys[p][b]) || bindings.held(p * 8 + b, state)) contacts |= u16(1 << b);
-            auto cancel_opposite = [](u16 nibble) -> u16 {
-                if ((nibble & 3) == 3) nibble &= u16(~3);
-                if ((nibble & 12) == 12) nibble &= u16(~12);
-                return nibble;
-            };
-            contacts = cancel_opposite(contacts & 15) | u16(cancel_opposite((contacts >> 4) & 15) << 4);
-            in0 |= u16(contacts << (8 * p));
-            if (bindings.held(16 + p, state) || key(p ? SDL_SCANCODE_6 : SDL_SCANCODE_5)) in1 |= u16(1 << p);
-            if (bindings.held(18 + p, state) || key(p ? SDL_SCANCODE_2 : SDL_SCANCODE_1)) in1 |= p ? 0x20 : 4;
+            if (!paused && m.bonus_skip_enabled && in_bonus_results_screen(m) &&
+                (router.fresh(slot) & PadA) != 0) {
+                bonus_skip.note_key_press(swap_pads ? 1 - slot : slot);
+            }
         }
-        if (key(SDL_SCANCODE_F2)) in1 |= 0x10;
-        if (key(SDL_SCANCODE_9)) in1 |= 0x40;
+        if (paused) {
+            bonus_skip.clear_pending_keys();
+            m.move_inputs = {};
+            m.aim_inputs = {};
+            m.ports[0] = 0xffff;
+            m.ports[1] = 0xffff;
+            return;
+        }
+        if (keyboard_blocked && focused) {
+            bool held = keyboard[SDL_SCANCODE_F2] || keyboard[SDL_SCANCODE_9] ||
+                        keyboard[SDL_SCANCODE_RETURN] || keyboard[SDL_SCANCODE_SPACE];
+            for (int i = 0; i < ACTION_COUNT; ++i) held = held || keyboard[keys[std::size_t(i)]];
+            if (!held) keyboard_blocked = false;
+        }
+        const auto key = [&](SDL_Scancode code) { return focused && !keyboard_blocked && keyboard[code]; };
+        const bool on_bonus = m.bonus_skip_enabled && in_bonus_results_screen(m);
+        const u16 bonus_status = m.ram[(0x010ee600u - 0x01000000u) >> 4];
+        std::array<bool, 2> bonus_slot_held{false, false};
+        std::array<u32, 2> angles{};
+        u16 in0 = 0, in1 = 0;
+        for (int p = 0; p < 2; ++p) {
+            u16 mv = 0, fr = 0;
+            for (int b = 0; b < 4; ++b) {
+                if (key(keys[std::size_t(p * 8 + b)])) mv |= u16(1 << b);
+                if (key(keys[std::size_t(p * 8 + 4 + b)])) fr |= u16(1 << b);
+            }
+            auto state = router.game(swap_pads ? 1 - p : p);
+            // A stick bound to actions gives up its built-in move/fire role.
+            if (bindings.uses(p, PadLeftStick)) { state.move = 0; state.motion = 0; }
+            if (bindings.uses(p, PadRightStick)) { state.fire = 0; state.aim = 0; }
+            if (state.connected) {
+                mv |= state.move;
+                fr |= state.fire;
+                for (int b = 0; b < 4; ++b) {
+                    if (bindings.held(p * 8 + b, state)) mv |= u16(1 << b);
+                    if (bindings.held(p * 8 + 4 + b, state)) fr |= u16(1 << b);
+                }
+                if (bindings.held(COIN1 + p, state)) in1 |= u16(1 << p);
+            }
+            if (wide && state.motion) {
+                const int dx = static_cast<std::int8_t>(state.motion & 255);
+                const int dy = static_cast<std::int8_t>(state.motion >> 8);
+                mv = u16((dx < 0 ? 4 : dx > 0 ? 8 : 0) | (dy < 0 ? 1 : dy > 0 ? 2 : 0));
+                angles[std::size_t(p)] = u32(state.motion) << 16;
+            }
+            if (wide && state.aim) {
+                fr = state.fire;
+                angles[std::size_t(p)] |= u32(state.aim << 10);
+            }
+            mv = arcade_contacts(mv);
+            fr = arcade_contacts(fr);
+            const auto context = start_context(m, p);
+            const bool start_key = key(keys[std::size_t(START1 + p)]);
+            const bool confirm = start_key || (state.connected && (state.buttons & PadA));
+            const bool attract_fire = context == StartContext::Attract && wide && fr != 0;
+            const bool fresh_confirm = confirm_start.update(p, confirm || attract_fire, context != StartContext::Other);
+            const bool mapped_start = start_key || bindings.held(START1 + p, state);
+            const bool active_on_bonus = on_bonus && ((bonus_status & (1u << p)) != 0);
+            if (active_on_bonus) {
+                bonus_slot_held[std::size_t(p)] = confirm || mapped_start;
+            } else if (fresh_confirm || (context != StartContext::Continue && mapped_start)) {
+                in1 |= p ? 0x20 : 4;
+            }
+            in0 |= u16((mv | (fr << 4)) << (8 * p));
+        }
+        const auto skip_res = bonus_skip.step(on_bonus, bonus_status, false, false, bonus_slot_held,
+                                              key(SDL_SCANCODE_RETURN) || key(SDL_SCANCODE_KP_ENTER) || key(SDL_SCANCODE_SPACE));
+        if (skip_res.in1_mask) in1 |= skip_res.in1_mask;
+        if (key(keys[COIN1])) in1 |= 0x0001;
+        if (key(keys[COIN2])) in1 |= 0x0002;
+        if (key(SDL_SCANCODE_F2)) in1 |= 0x0010;
+        if (key(SDL_SCANCODE_9)) in1 |= 0x0040;
+        m.move_inputs = {u16(angles[0] >> 16), u16(angles[1] >> 16)};
+        m.aim_inputs = wide
+            ? std::array<u16, 2>{u16(angles[0] | (in0 & 0xf0)), u16(angles[1] | ((in0 >> 8) & 0xf0))}
+            : std::array<u16, 2>{};
         m.ports[0] = u16(~in0);
         m.ports[1] = u16(~in1);
     }
@@ -152,6 +319,7 @@ int play(Options options) {
     if (!import_rom_set(options.rom, import / "chips.bin", error) ||
         !load_imported_roms(m, import / "chips.bin", error)) throw std::runtime_error(error);
     m.enhanced = options.wide;
+    m.bonus_skip_enabled = options.wide;
     if (options.wide) {
         m.variant_mode = stv::gsp::kWidescreenVariantMode;
         m.set_wide(1024, 137);
@@ -202,6 +370,7 @@ int play(Options options) {
     m.on_object = [&](ObjectEvent event, u32 node, u32 partner) { achievements.object(m, event, node, partner); };
     m.on_variant_pickup = [&](int player, std::uint16_t id) { achievements.pickup(m, player, id); };
     Controls controls;
+    controls.load_config(options.data / "keys.cfg", options);
     std::vector<u32> pixels(max_width * height);
     bool quit = false, paused = false;
     auto deadline = SDL_GetTicksNS();
@@ -213,19 +382,25 @@ int play(Options options) {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) quit = true;
             if (event.type != SDL_EVENT_KEY_DOWN || event.key.repeat) continue;
-            if (event.key.scancode == SDL_SCANCODE_ESCAPE) {
+            const auto sc = event.key.scancode;
+            if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_F1 || sc == SDL_SCANCODE_P) {
                 paused = !paused;
                 if (paused && audio) SDL_ClearAudioStream(audio.get());
-            }
-            if (event.key.scancode == SDL_SCANCODE_F11) {
+            } else if (paused && sc == SDL_SCANCODE_Q) {
+                quit = true;
+            } else if (sc == SDL_SCANCODE_F11 ||
+                       ((event.key.mod & SDL_KMOD_ALT) &&
+                        (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER))) {
                 fullscreen = !fullscreen;
                 SDL_SetWindowFullscreen(window, fullscreen);
+            } else {
+                controls.note_key_down(m, sc, paused);
             }
         }
-        controls.sample(m, SDL_GetKeyboardState(nullptr), pads, window, paused, quit);
+        controls.sample(m, SDL_GetKeyboardState(nullptr), pads, window, paused, quit, options.wide);
         if (paused != previous_paused) {
             if (paused && audio) SDL_ClearAudioStream(audio.get());
-            SDL_SetWindowTitle(window, paused ? "Smash T.V. | Paused: Esc / B resume, A quit" : "Smash T.V.");
+            SDL_SetWindowTitle(window, paused ? "Smash T.V. | Paused: Esc/P/B resume, Q/A quit" : "Smash T.V.");
             previous_paused = paused;
         }
         if (quit) break;
@@ -279,7 +454,7 @@ int play(Options options) {
 int main(int argc, char** argv) {
     Options options;
     if (!parse(options, argc, argv)) {
-        std::cerr << "Usage: SmashTV --rom=<retail L8 ZIP> [--data=<path>] [--classic|--widescreen]\n";
+        std::cerr << "Usage: SmashTV --rom=<retail L8 ZIP> [--data=<path>] [--classic|--widescreen] [--swap-pads] [--deadzone=4000..24000]\n";
         return 64;
     }
     if (!SDL_Init(SDL_INIT_VIDEO)) { std::cerr << SDL_GetError() << '\n'; return 1; }

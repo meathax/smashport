@@ -17,6 +17,7 @@
 #include "stv/game/cosched.hpp"
 #include "stv/gsp/ops.hpp"
 #include "stv/gsp/scene.hpp"
+#include "stv/gsp/turrets.hpp"
 #include "stv/snd/board.hpp"
 #include "stv/host/scale.hpp"
 #include "stv/host/frame_clock.hpp"
@@ -372,6 +373,7 @@ bool g_host_booting = false, g_start_together = false;
 // so anyone with the ROM can re-simulate and confirm them (see replay_proof.hpp).
 stv::host::ReplayProof g_proof;
 bool g_service_changed = false;
+bool g_variants_disabled_run = false;
 std::array<std::uint32_t, stv::host::kAdjustmentCount> g_boot_adjustments{};
 bool g_boot_adjustments_valid = false;
 void leaderboard_after_frame();
@@ -448,24 +450,11 @@ void sync_menu_input() {
 
 // 8-way stick with a dead zone; returns bits up/down/left/right.
 u16 stick_bits(SHORT x, SHORT y) {
-    if (s64(x)*x + s64(y)*y <= s64(g_deadzone)*g_deadzone) return 0;
-    const int ax = std::abs(int(x)), ay = std::abs(int(y));
-    // Nearest of eight equal sectors. tan(22.5 degrees) separates an axis
-    // from its adjacent diagonal. Throw outside the dead zone is digital.
-    constexpr double boundary = 0.414213562373095;
-    const u16 horizontal = x < 0 ? 4 : 8;
-    const u16 vertical = y < 0 ? 2 : 1;
-    if (ax < ay * boundary) return vertical;
-    if (ay < ax * boundary) return horizontal;
-    return horizontal | vertical;
+    return stv::host::stick_bits(x, y, g_deadzone);
 }
 
 u16 arcade_contacts(u16 bits) {
-    // Opposed keys or overlapping device bindings cannot close both
-    // contacts on the same axis of one cabinet stick.
-    if ((bits & 3) == 3) bits &= ~3;
-    if ((bits & 12) == 12) bits &= ~12;
-    return bits;
+    return stv::host::arcade_contacts(bits);
 }
 
 // XInput user index with hotplug: an absent index is polled again only every 60
@@ -531,8 +520,10 @@ void read_controls(u16& in0, u16& in1, std::array<u32,2>* angles=nullptr) {
             fr = s.fire;
             (*angles)[p] |= u32(s.aim << 10);
         }
-        // Host-only input policy. The translated game still owns credits and admission.
-        if (!g_enhanced) { mv = arcade_contacts(mv); fr = arcade_contacts(fr); }
+        // Host-only input policy. Opposed keys/bindings cancel in both Classic and Widescreen.
+        // The translated game still owns credits and admission.
+        mv = arcade_contacts(mv);
+        fr = arcade_contacts(fr);
         const auto context = start_context(p);
         const bool start_key = key(g_keys[START1 + p]);
         const bool confirm = start_key || (s.connected && (s.buttons & stv::host::PadA));
@@ -1307,7 +1298,7 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
     sync_prompts();
     const bool had_show = g_show_canvas.any();
     g_show_canvas.begin();
-    const bool on_bonus = m.bonus_skip_enabled && stv::gsp::in_bonus_results_screen(m) &&
+    const bool on_bonus = m.enhanced && m.bonus_skip_enabled && stv::gsp::in_bonus_results_screen(m) &&
                           !g_lbr.active() && !g_menu && !g_connecting;
     if (on_bonus) { if (g_bonus_screen_age < 1000000u) ++g_bonus_screen_age; }
     else g_bonus_screen_age = 0;
@@ -1318,10 +1309,6 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
         g_show.reset(); g_replay.reset(); g_show_log.reset(); g_big_replay.reset();
         g_resident_effects.replay_record(false, 0);
         g_show_live = true;
-        if (on_bonus) {
-            sh::render_bonus_skip_prompt(g_show_canvas, g_frame_width, VIS_H, g_bonus_screen_age,
-                                         stv::host::prompts::active(), g_settings.reduce_flashing);
-        }
         if (had_show || g_show_canvas.any()) ++g_show_canvas_serial;
         return;
     }
@@ -3242,7 +3229,7 @@ bool net_connect(const std::filesystem::path& zip) {
     }
     // the rollback machine: same program image, same (host's) CMOS
     g_net.mr = std::make_unique<Machine>();
-    g_net.mr->bonus_skip_enabled = true;
+    g_net.mr->bonus_skip_enabled = g_enhanced;
     if (!stv::gsp::load_imported_roms(*g_net.mr, zip, err)) return false;
     if (g_enhanced) {
         g_net.mr->enhanced = true;
@@ -3294,6 +3281,7 @@ bool net_connect(const std::filesystem::path& zip) {
         g_m.cmos = boot_cmos;
         g_proof.begin(g_enhanced, boot_cmos);
         g_service_changed = false;
+        g_variants_disabled_run = false;
         g_boot_adjustments_valid = false;
         g_run_kills.reset();
         g_prev_run_kills = {};
@@ -3557,6 +3545,7 @@ stv::host::PcMenuContext menu_context() {
         using I=stv::host::PcMenuItem;
         for (auto item : {I::Connections,I::PublicHost,I::PublicBrowser}) context.set_available(item,false);
     }
+    context.set_available(stv::host::PcMenuItem::WeaponVariants, g_enhanced || g_title_submenu);
     context.set_available(stv::host::PcMenuItem::VariantNotify, g_enhanced);   // variants exist only in Widescreen
     for (auto item : {stv::host::PcMenuItem::ScorePopups, stv::host::PcMenuItem::Announcer, stv::host::PcMenuItem::ItemNames,
                       stv::host::PcMenuItem::RoomClearShow,
@@ -3668,14 +3657,27 @@ CompanionOwner companion_owner() {
     return g_net.on || g_lbr.active() ? CompanionOwner::Machine : CompanionOwner::Settings;
 }
 
-// Weapon variants are part of the Widescreen rules (ruleset 4): every
-// Widescreen machine, local, netplay (peers share one build) and the replay
-// verifier (stv::net::run_replay), plays them at the balanced rate; Arcade never
-// has them. They are not optional, so Widescreen scores and proofs stay valid.
+// Weapon variants are part of the ranked Widescreen rules (ruleset 4+): online
+// netplay, leaderboard replay playback and scripted test runs always use
+// kWidescreenVariantMode; offline local Widescreen follows the Options > Game
+// toggle (default on; turning it off taints the run's replay proof / unranked).
 void sync_variant_state() {
-    const bool allowed = g_enhanced && g_m.enhanced;
+    const bool wide_live = g_enhanced && g_m.enhanced;
+    const bool forced_on = g_net.on || g_lbr.active() || scripted_run();
+    const bool allowed = wide_live && (forced_on || g_settings.weapon_variants);
     const std::uint8_t mode = allowed ? stv::gsp::kWidescreenVariantMode : std::uint8_t(0);
-    if (g_m.variant_mode != mode) g_m.variant_mode = mode;
+    if (wide_live && !forced_on && !g_settings.weapon_variants) {
+        g_variants_disabled_run = true;
+        g_proof.taint();
+    }
+    if (g_m.variant_mode != mode) {
+        g_m.variant_mode = mode;
+        if (!mode) {
+            g_m.variants = {};
+            stv::gsp::turrets_reset(g_m);
+            g_variant_toasts.clear();
+        }
+    }
     if (g_net.mr) g_net.mr->variant_mode = g_net.mr->enhanced ? stv::gsp::kWidescreenVariantMode : std::uint8_t(0);
     if (allowed) {
         if (!g_m.on_variant_pickup)
@@ -3952,6 +3954,12 @@ void leaderboard_after_frame() {
     if (g_service_changed) {
         write_player_log("Leaderboard: score not submitted; Service settings changed during this run.");
         g_toast = "SCORE NOT RANKED: SERVICE SETTINGS CHANGED THIS RUN";
+        g_toast_until = GetTickCount64() + 8000;
+        return;
+    }
+    if (g_enhanced && (g_variants_disabled_run || !g_settings.weapon_variants)) {
+        write_player_log("Leaderboard: score not submitted; 300 powerups & weapons disabled during this run.");
+        g_toast = "SCORE NOT RANKED: 300 POWERUPS & WEAPONS OFF";
         g_toast_until = GetTickCount64() + 8000;
         return;
     }
@@ -4756,7 +4764,9 @@ std::string key_name(int vk) {
     UINT sc = MapVirtualKeyW(UINT(vk), MAPVK_VK_TO_VSC);
     switch (vk) {   // extended keys need the extended bit for their names
     case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT: case VK_INSERT: case VK_DELETE:
-    case VK_HOME: case VK_END: case VK_PRIOR: case VK_NEXT: sc |= 0x100; break;
+    case VK_HOME: case VK_END: case VK_PRIOR: case VK_NEXT:
+    case VK_DIVIDE: case VK_NUMLOCK: case VK_RCONTROL: case VK_RMENU:
+    case VK_LWIN: case VK_RWIN: case VK_APPS: sc |= 0x100; break;
     default: break;
     }
     if (!GetKeyNameTextA(LONG(sc << 16), name, int(sizeof name))) std::snprintf(name, sizeof name, "key %d", vk);
@@ -4786,7 +4796,9 @@ void toggle_fullscreen(bool persist = true) {
 }
 
 const char* pad_button_name(std::uint32_t b) {
-    if (g_launcher_playstation) {
+    const bool ps = g_launcher_playstation ||
+                    stv::host::prompts::active() == stv::host::prompts::Device::PlayStation;
+    if (ps) {
         switch (b) {
         case stv::host::PadA: return "Cross";
         case stv::host::PadB: return "Circle";
@@ -4807,11 +4819,11 @@ const char* pad_button_name(std::uint32_t b) {
     case stv::host::PadB: return "B";
     case stv::host::PadX: return "X";
     case stv::host::PadY: return "Y";
-    case stv::host::PadLT: return g_launcher_playstation ? "L2" : "left trigger";
-    case stv::host::PadRT: return g_launcher_playstation ? "R2" : "right trigger";
-    case stv::host::PadLB: return g_launcher_playstation ? "L1" : "left bumper";
-    case stv::host::PadL3: return g_launcher_playstation ? "L3" : "left stick click";
-    case stv::host::PadR3: return g_launcher_playstation ? "R3" : "right stick click";
+    case stv::host::PadLT: return ps ? "L2" : "left trigger";
+    case stv::host::PadRT: return ps ? "R2" : "right trigger";
+    case stv::host::PadLB: return ps ? "L1" : "left bumper";
+    case stv::host::PadL3: return ps ? "L3" : "left stick click";
+    case stv::host::PadR3: return ps ? "R3" : "right stick click";
     case stv::host::PadLSUp: return "left stick up";
     case stv::host::PadLSDown: return "left stick down";
     case stv::host::PadLSLeft: return "left stick left";
@@ -4828,7 +4840,7 @@ const char* pad_button_name(std::uint32_t b) {
 // process startup. No main-only snapshot is ever installed in the audio owner.
 bool reset_coupled_game(bool keep_cmos) {
     auto fresh = std::make_unique<Machine>();
-    fresh->bonus_skip_enabled = true;
+    fresh->bonus_skip_enabled = g_enhanced;
     g_bonus_skip.reset();
     g_bonus_screen_age = 0;
     std::string error;
@@ -4888,7 +4900,7 @@ bool reset_coupled_game(bool keep_cmos) {
     if (!g_mode_menu) g_resident_ready = false;
     g_keyboard_blocked = true;
     g_pad_router.suppress_until_neutral();
-    g_proof.begin(g_enhanced, g_m.cmos); g_service_changed = false; g_boot_adjustments_valid = false;   // a fresh machine starts a new provable run
+    g_proof.begin(g_enhanced, g_m.cmos); g_service_changed = false; g_variants_disabled_run = false; g_boot_adjustments_valid = false;   // a fresh machine starts a new provable run
     g_companion_run = {};
     g_variant_toasts.clear();
     return true;
@@ -5475,7 +5487,7 @@ BonusScreenContext bonus_screen_context() {
     BonusScreenContext ctx;
     ctx.online = g_net.on && bool(g_net.mr);
     ctx.host = g_net.host;
-    ctx.active = owner.bonus_skip_enabled && stv::gsp::in_bonus_results_screen(owner);
+    ctx.active = owner.enhanced && owner.bonus_skip_enabled && stv::gsp::in_bonus_results_screen(owner);
     ctx.status = owner.ram[(0x010ee600u - 0x01000000u) >> 4];
     return ctx;
 }
@@ -5631,6 +5643,7 @@ std::string menu_value(stv::host::PcMenuItem item) {
     case I::Vsync: if (g_settings.unlocked_fps) return g_settings.vsync ? "on (display refresh)" : "off (tearing)";
                    return g_settings.vsync ? "on (display sync)" : "off";
     case I::ShowFps: return g_settings.show_fps ? "on" : "off";
+    case I::WeaponVariants: return g_settings.weapon_variants ? "on" : "off";
     case I::VariantNotify: return g_settings.variant_notify ? "on" : "off";
     case I::UpdateCheck: return g_settings.update_check ? "on" : "off";
     case I::ScorePopups: return g_settings.score_popups ? "on" : "off";
@@ -5735,6 +5748,7 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::HiResAudio: return "CHIP-EXACT HI-RES FM / ALIAS-FREE SAMPLES / STEREO";
     case I::KillTick: return "A SOFT TICK FOR EVERY ENEMY KILL (WIDESCREEN)";
     case I::Controls: return "REMAP KEYS AND PADS / TUNE YOUR STICKS";
+    case I::WeaponVariants: return "WIDESCREEN 300+ CUSTOM WEAPONS, POWER-UPS & TURRETS / OFF = CLASSIC ARSENAL (UNRANKED)";
     case I::VariantNotify: return "PICKUP TOAST NAMES THE VARIANT / PRESENTATION ONLY";
     case I::UpdateCheck: return "MAIN MENU SHOWS A NOTICE WHEN A NEW VERSION IS OUT";
     case I::ScorePopups: return "KILL STREAK METER";
@@ -6605,6 +6619,10 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         g_menu_input_tick = now;
         if (hidden) { InvalidateRect(wnd, nullptr, FALSE); return; }   // the first press only wakes the menu
         using S = stv::host::MenuSound;
+        const bool wasd_nav = !g_name_edit && !g_join_edit && g_password_prompt == PasswordPrompt::None &&
+                              g_remap < 0 && !g_char_select.is_open() && !g_companions_select.is_open() &&
+                              !g_ency.is_open() && !g_global_lb.is_open() && !g_compendium.is_open() &&
+                              !g_ach_browser.is_open();
         switch (wp) {
         case VK_UP: case VK_DOWN: if (!g_service_warning_open) g_menu_sfx.trigger(S::Move); break;
         case VK_LEFT: case VK_RIGHT: if (!g_service_warning_open) g_menu_sfx.trigger(S::Adjust); break;
@@ -6613,6 +6631,11 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         default:
             if (g_service_warning_open && (wp == VK_SPACE || wp == VK_BACK))
                 g_menu_sfx.trigger(wp == VK_SPACE ? S::Select : S::Back);
+            else if (wasd_nav && !g_service_warning_open) {
+                if (wp == 'W' || wp == 'S') g_menu_sfx.trigger(S::Move);
+                else if (wp == 'A' || wp == 'D') g_menu_sfx.trigger(S::Adjust);
+                else if (wp == VK_SPACE) g_menu_sfx.trigger(S::Select);
+            }
             break;
         }
     }
@@ -6629,12 +6652,12 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         }
     }
     if (g_menu && g_confirm != ConfirmAction::None) {
-        if (wp == VK_UP || wp == VK_LEFT) g_confirm_yes = false;
-        if (wp == VK_DOWN || wp == VK_RIGHT) g_confirm_yes = true;
-        if (wp == VK_ESCAPE || wp == VK_RETURN) {
+        if (wp == VK_UP || wp == VK_LEFT || wp == 'W' || wp == 'A') g_confirm_yes = false;
+        if (wp == VK_DOWN || wp == VK_RIGHT || wp == 'S' || wp == 'D') g_confirm_yes = true;
+        if (wp == VK_ESCAPE || wp == VK_RETURN || wp == VK_SPACE) {
             const ConfirmAction selected = g_confirm;
             g_confirm = ConfirmAction::None;
-            if (wp == VK_RETURN && g_confirm_yes) {
+            if ((wp == VK_RETURN || wp == VK_SPACE) && g_confirm_yes) {
                 if (selected == ConfirmAction::Quit) PostMessageW(wnd, WM_CLOSE, 0, 0);
                 if (selected == ConfirmAction::MainMenu) {
                     g_restart_requested = true; g_mode_menu = true; g_title_submenu = false;
@@ -6753,46 +6776,51 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
     }
     if (g_mode_menu) {
         constexpr int rows = stv::host::kMainMenuRows + 1;
-        if (wp == VK_UP || wp == VK_DOWN) {
-            g_mode_selection = (g_mode_selection + (wp == VK_UP ? rows - 1 : 1)) % rows;
+        const bool up = wp == VK_UP || wp == 'W';
+        const bool down = wp == VK_DOWN || wp == 'S';
+        const bool left = wp == VK_LEFT || wp == 'A';
+        const bool right = wp == VK_RIGHT || wp == 'D';
+        const bool accept = wp == VK_RETURN || wp == VK_SPACE;
+        if (up || down) {
+            g_mode_selection = (g_mode_selection + (up ? rows - 1 : 1)) % rows;
             if (g_mode_selection == stv::host::kQuickJoinRow && !quick_join_ready())   // greyed rows are skipped
-                g_mode_selection = (g_mode_selection + (wp == VK_UP ? rows - 1 : 1)) % rows;
+                g_mode_selection = (g_mode_selection + (up ? rows - 1 : 1)) % rows;
         }
-        if (g_mode_selection == 0 && (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_RETURN)) {
+        if (g_mode_selection == 0 && (left || right || accept)) {
             if (select_profile(!g_enhanced)) {
                 FILE* saved = nullptr;
                 if (!_wfopen_s(&saved, profile_path().c_str(), L"w") && saved) {
                     std::fputs(g_enhanced ? "enhanced" : "reference", saved); std::fclose(saved);
                 }
             }
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowExit) {
+        } else if (accept && g_mode_selection == stv::host::kRowExit) {
             g_confirm = ConfirmAction::Quit; g_confirm_yes = false;
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowCompendium) {
+        } else if (accept && g_mode_selection == stv::host::kRowCompendium) {
             g_compendium.open(g_achievements.profile());
             g_achievements.mark_viewed(g_compendium.selected());
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowEncyclopedia) {
+        } else if (accept && g_mode_selection == stv::host::kRowEncyclopedia) {
             g_ency.open(GetTickCount64());
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowAchievements) {
+        } else if (accept && g_mode_selection == stv::host::kRowAchievements) {
             g_ach_browser.open();
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowCharacter) {
+        } else if (accept && g_mode_selection == stv::host::kRowCharacter) {
             if (g_char_kills_dirty) { g_char_kills_dirty = false; save_preferences(); }
             g_char_select.open();
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowCompanions) {
+        } else if (accept && g_mode_selection == stv::host::kRowCompanions) {
             g_companions_select.open(g_settings.companions);
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kQuickJoinRow) {
+        } else if (accept && g_mode_selection == stv::host::kQuickJoinRow) {
             start_quick_join();
-        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowLeaderboards) {
+        } else if (accept && g_mode_selection == stv::host::kRowLeaderboards) {
             g_global_lb.open(stv::host::leaderboard_board_for(g_enhanced, g_settings.active_companion_count() > 0));
             g_global_lb.sync(g_lb_client, lb_now());
         }
-        else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowStart) {
+        else if (accept && g_mode_selection == stv::host::kRowStart) {
             // Non-factory Service settings: warn that the game is unranked (OK or Back).
             if (g_service_changed || (stv::host::service::ready(g_m.cmos) && !stv::host::non_default_adjustments(g_m.cmos).empty())) {
                 g_confirm = ConfirmAction::Unranked; g_confirm_yes = false;
             } else {
                 start_from_title();
             }
-        } else if (wp == VK_RETURN && (g_mode_selection == stv::host::kRowMultiplayer || g_mode_selection == stv::host::kRowOptions)) {
+        } else if (accept && (g_mode_selection == stv::host::kRowMultiplayer || g_mode_selection == stv::host::kRowOptions)) {
             g_mode_menu = false;
             g_title_submenu = true;
             g_host_mode.reset();
@@ -6870,10 +6898,10 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             else g_pad_controls = false;
             g_pad_router.suppress_until_neutral();
         } else if (!g_pad_capture) {
-            if (wp == VK_UP) g_pad_selection = (g_pad_selection + 9) % 10;
-            else if (wp == VK_DOWN) g_pad_selection = (g_pad_selection + 1) % 10;
-            else if (wp == VK_LEFT || wp == VK_RIGHT) g_pad_player = 1 - g_pad_player;
-            else if (wp == VK_RETURN) {
+            if (wp == VK_UP || wp == 'W') g_pad_selection = (g_pad_selection + 9) % 10;
+            else if (wp == VK_DOWN || wp == 'S') g_pad_selection = (g_pad_selection + 1) % 10;
+            else if (wp == VK_LEFT || wp == VK_RIGHT || wp == 'A' || wp == 'D') g_pad_player = 1 - g_pad_player;
+            else if (wp == VK_RETURN || wp == VK_SPACE) {
                 g_pad_capture = true;
                 g_pad_router.suppress_until_neutral();
             } else if (wp == VK_DELETE) {
@@ -6910,11 +6938,11 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         if (g_menu) {
             stv::host::PcMenuAction action;
             switch (wp) {
-            case VK_UP: action = stv::host::PcMenuAction::Up; break;
-            case VK_DOWN: action = stv::host::PcMenuAction::Down; break;
-            case VK_LEFT: action = stv::host::PcMenuAction::Left; break;
-            case VK_RIGHT: action = stv::host::PcMenuAction::Right; break;
-            case VK_RETURN: action = stv::host::PcMenuAction::Accept; break;
+            case VK_UP: case 'W': action = stv::host::PcMenuAction::Up; break;
+            case VK_DOWN: case 'S': action = stv::host::PcMenuAction::Down; break;
+            case VK_LEFT: case 'A': action = stv::host::PcMenuAction::Left; break;
+            case VK_RIGHT: case 'D': action = stv::host::PcMenuAction::Right; break;
+            case VK_RETURN: case VK_SPACE: action = stv::host::PcMenuAction::Accept; break;
             case VK_ESCAPE: action = stv::host::PcMenuAction::Back; break;
             default: return;
             }
@@ -7031,6 +7059,10 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::FrameRate: g_settings.unlocked_fps = !g_settings.unlocked_fps; break;
             case I::Vsync: g_settings.vsync = !g_settings.vsync; break;
             case I::ShowFps: g_settings.show_fps = !g_settings.show_fps; break;
+            case I::WeaponVariants:
+                g_settings.weapon_variants = !g_settings.weapon_variants;
+                sync_variant_state();
+                break;
             case I::VariantNotify: g_settings.variant_notify = !g_settings.variant_notify; break;
             case I::UpdateCheck: g_settings.update_check = !g_settings.update_check;
                 if (g_settings.update_check && !scripted_run()) g_update_check.start(); break;
@@ -7169,46 +7201,9 @@ void poll_pad_controls() {
             if (x.Gamepad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) state.buttons |= stv::host::PadLT;
             if (x.Gamepad.bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) state.buttons |= stv::host::PadRT;
         }
-        if (state.connected) {
-            // Stick directions are also bindable buttons (PC menu > Controller bindings).
-            state.buttons |= stv::host::stick_buttons(x.Gamepad.sThumbLX, x.Gamepad.sThumbLY, g_deadzone, false)
-                           | stv::host::stick_buttons(x.Gamepad.sThumbRX, x.Gamepad.sThumbRY, g_deadzone, true);
-        }
-        if (state.connected && !g_enhanced) {
-            state.move = std::uint8_t(stick_bits(x.Gamepad.sThumbLX, x.Gamepad.sThumbLY));
-            state.fire = std::uint8_t(stick_bits(x.Gamepad.sThumbRX, x.Gamepad.sThumbRY));
-        }
-        if (state.connected && g_enhanced) {
-            const double lx=x.Gamepad.sThumbLX, ly=-double(x.Gamepad.sThumbLY);
-            const double radius=std::hypot(lx,ly);
-            state.move=0;
-            if (radius>g_deadzone) {
-                const double strength=std::min(1.0,(radius-g_deadzone)/(32767.0-g_deadzone));
-                // Keep the direction true on screen with non-square arcade pixels.
-                const double nx=lx/stv::host::kPixelAspect;
-                const double scale=strength*127/std::hypot(nx,ly);
-                const int mx=int(std::lround(nx*scale)), my=int(std::lround(ly*scale));
-                state.motion=u16(u8(mx))|(u16(u8(my))<<8);
-                if(state.motion) {
-                    constexpr u8 directions[]={1,9,8,10,2,6,4,5};
-                    const int sector=int(std::lround(std::atan2(nx,-ly)*4/3.14159265358979323846));
-                    state.move=directions[(sector+8)%8];
-                }
-            }
-            const double sx=x.Gamepad.sThumbRX, sy=x.Gamepad.sThumbRY;
-            const double threshold=g_deadzone * (firing[slot] ? 0.82 : 1.0);
-            state.fire=0;
-            if (sx*sx + sy*sy > threshold*threshold) {
-                // Clockwise from up, corrected for the arcade pixel aspect.
-                const double angle=std::atan2(sx/stv::host::kPixelAspect,sy);
-                const double sectors=angle*(4.0/3.14159265358979323846);
-                const int sector=int(std::floor(sectors+0.5));
-                constexpr int bits[]={1,9,8,10,2,6,4,5};
-                state.fire=std::uint8_t(bits[(sector+8)%8]);
-                state.aim=std::uint8_t(32+std::lround((sectors-sector)*62));
-            }
-        }
-        firing[slot]=state.aim!=0;
+        stv::host::apply_analog_sticks(state, x.Gamepad.sThumbLX, x.Gamepad.sThumbLY,
+                                       x.Gamepad.sThumbRX, x.Gamepad.sThumbRY,
+                                       g_deadzone, g_enhanced, firing[slot], stv::host::kPixelAspect);
         now_connected[slot]=state.connected;
         // Pad touched: its family's prompts. Only a change of pad state counts, so a
         // held button or resting stick cannot fight keyboard input every frame.
@@ -7604,6 +7599,7 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             sync_menu_input(); InvalidateRect(wnd, nullptr, FALSE); return 0;
         }
         if (g_menu) {
+            if (g_remap >= 0 && (lp & (LPARAM(1) << 30))) return 0;
             if ((lp & (LPARAM(1) << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_SPACE || wp == VK_BACK)) return 0;
             handle_menu_key(wnd, wp);
             sync_menu_input();
@@ -7813,7 +7809,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     capture_menu_title(g_rom_path);
     g_menu_font_ready = g_menu_font.bind(g_m,[](u32 addr){return stv::gsp::rlong(g_m,addr);});
     g_enhanced = load_profile();
-    g_m.bonus_skip_enabled = true;
+    g_m.bonus_skip_enabled = g_enhanced;
     if (g_enhanced) {
         g_m.enhanced = true;
         g_m.set_wide(1024, 137);
@@ -7826,7 +7822,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     load_cmos();
     load_keys();
     g_pc = g_m.reset_vector();
-    g_proof.begin(g_enhanced, g_m.cmos); g_service_changed = false; g_boot_adjustments_valid = false;
+    g_proof.begin(g_enhanced, g_m.cmos); g_service_changed = false; g_variants_disabled_run = false; g_boot_adjustments_valid = false;
     log_startup_stage("ROM data and profile ready");
     if (!g_snd.load_roms(g_m.snd_u4, g_m.snd_u19, g_m.snd_u20, err)) {
         MessageBoxA(nullptr, ("The sound ROMs could not be imported:\n" + err).c_str(), "Smash T.V.", MB_ICONERROR);

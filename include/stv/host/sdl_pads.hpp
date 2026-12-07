@@ -171,9 +171,9 @@ private:
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 3855) sample.state.buttons |= PadLT;
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 3855) sample.state.buttons |= PadRT;
         sample.lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-        sample.ly = -int(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY));
+        sample.ly = std::clamp(-int(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY)), -32768, 32767);
         sample.rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
-        sample.ry = -int(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY));
+        sample.ry = std::clamp(-int(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)), -32768, 32767);
         return sample;
     }
 
@@ -189,9 +189,9 @@ private:
         const int count = SDL_GetNumJoystickButtons(joystick);
         const auto axis = [&](int index) { return index < axes ? int(SDL_GetJoystickAxis(joystick, index)) : 0; };
         sample.lx = axis(0);
-        sample.ly = -axis(1);
+        sample.ly = std::clamp(-axis(1), -32768, 32767);
         const int right = axes >= 5 ? 3 : 2;
-        if (axes >= 4) { sample.rx = axis(right); sample.ry = -axis(right + 1); }
+        if (axes >= 4) { sample.rx = axis(right); sample.ry = std::clamp(-axis(right + 1), -32768, 32767); }
         constexpr std::uint32_t xbox[] = {PadA, PadB, PadX, PadY, PadLB, PadRB, PadBack, PadStart, PadL3, PadR3};
         constexpr std::uint32_t usb[] = {PadA, PadB, PadX, PadY, PadLB, PadRB, PadLT, PadRT,
                                          PadBack, PadStart, PadL3, PadR3};

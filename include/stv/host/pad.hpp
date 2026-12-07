@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 
 namespace stv::host {
@@ -27,6 +29,27 @@ inline std::uint32_t stick_buttons(int x, int y, int deadzone, bool right) {
     if (ax*10000 > ay*4142) bits |= x < 0 ? base << 2 : base << 3;
     return bits;
 }
+// Opposed keys or overlapping device bindings cannot close both
+// contacts on the same axis of one cabinet stick.
+inline std::uint16_t arcade_contacts(std::uint16_t bits) {
+    if ((bits & 3) == 3) bits &= std::uint16_t(~3);
+    if ((bits & 12) == 12) bits &= std::uint16_t(~12);
+    return bits;
+}
+// 8-way digital stick with circular dead zone; returns bits up/down/left/right (1/2/4/8).
+inline std::uint16_t stick_bits(int x, int y, int deadzone) {
+    const long long lx = x, ly = y, dz = deadzone;
+    if (lx * lx + ly * ly <= dz * dz) return 0;
+    const int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    // Nearest of eight equal sectors. tan(22.5 degrees) separates an axis
+    // from its adjacent diagonal. Throw outside the dead zone is digital.
+    constexpr double boundary = 0.414213562373095;
+    const std::uint16_t horizontal = x < 0 ? 4 : 8;
+    const std::uint16_t vertical = y < 0 ? 2 : 1;
+    if (ax < ay * boundary) return vertical;
+    if (ay < ax * boundary) return horizontal;
+    return horizontal | vertical;
+}
 struct PadSnapshot {
     bool connected=false;
     std::uint32_t buttons=0;
@@ -35,6 +58,61 @@ struct PadSnapshot {
     std::uint16_t motion=0;
     bool neutral() const { return buttons==0 && move==0 && fire==0; }
 };
+// Shared twin-stick analog/digital conversion for both Windows and Linux hosts.
+// x right positive, y up positive. Updates state.buttons (virtual stick buttons),
+// state.move, state.fire, state.motion, state.aim, and firing hysteresis.
+inline void apply_analog_sticks(PadSnapshot& state, int lx_raw, int ly_raw, int rx_raw, int ry_raw,
+                                int deadzone, bool enhanced, bool& firing, double pixel_aspect = 5.0 / 6.0) {
+    if (!state.connected) {
+        firing = false;
+        return;
+    }
+    const int clx = std::clamp(lx_raw, -32768, 32767);
+    const int cly = std::clamp(ly_raw, -32768, 32767);
+    const int crx = std::clamp(rx_raw, -32768, 32767);
+    const int cry = std::clamp(ry_raw, -32768, 32767);
+    state.buttons |= stick_buttons(clx, cly, deadzone, false)
+                   | stick_buttons(crx, cry, deadzone, true);
+    if (!enhanced) {
+        state.move = std::uint8_t(stick_bits(clx, cly, deadzone));
+        state.fire = std::uint8_t(stick_bits(crx, cry, deadzone));
+        state.motion = 0;
+        state.aim = 0;
+        firing = false;
+        return;
+    }
+    const double lx = double(clx), ly = -double(cly);
+    const double radius = std::hypot(lx, ly);
+    state.move = 0;
+    state.motion = 0;
+    if (radius > deadzone) {
+        const double strength = std::min(1.0, (radius - deadzone) / (32767.0 - deadzone));
+        // Keep the direction true on screen with non-square arcade pixels.
+        const double nx = lx / pixel_aspect;
+        const double scale = strength * 127.0 / std::hypot(nx, ly);
+        const int mx = int(std::lround(nx * scale)), my = int(std::lround(ly * scale));
+        state.motion = std::uint16_t(std::uint8_t(mx)) | (std::uint16_t(std::uint8_t(my)) << 8);
+        if (state.motion) {
+            constexpr std::uint8_t directions[] = {1, 9, 8, 10, 2, 6, 4, 5};
+            const int sector = int(std::lround(std::atan2(nx, -ly) * 4.0 / 3.14159265358979323846));
+            state.move = directions[(sector + 8) % 8];
+        }
+    }
+    const double sx = double(crx), sy = double(cry);
+    const double threshold = deadzone * (firing ? 0.82 : 1.0);
+    state.fire = 0;
+    state.aim = 0;
+    if (sx * sx + sy * sy > threshold * threshold) {
+        // Clockwise from up, corrected for the arcade pixel aspect.
+        const double angle = std::atan2(sx / pixel_aspect, sy);
+        const double sectors = angle * (4.0 / 3.14159265358979323846);
+        const int sector = int(std::floor(sectors + 0.5));
+        constexpr int bits[] = {1, 9, 8, 10, 2, 6, 4, 5};
+        state.fire = std::uint8_t(bits[(sector + 8) % 8]);
+        state.aim = std::uint8_t(32 + std::lround((sectors - sector) * 62.0));
+    }
+    firing = state.aim != 0;
+}
 // A held confirm input must not become an automatic continue on a life/state
 // transition. Arm only on a fresh press while start/join/continue is eligible.
 class ConfirmStartRouter {

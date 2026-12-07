@@ -62,6 +62,8 @@ HOST_HEADERS_EXPLICIT = [
     "include/stv/host/outfits.hpp",
     "include/stv/host/character_calls.hpp",
     "include/stv/host/bonus_skip.hpp",
+    "include/stv/host/drop_player.hpp",
+    "include/stv/host/scale.hpp",
     "src/gsp/sprite_shadows.hpp",
     "src/snd/ym_chip.hpp",
 ]
@@ -103,9 +105,11 @@ Quick Start
 Controls (SDL3 player)
 ----------------------
 - Move: W/A/S/D or Left Stick (P2: I/J/K/L or Pad 2)
-- Fire: Arrow Keys or Right Stick (P2: Numpad 8/4/2/6 or Pad 2)
-- Coin: 5 (P1) / 6 (P2)   |   Start: 1 (P1) / 2 (P2)
-- Fullscreen: F11         |   Pause/Quit: Esc (or Pad Menu)
+- Fire: Arrow Keys or Right Stick (P2: Numpad 8/4/5/6 or Pad 2)
+- Coin: 5 (P1) / 6 (P2)   |   Start: 1 (P1) / 2 (P2) / Pad A
+- Fullscreen: F11 / Alt+Enter   |   Pause: Esc / F1 / P / Pad Start (Q / Pad A quits while paused)
+- Service / Operator Menu: F2 (Test) / 9 (Service Credit)
+- Options: --swap-pads, --deadzone=4000..24000, or custom keys.cfg in your data folder
 
 Notes
 -----
@@ -304,7 +308,7 @@ def package(out_dir: Path, version: str):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--version", default="1.0.16")
+    parser.add_argument("--version", default="1.0.17")
     args = parser.parse_args()
     archive_path, audit_path = package(args.out_dir, args.version)
     print(archive_path)
