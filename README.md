@@ -53,14 +53,14 @@ Launcher catalogs and release pages can take time to sync, so check that you hav
 
 Windows x64: extract the release ZIP, then use Easy Setup in RecompLauncher or run `SmashTV.exe` and pick your L8 ROM ZIP. Merged, non-merged and split sets work under any file name. Later releases rebuild in place from the ROM copy kept by your first setup.
 
-Linux x64 (SDL3): extract the `Linux-x64.tar.gz` release archive and run `./SmashTV --rom=/path/to/smashtv.zip` (or run `./SmashTV` directly / use Easy Setup in RecompLauncher). Requires a C++20 compiler (`g++` or `clang++`), `python3`, and SDL3 development headers (`libsdl3-dev` on Ubuntu/Debian, `SDL3-devel` on Fedora, `sdl3` on Arch/SteamOS). Runs the full translated L8 game (Classic 4:3 and Widescreen 16:9 with all 325 weapons/turrets, companions and achievements); Windows-only DXR ray tracing, EOS online rooms and Win32 TV-studio menus are not included in the SDL3 build.
+Linux x64 (SDL3): extract the `Linux-x64.tar.gz` release archive and run `./SmashTV --rom=/path/to/smashtv.zip` (or run `./SmashTV` directly / use Easy Setup in RecompLauncher). Requires only a C++20 compiler (GCC 10+ or Clang 12+) and Python 3.8+ (`sudo apt install g++ python3`, `sudo dnf install gcc-c++ python3`, `sudo pacman -S base-devel python`, `sudo zypper install gcc-c++ python3`). SDL3 is bundled for x86_64 glibc 2.29+ distributions (Ubuntu 20.04+, Debian 11+, Fedora, RHEL/Rocky 9, Arch, openSUSE, SteamOS), so no SDL3 package is needed; musl systems such as Alpine use the system `sdl3-dev` instead. Runs the full translated L8 game (Classic 4:3 and Widescreen 16:9 with all 325 weapons/turrets, companions and achievements); Windows-only DXR ray tracing, EOS online rooms and Win32 TV-studio menus are not included in the SDL3 build.
 
 **Portable mode:** put an empty `portable.txt` next to `SmashTV.exe` / `SmashTV` (or pass `--portable`). Everything then lives in a `data` folder beside the launcher. Don't use it under Program Files.
 
 ## Build from source
 
 - **Windows:** `.\build.ps1 -Mode MSVC -Rom "C:\path\to\your-L8.zip"` with Visual Studio C++ tools, Windows SDK, CMake, Ninja and Python. Source-only checkouts also need the pinned [graphics dependencies](tools/release/graphics-files.json), the EOS C SDK 1.19.2.1 in `build/dependencies/eos/1.19.2.1/SDK` with `build/dependencies/eos/eos-client.ini`, and SDL3 3.2.24 in `build/platform-sdk/SDL3-3.2.24` (or `SDL3_DIR`) for gamepads; without it the build uses XInput only.
-- **Linux:** `bash build-player.sh /path/to/your-L8.zip` with CMake, a C++20 compiler (`g++` or `clang++`), Python 3.11+ and SDL3 3.2+ (`libsdl3-dev` / `SDL3-devel` / `sdl3`).
+- **Linux:** `bash build-player.sh /path/to/your-L8.zip` with CMake, a C++20 compiler (`g++` or `clang++`), Python 3.8+ and SDL3 3.2+ (the distribution package, or the portable copy built by `docker run --rm -v "$PWD:/src" -w /src ubuntu:20.04 bash tools/release/linux_sdl3/build_sdl3.sh`, which CMake finds automatically).
 
 ## Credits and license
 

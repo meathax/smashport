@@ -77,7 +77,7 @@ from that donor. This remains a private build, not a redistribution approval.
 
 ## SDL3 and Recomp Achievements
 
-The SDL player and Windows gamepad backend (bundled as SDL3.dll) use SDL3 under its zlib
+The ROM-free Linux x64 kit bundles SDL3 3.2.24 headers and `libSDL3.so.0` in `kit/third_party/SDL3-linux-x64/` (with `LICENSE.txt` and `BUILDINFO.json` recording the pinned source SHA-256 and build options), built by `tools/release/linux_sdl3/build_sdl3.sh` on an Ubuntu 20.04 baseline; desktop backends (X11, Wayland, libdecor, ALSA, PulseAudio, D-Bus, udev) are loaded from the user's system at run time and are not redistributed. The SDL player and Windows gamepad backend (bundled as SDL3.dll) use SDL3 under its zlib
 license. Recomp Achievements is pinned in
 `third_party/recomp_achievements/UPSTREAM.txt`. That directory retains the
 SDK license and the notices for its cJSON and rcheevos dependencies.

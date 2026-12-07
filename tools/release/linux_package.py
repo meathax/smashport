@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "recomplauncher.json"
 SCHEMA = ROOT / "tools/release/recomplauncher.schema.json"
 VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$")
+DEFAULT_SDL3 = ROOT / "build/platform-sdk/linux-x64/SDL3-3.2.24"
 
 GENERATOR_FILES = [
     "tools/player/prepare.py",
@@ -68,10 +69,22 @@ HOST_HEADERS_EXPLICIT = [
     "src/snd/ym_chip.hpp",
 ]
 
-LAUNCHER_SCRIPT = """#!/usr/bin/env bash
-set -euo pipefail
-ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-exec "${PYTHON:-python3}" "$ROOT/kit/player_setup_linux.py" "$@"
+LAUNCHER_SCRIPT = """#!/bin/sh
+# POSIX sh (not bash) so minimal distributions such as Alpine work too.
+set -eu
+SELF=$(readlink -f -- "$0" 2>/dev/null || printf '%s' "$0")
+ROOT=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+if [ -n "${PYTHON:-}" ]; then
+    exec "$PYTHON" "$ROOT/kit/player_setup_linux.py" "$@"
+fi
+for candidate in python3 python3.13 python3.12 python3.11 python3.10 python3.9 python3.8 python; do
+    if command -v "$candidate" >/dev/null 2>&1 &&
+       "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2>/dev/null; then
+        exec "$candidate" "$ROOT/kit/player_setup_linux.py" "$@"
+    fi
+done
+echo "Smash T.V. setup needs Python 3.8 or newer (python3). Install it with your package manager." >&2
+exit 69
 """
 
 README_LINUX = """Smash T.V. Enhanced - Linux x64 (ROM-free setup package)
@@ -84,12 +97,21 @@ programs to native C++, and builds a private native SmashTV binary locally.
 
 Prerequisites
 -------------
-- Python 3.11+
-- C++20 compiler (g++ or clang++) and C compiler (gcc or clang)
-- SDL3 development package (>= 3.2):
-    Ubuntu/Debian:  sudo apt install build-essential python3 libsdl3-dev pkg-config
-    Fedora:         sudo dnf install gcc-c++ python3 SDL3-devel pkgconf-pkg-config
-    Arch/SteamOS:   sudo pacman -S base-devel python sdl3 pkgconf
+- Python 3.8+
+- C++20 compiler (GCC 10+ or Clang 12+) and C compiler; newer versioned
+  compilers such as g++-12 are picked up automatically on older distributions:
+    Ubuntu/Debian/Mint/Pop!_OS:  sudo apt install g++ python3
+    Fedora/RHEL/Rocky/Alma:      sudo dnf install gcc-c++ python3
+    Arch/Manjaro/EndeavourOS:    sudo pacman -S --needed base-devel python
+    openSUSE:                    sudo zypper install gcc-c++ python3
+- SDL3 is NOT required: the package bundles SDL3 3.2 (zlib license) for x86_64
+  glibc 2.29+ systems (Ubuntu 20.04+, Debian 11+, Fedora 32+, RHEL 9, Arch,
+  openSUSE, SteamOS and similar). X11, Wayland, PipeWire/PulseAudio/ALSA and
+  gamepads are detected at run time.
+- Musl-based systems (Alpine, Void musl) and non-x86_64 machines use the
+  system SDL3 3.2+ development package instead (e.g. apk add sdl3-dev).
+  Set STV_SDL=system to prefer the system SDL3 anywhere, or STV_SDL=bundled
+  to require the bundled one.
 
 Quick Start
 -----------
@@ -191,7 +213,7 @@ def linux_profile_for(version: str) -> dict:
     return profile
 
 
-def collect_kit_files() -> dict[str, bytes]:
+def collect_kit_files(sdl3_dir: Path | None) -> dict[str, bytes]:
     kit: dict[str, bytes] = {}
 
     def add_file(rel_dst: str, src: Path):
@@ -238,6 +260,22 @@ def collect_kit_files() -> dict[str, bytes]:
     add_file("licenses/PressStart2P-OFL.txt", ROOT / "third_party/fonts/pressstart2p/OFL.txt")
     add_file("licenses/THIRD_PARTY_NOTICES.md", ROOT / "THIRD_PARTY_NOTICES.md")
 
+    # Bundled SDL3 (headers + glibc 2.31 shared library) so users need no SDL3 package.
+    if sdl3_dir is not None:
+        info = json.loads((sdl3_dir / "BUILDINFO.json").read_bytes())
+        # The real file, not the libSDL3.so.0 symlink (unreadable from Windows checkouts).
+        library = max(p for p in (sdl3_dir / "lib").glob("libSDL3.so.0.*") if p.is_file() and not p.is_symlink())
+        if digest(library.read_bytes()) != info["library_sha256"]:
+            raise ValueError(f"Bundled SDL3 library does not match {sdl3_dir / 'BUILDINFO.json'}")
+        bundle = "third_party/SDL3-linux-x64"
+        add_file(f"{bundle}/lib/libSDL3.so.0", library)
+        add_file(f"{bundle}/BUILDINFO.json", sdl3_dir / "BUILDINFO.json")
+        add_file(f"{bundle}/LICENSE.txt", sdl3_dir / "LICENSE.txt")
+        add_file("licenses/SDL3.txt", sdl3_dir / "LICENSE.txt")
+        for src in sorted((sdl3_dir / "include/SDL3").iterdir()):
+            if src.is_file() and src.suffix == ".h":
+                add_file(f"{bundle}/include/SDL3/{src.name}", src)
+
     # Sanity audit: ensure no ROM or ROM-derived files ever enter the kit.
     forbidden = ("generated/private", "smashtv.zip", "selected-l8.zip", "l8_chunk_", "l8_dispatch", "snd_code.cpp", "original/")
     for path in kit:
@@ -249,7 +287,7 @@ def collect_kit_files() -> dict[str, bytes]:
     return kit
 
 
-def package(out_dir: Path, version: str):
+def package(out_dir: Path, version: str, sdl3_dir: Path | None = DEFAULT_SDL3):
     out_dir = out_dir.resolve()
     if out_dir.is_relative_to(ROOT):
         raise ValueError("Linux release package output must be outside the checkout")
@@ -262,7 +300,7 @@ def package(out_dir: Path, version: str):
 
     profile = json.dumps(linux_profile_for(version), indent=2, ensure_ascii=True) + "\n"
     notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_bytes()
-    kit_files = collect_kit_files()
+    kit_files = collect_kit_files(sdl3_dir)
 
     members: list[tuple[str, bytes, int]] = [
         ("SmashTV", LAUNCHER_SCRIPT.encode("utf-8"), 0o755),
@@ -296,6 +334,7 @@ def package(out_dir: Path, version: str):
         "archive_sha256": digest(destination.read_bytes()),
         "archive_bytes": destination.stat().st_size,
         "version": version,
+        "bundled_sdl3": None if sdl3_dir is None else json.loads((sdl3_dir / "BUILDINFO.json").read_bytes()),
         "file_count": len(inventory),
         "files": inventory,
         "scope": "Clean ROM-free Linux setup kit and metadata only; no ROM, ROM-derived executable, cache, art or game data",
@@ -309,8 +348,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--version", default="1.0.17")
+    parser.add_argument("--sdl3-dir", type=Path, default=DEFAULT_SDL3,
+                        help="Output of tools/release/linux_sdl3/build_sdl3.sh")
+    parser.add_argument("--no-bundled-sdl", action="store_true",
+                        help="Development only: users then need a system SDL3 3.2+ package")
     args = parser.parse_args()
-    archive_path, audit_path = package(args.out_dir, args.version)
+    sdl3_dir = None if args.no_bundled_sdl else args.sdl3_dir.resolve()
+    if sdl3_dir is not None and not (sdl3_dir / "BUILDINFO.json").is_file():
+        parser.error(f"{sdl3_dir} has no bundled SDL3 build; run tools/release/linux_sdl3/build_sdl3.sh")
+    archive_path, audit_path = package(args.out_dir, args.version, sdl3_dir)
     print(archive_path)
     print(audit_path)
 

@@ -24,7 +24,16 @@
     "sdk_archive_sha256": "4c9726c93653366df4fb2bc00aa5b21ee839659782711c226137fc3fdee2374a",
     "sdk_path": "build/platform-sdk/SDL3-3.2.24",
     "dll_sha256": "2b026f93eb4077f94dba99be291fcc0a25c383e36448568ded02755c0c8e94c2",
-    "license": "Zlib"
+    "license": "Zlib",
+    "linux_x64_kit": {
+      "status": "Bundled in the ROM-free Linux kit so end users need no SDL3 package; video, audio and gamepad for the SDL player. STV_SDL=system selects a distribution SDL3 3.2+ instead (automatic on musl/non-x86_64).",
+      "source": "https://github.com/libsdl-org/SDL/releases/download/release-3.2.24/SDL3-3.2.24.tar.gz",
+      "source_sha256": "81cc0fc17e5bf2c1754eeca9af9c47a76789ac5efdd165b3b91cbbe4b90bfb76",
+      "libdecor_headers": "libdecor 0.2.2, sha256 40a1d8be07d8b1f66e8fb98a1f4a84549ca6bf992407198a5055952be80a8525",
+      "build": "tools/release/linux_sdl3/build_sdl3.sh in ubuntu:20.04; all desktop backends dlopen-loaded",
+      "sdk_path": "build/platform-sdk/linux-x64/SDL3-3.2.24 (BUILDINFO.json records the library SHA-256; rebuilds are not bit-reproducible)",
+      "max_glibc_symbol": "GLIBC_2.29"
+    }
   },
   "observed_tools": {
     "python": "3.14.6 (main, Jul 31 2026, 07:41:16)  [MINGW GCC UCRT 16.1.0 64 bit (AMD64)]",

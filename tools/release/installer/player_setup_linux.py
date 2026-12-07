@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shlex
 import shutil
 import subprocess
@@ -95,31 +96,177 @@ def parallel_map(function, items, workers):
     return results
 
 
+# SDL3 shared library + headers shipped in the kit (zlib license), built on a
+# glibc 2.31 baseline by tools/release/linux_sdl3/build_sdl3.sh. The built
+# player loads it from its own folder, so no SDL3 package is needed.
+BUNDLED_SDL = KIT / "third_party/SDL3-linux-x64"
+
+# Packages for a compiler toolchain, by /etc/os-release ID or ID_LIKE.
+TOOLCHAIN_HINTS = {
+    "debian": "sudo apt install g++ python3",
+    "ubuntu": "sudo apt install g++ python3",
+    "fedora": "sudo dnf install gcc-c++ python3",
+    "rhel": "sudo dnf install gcc-c++ python3",
+    "arch": "sudo pacman -S --needed base-devel python",
+    "suse": "sudo zypper install gcc-c++ python3",
+    "opensuse": "sudo zypper install gcc-c++ python3",
+    "alpine": "sudo apk add build-base python3 sdl3-dev",
+    "void": "sudo xbps-install base-devel python3",
+    "gentoo": "sudo emerge sys-devel/gcc dev-lang/python",
+    "solus": "sudo eopkg install -c system.devel",
+    "nixos": "nix-shell -p gcc python3 sdl3",
+}
+SDL_HINTS = {
+    "debian": "sudo apt install libsdl3-dev pkg-config",
+    "ubuntu": "sudo apt install libsdl3-dev pkg-config",
+    "fedora": "sudo dnf install SDL3-devel pkgconf-pkg-config",
+    "rhel": "sudo dnf install SDL3-devel pkgconf-pkg-config",
+    "arch": "sudo pacman -S --needed sdl3 pkgconf",
+    "suse": "sudo zypper install SDL3-devel pkg-config",
+    "opensuse": "sudo zypper install SDL3-devel pkg-config",
+    "alpine": "sudo apk add sdl3-dev pkgconf",
+    "void": "sudo xbps-install SDL3-devel pkg-config",
+    "nixos": "nix-shell -p sdl3 pkg-config",
+}
+
+# Must accept the C++20 the host and translated sources use.
+CXX20_PROBE = """#include <bit>
+#include <charconv>
+#include <span>
+#include <string>
+int main() { std::string s = "--rom=x"; std::span<char> v(s.data(), s.size());
+  return s.starts_with("--") && std::popcount(unsigned(v.size())) ? 0 : 1; }
+"""
+
+
+def os_release():
+    for path in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            rows = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        info = {}
+        for row in rows:
+            key, sep, value = row.partition("=")
+            if sep:
+                info[key.strip()] = value.strip().strip('"')
+        return info
+    return {}
+
+
+def install_hint(table):
+    info = os_release()
+    for key in [info.get("ID", ""), *info.get("ID_LIKE", "").split()]:
+        if key in table:
+            return table[key]
+    return None
+
+
+def compiler_candidates(env_name, names, versioned):
+    seen = []
+    chosen = os.environ.get(env_name)
+    if chosen:
+        return [chosen]
+    for name in [*names, *versioned]:
+        path = shutil.which(name)
+        if path and path not in seen:
+            seen.append(path)
+    return seen
+
+
+def accepts_cxx20(cxx):
+    with tempfile.TemporaryDirectory() as scratch:
+        probe = Path(scratch) / "cxx20_probe.cpp"
+        probe.write_text(CXX20_PROBE, encoding="utf-8")
+        try:
+            result = subprocess.run([cxx, "-std=c++20", "-fsyntax-only", str(probe)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            return False
+    return result.returncode == 0
+
+
 def find_compilers():
-    cxx = os.environ.get("CXX") or shutil.which("g++") or shutil.which("clang++") or shutil.which("c++")
-    cc = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
+    """Pick a C++20-capable C++ compiler (newer versioned ones on older distros) and a C compiler."""
+    versions = range(20, 9, -1)
+    cxx_list = compiler_candidates("CXX", ["g++", "clang++", "c++"],
+                                   [f"g++-{v}" for v in versions] + [f"clang++-{v}" for v in versions])
+    cxx = next((c for c in cxx_list if accepts_cxx20(c)), None)
+    cc_list = compiler_candidates("CC", ["gcc", "clang", "cc"], [])
+    cc = cc_list[0] if cc_list else None
+    if cxx and not os.environ.get("CC"):
+        # Pair the C compiler with the chosen C++ compiler when one exists (g++-12 -> gcc-12).
+        name = Path(cxx).name
+        partner = shutil.which(name.replace("clang++", "clang").replace("g++", "gcc").replace("c++", "cc"))
+        cc = partner or cc
     if not cxx or not cc:
+        found = ", ".join(cxx_list) or "none"
+        hint = install_hint(TOOLCHAIN_HINTS) or "install GCC 10+ or Clang 12+ with your package manager"
         raise RuntimeError(
-            "A C++20 compiler (g++ or clang++) and C compiler (gcc or clang) are required to build "
-            "Smash T.V. from your ROM. Install build-essential / gcc-c++ / base-devel and retry."
+            "A C++20 compiler (GCC 10+ or Clang 12+) and a C compiler are required to build Smash T.V. "
+            f"from your ROM (C++ compilers found: {found}). Try: {hint}"
         )
     return cc, cxx
 
 
-def find_sdl3_flags():
-    pkg = shutil.which("pkg-config")
+def bundled_sdl_status():
+    """Return (usable, reason) for the kit's own SDL3 build on this machine."""
+    library = BUNDLED_SDL / "lib/libSDL3.so.0"
+    if not library.is_file() or not (BUNDLED_SDL / "include/SDL3/SDL.h").is_file():
+        return False, "this kit has no bundled SDL3"
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        return False, f"the bundled SDL3 is x86_64 only (this machine is {platform.machine()})"
+    libc, version = platform.libc_ver()
+    if libc != "glibc":
+        return False, "the bundled SDL3 needs glibc (this system uses another C library, e.g. musl)"
+    try:
+        needed = json.loads((BUNDLED_SDL / "BUILDINFO.json").read_bytes())["max_glibc_symbol"]
+        need = tuple(int(p) for p in needed.split("_", 1)[1].split("."))
+        have = tuple(int(p) for p in version.split(".")[:2])
+        if have < need:
+            return False, f"the bundled SDL3 needs glibc {needed[6:]} or newer (this system has {version})"
+    except (OSError, KeyError, ValueError, IndexError):
+        pass
+    return True, ""
+
+
+def system_sdl3_flags():
+    pkg = shutil.which("pkg-config") or shutil.which("pkgconf")
     if pkg:
+        ok = subprocess.run([pkg, "--atleast-version=3.2", "sdl3"], capture_output=True).returncode == 0
         cflags = subprocess.run([pkg, "--cflags", "sdl3"], capture_output=True, text=True)
         libs = subprocess.run([pkg, "--libs", "sdl3"], capture_output=True, text=True)
-        if cflags.returncode == 0 and libs.returncode == 0:
+        if ok and cflags.returncode == 0 and libs.returncode == 0:
             return shlex.split(cflags.stdout), shlex.split(libs.stdout)
     for prefix in ("/usr", "/usr/local"):
         if (Path(prefix) / "include/SDL3/SDL.h").is_file():
             return ([f"-I{prefix}/include"] if prefix != "/usr" else []), ["-lSDL3"]
-    raise RuntimeError(
-        "SDL3 development headers (SDL3 >= 3.2) were not found. "
-        "Install libsdl3-dev (Ubuntu/Debian), sdl3-devel (Fedora), or sdl3 (Arch) and retry."
-    )
+    return None
+
+
+def find_sdl3():
+    """Return (cflags, link args, files to place beside the player, description).
+
+    STV_SDL=auto (default) uses the bundled SDL3 and falls back to the system
+    package where the bundled build cannot run; STV_SDL=system or =bundled forces one.
+    """
+    choice = os.environ.get("STV_SDL", "auto").strip().lower() or "auto"
+    if choice not in ("auto", "bundled", "system"):
+        raise RuntimeError(f"STV_SDL must be auto, bundled or system (got {choice!r})")
+    usable, reason = bundled_sdl_status()
+    if choice != "system" and usable:
+        library = BUNDLED_SDL / "lib/libSDL3.so.0"
+        # Literal $ORIGIN (no shell): the player finds libSDL3.so.0 in its own folder.
+        return ([f"-I{BUNDLED_SDL / 'include'}"], [str(library), "-Wl,-rpath,$ORIGIN"],
+                [library], "bundled SDL3")
+    if choice == "bundled":
+        raise RuntimeError(f"STV_SDL=bundled was requested but {reason}.")
+    system = system_sdl3_flags()
+    if system:
+        return system[0], system[1], [], "system SDL3"
+    why = f"{reason[0].upper()}{reason[1:]}, and " if reason and choice == "auto" else ""
+    hint = install_hint(SDL_HINTS) or "install the SDL3 development package (3.2 or newer)"
+    raise RuntimeError(f"{why}SDL3 3.2+ development files were not found. Try: {hint}")
 
 
 def default_data_dir(portable=False):
@@ -159,7 +306,9 @@ def pick_rom_interactive():
 
 def compile_player(rom, work, log_file):
     cc, cxx = find_compilers()
-    sdl_cflags, sdl_libs = find_sdl3_flags()
+    sdl_cflags, sdl_libs, sdl_runtime, sdl_name = find_sdl3()
+    log_file.write(f"Compilers: {cc} / {cxx}; using {sdl_name}\n")
+    log_file.flush()
 
     def run_logged(cmd):
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -220,6 +369,8 @@ def compile_player(rom, work, log_file):
     exe = work / "SmashTV"
     run_logged([cxx, *[str(o) for o in objects], *sdl_libs, "-lpthread", "-o", str(exe)])
     os.chmod(exe, 0o755)
+    for runtime in sdl_runtime:
+        shutil.copyfile(runtime, work / runtime.name)
     return exe, cache
 
 
@@ -244,6 +395,9 @@ def load_valid_player(state, kit_identity):
             return None, rom, "stale"
         if digest(exe) != saved["exe"]:
             return None, rom, "corrupt"
+        for name, expected in saved.get("runtime", {}).items():
+            if not (folder / name).is_file() or digest(folder / name) != expected:
+                return None, rom, "corrupt"
         return exe, rom, "ok"
     except (OSError, KeyError, ValueError):
         return None, None, None
@@ -264,7 +418,9 @@ def build_into_state(rom, state, logs_dir, kit_identity):
             exe, cached_rom = compile_player(rom.resolve(), target, log_file)
             shutil.rmtree(target / "generated", ignore_errors=True)
             shutil.rmtree(target / "obj", ignore_errors=True)
-            record = dict(kit=kit_identity, generation=generation, exe=digest(exe), rom=digest(cached_rom))
+            runtime = {p.name: digest(p) for p in target.glob("*.so*")}
+            record = dict(kit=kit_identity, generation=generation, exe=digest(exe), rom=digest(cached_rom),
+                          runtime=runtime)
             (temp / "player.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             target.rename(state / generation)
             os.replace(temp / "player.json", marker)
@@ -307,7 +463,7 @@ def main():
         if not args.data:
             print("Usage: SmashTV --play --data=<dir>", file=sys.stderr)
             return 64
-        if status == "stale" and rom is not None:
+        if status in ("stale", "corrupt") and rom is not None:
             try:
                 exe, rom = build_into_state(rom, state, logs_dir, kit_identity)
                 status = "ok"
@@ -319,7 +475,7 @@ def main():
             return 66
     else:
         if args.rom or status != "ok":
-            selected_rom = args.rom if args.rom else (rom if status == "stale" else pick_rom_interactive())
+            selected_rom = args.rom if args.rom else (rom if status in ("stale", "corrupt") else pick_rom_interactive())
             if not selected_rom:
                 print("No retail L8 ROM ZIP selected.", file=sys.stderr)
                 return 64

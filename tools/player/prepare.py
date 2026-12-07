@@ -21,8 +21,12 @@ from decode import Decoder
 
 
 def digest(path):
+    # Chunked rather than hashlib.file_digest so Python 3.8+ Linux hosts work.
+    hasher = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            hasher.update(block)
+    return hasher.hexdigest()
 
 
 def read_chips(selected):
