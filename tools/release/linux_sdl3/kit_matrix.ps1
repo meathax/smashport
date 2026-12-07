@@ -32,7 +32,9 @@ $pkg = (Resolve-Path $Package).Path
 $rom = (Resolve-Path $Rom).Path
 $smoke = (Resolve-Path (Join-Path $PSScriptRoot 'kit_smoke.sh')).Path
 New-Item -ItemType Directory -Force $LogDirectory | Out-Null
-$images = if ($Only) { $Only } else { $matrix.Keys }
+$images = if ($Only) { $Only -split ',' | Where-Object { $_ } } else { $matrix.Keys }
+$unknown = @($images | Where-Object { -not $matrix.Contains($_) })
+if ($unknown) { throw "Unknown image(s): $($unknown -join ', '). Known: $($matrix.Keys -join ', ')" }
 $running = @()
 $results = [ordered]@{}
 foreach ($image in $images) {
