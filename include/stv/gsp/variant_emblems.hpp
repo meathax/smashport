@@ -1,14 +1,17 @@
 #pragma once
-// Variant pickup emblems: original 12x11 port art (tools/variant_icons/emblems.py), no game data.
-// At draw time each emblem replaces the inner box (columns 2-13, rows 3-13) of the retail 19x19 pickup
-// icon; the frame, backing pen and palette come from the player's imported ROM.
+// Variant pickup emblems: original 14x13 port art (tools/variant_catalog/icons.py), no game data.
+// At draw time each emblem replaces the face (columns 1-14, rows 2-14) of the retail 19x19 pickup icon:
+// the retail backing (columns 2-13, rows 3-13) plus its inner bevel, so the art is as large as the frame
+// allows. The outer frame, stripes, backing pen and palette come from the player's imported ROM.
 #include "stv/gsp/variants.hpp"
 #include <cstddef>
 
 namespace stv::gsp {
 #include "stv/gsp/variant_emblems.inc"
 
-inline constexpr int kEmblemX = 2, kEmblemY = 3, kEmblemW = 12, kEmblemH = 11, kEmblemIcon = 19;
+inline constexpr int kEmblemX = 1, kEmblemY = 2, kEmblemW = 14, kEmblemH = 13, kEmblemIcon = 19;
+// A pixel that is retail backing in every framed icon (the backing pen is sampled here).
+inline constexpr int kEmblemBackX = 3, kEmblemBackY = 3;
 // Retail floor icons DMA as a 20x19 box: a 16x16 framed face plus its drop-shadow dither on the
 // right and below (measured from ROM icon art). Captures stay 19x19 (column 19 is shadow dither only).
 inline constexpr int kEmblemIconW = 20, kEmblemFrame = 16;

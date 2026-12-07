@@ -12,6 +12,7 @@ namespace stv::gsp {
 
 enum class VariantSpawnKind : std::uint8_t {
     None = 0, Blast, Patch, Trail, Fragment, Shake, SmartBomb, Cash, CloneHelper, PodShot,
+    CompanionRifle, CompanionRocket, OpenGate,
 };
 
 enum class VariantChild : std::uint8_t {
@@ -22,6 +23,8 @@ enum class VariantChild : std::uint8_t {
     Fragment,   // shrapnel: short-lived spray pellet
     Thrown,     // a ThrownBlades saw (orbit/throw state in the per-process fields)
     PodShot,    // an extra recipe pod fired beside the retail one (own velocity, retail fuse)
+    CompanionRifle,  // companion WPN1 analog-rotated rifle bolt
+    CompanionRocket, // companion WPN5 analog-rotated rocket
 };
 
 // proc_flags bits
@@ -62,7 +65,8 @@ struct VariantPlayer {
     std::uint8_t gold_max{};      // cash drops allowed from the current gold bomb
     std::uint8_t double_tap_circuit{}; // circuit+1 of the last DoubleTap re-detonation
     std::uint8_t bomb_left{};     // recipe smart-bomb repeats still to fire
-    std::uint8_t pad0{}, pad0b{};
+    std::uint8_t pump{};          // frames before a pump-action recipe (cool) may fire again
+    std::uint8_t pad0b{};
     std::uint16_t gun_timer{};
     std::uint16_t clone_timer{};
     std::uint16_t double_tap_timer{};
@@ -91,7 +95,7 @@ static_assert(sizeof(VariantSpawn) == 24);
 // the SEND_ICON icon roll from guest state; reset when the attract demo rolls an icon or
 // the season/circuit goes backwards (a new game). Never fed from host/achievement data.
 struct VariantRun {
-    std::array<std::uint8_t, 40> seen{};  // bit v: variant v was offered this game
+    std::array<std::uint8_t, 48> seen{};  // bit v: variant v was offered this game (up to 384 variants)
     std::uint16_t offers{};               // variant-capable pickups rolled this game
     std::uint16_t progress{};             // season * 4 + circuit + 1 of the last roll (0 = no game yet)
     std::uint8_t dry{};                   // pickups since the last Powerful/Ultra offer
@@ -99,10 +103,10 @@ struct VariantRun {
     std::uint8_t ultras{};                // Ultra offers this game (saturates)
     std::uint8_t pad{};
 };
-static_assert(sizeof(VariantRun) == 48);
+static_assert(sizeof(VariantRun) == 56);
 
 struct VariantState {
-    static constexpr std::uint32_t kVersion = 4;
+    static constexpr std::uint32_t kVersion = 5;
     std::uint32_t version{kVersion};
     std::uint16_t stun_timer{};
     std::uint16_t spawn_count{};
@@ -126,9 +130,9 @@ struct VariantState {
     // (gang walk-ins outside the arena only "continue current direction").
     std::array<std::uint32_t, 420> stun_key{};   // object identity when saved; 0 = not held
     std::array<std::int32_t, 420> stun_vx{}, stun_vy{};
-    VariantRun run{};                            // drop memory for this game (version 4)
+    VariantRun run{};                            // drop memory for this game (version 5)
 };
-static_assert(sizeof(VariantState) == 22544, "VariantState is serialized byte-for-byte; bump kVersion on layout changes");
+static_assert(sizeof(VariantState) == 22552, "VariantState is serialized byte-for-byte; bump kVersion on layout changes");
 
 // Pickup roll: icon subtype (ICONS.ASM ICINIT index - 1), VariantMode, boss room
 // flag and a 64-bit hash of guest state. Returns Variant::None (the retail item) or

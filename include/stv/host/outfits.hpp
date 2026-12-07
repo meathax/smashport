@@ -43,6 +43,10 @@ inline void apply(std::span<std::uint32_t> pens, int bank, int outfit) {
     for (int i = 0; i < kSuitCount; ++i) pens[std::size_t(bank + kSuitFirst + i)] = ramp(kOutfits[std::size_t(outfit)].rgb, i);
 }
 // Palette bank (pen base) of the player's torso object (PLYROBJS 010DD780h + 32*p, OPAL +110h), or -1.
+// The bank counts only while the palette allocator (PALL.ASM GETFPAL; SYS.RBO: PALRAM 010853F0h,
+// 32 entries of PALRSIZ 48 bits, PALID long first) still holds this player's NUP1/NUP2 there. Between
+// rooms the game frees the player palettes while the switched-off torso keeps its stale OPAL; that
+// bank then belongs to the scrolling room art, which the character colours must not repaint.
 inline int player_bank(std::span<const std::uint16_t> ram, int p) {
     auto word = [&](std::uint32_t a) -> std::uint32_t {
         const std::uint32_t i = (a - 0x01000000u) >> 4;
@@ -52,7 +56,12 @@ inline int player_bank(std::span<const std::uint16_t> ram, int p) {
     const std::uint32_t node = word(at) | (word(at + 16) << 16), off = node - gsp::object_pool_base;
     if (node < gsp::object_pool_base || off % gsp::object_stride || off / gsp::object_stride >= gsp::object_slots) return -1;
     const unsigned pal = word(node + 0x110);
-    return int((pal & 0xf00u) | ((pal >> 8) & 0xc0u));
+    const int bank = int((pal & 0xf00u) | ((pal >> 8) & 0xc0u));
+    // FINDPAL's YUNIT colour map: palette number bits 0-3 -> bank bits 8-11, bits 4-5 -> bits 6-7.
+    const std::uint32_t number = ((std::uint32_t(bank) >> 8) & 15u) | ((std::uint32_t(bank) >> 6 & 3u) << 4);
+    const std::uint32_t entry = 0x010853f0u + 48u * number;
+    if (number >= 32u || (word(entry) | (word(entry + 16) << 16)) != kNup[p & 1]) return -1;
+    return bank;
 }
 // Next style (delta +-1), wrapping. Every style is available.
 inline int cycle(int current, int delta) {

@@ -20,10 +20,15 @@
 #include "stv/snd/board.hpp"
 #include "stv/host/scale.hpp"
 #include "stv/host/frame_clock.hpp"
+#include "stv/host/present_clock.hpp"
+#include "stv/host/vrr_pacer.hpp"
+#include <timeapi.h>
+#pragma comment(lib, "winmm.lib")
 #include "stv/host/camera_motion.hpp"
 #include "stv/host/audio_telemetry.hpp"
 #include "stv/host/compositor_wait.hpp"
 #include "stv/host/pad.hpp"
+#include "stv/host/bonus_skip.hpp"
 #include "stv/host/recomp_achievements.hpp"
 #ifdef STV_SDL_PADS
 #include "stv/host/sdl_pads.hpp"
@@ -37,11 +42,16 @@
 #include "stv/host/room_board_win.hpp"
 #include "stv/host/global_leaderboard.hpp"
 #include "stv/host/replay_proof.hpp"
+#include "stv/host/leaderboard_replay.hpp"
+#include "stv/host/leaderboard_sprites.hpp"
+#include "stv/host/run_kills.hpp"
 #include "stv/host/operator_settings.hpp"
+#include "stv/host/service_adjust.hpp"
 #include "stv/host/variant_toast.hpp"
 #include "stv/host/outfits.hpp"
 #include "stv/host/characters.hpp"
 #include "stv/host/character_select_win.hpp"
+#include "stv/host/companions_select_win.hpp"
 #include "stv/host/options_board_win.hpp"
 #include "stv/host/room_splits.hpp"
 #include "stv/host/update_check.hpp"
@@ -51,6 +61,7 @@
 #include "stv/host/replay_audio.hpp"
 #include "stv/host/achievements_browser_win.hpp"
 #include "stv/host/compendium_win.hpp"
+#include "stv/host/encyclopedia_win.hpp"
 #include "stv/host/game_show.hpp"
 #include "stv/gsp/variants.hpp"
 #include "stv/host/gpu_filter.hpp"
@@ -63,6 +74,7 @@
 #include "stv/net/handshake.hpp"
 #include "stv/net/udp.hpp"
 #include "stv/net/lobby.hpp"
+#include "stv/net/replay_run.hpp"
 #if STV_HAS_EOS
 #include "stv/net/epic_rooms.hpp"
 #endif
@@ -103,7 +115,6 @@ double host_ms() {
 }
 constexpr int VIS_W = VIS_MAXX - VIS_MINX + 1;   // 410
 constexpr int VIS_H = VIS_MAXY - VIS_MINY + 1;   // 256
-constexpr double FRAME_SECONDS = double(PS_PER_FRAME) * 1e-12;
 
 Machine g_m;
 stv::snd::Board g_snd;
@@ -187,6 +198,27 @@ struct PresentationStats {
         }
     }
 } g_present;
+// Smoke report: how evenly the shown game time advances from one present to
+// the next. A perfectly paced display adds exactly one refresh period of game
+// motion per shown frame; a held or uneven step is what reads as judder.
+struct MotionStats {
+    std::array<u64, 17> histogram{};   // |step - whole periods| in 0.25 ms bins
+    double last{-1.0}, maximum_ms{};
+    u64 steps{}, double_steps{}, tick_first{};
+    void add(double shown_seconds, double period_seconds) {
+        const double step = shown_seconds - last;
+        if (last >= 0.0 && period_seconds > 0.0 && step >= 0.0 && step < 0.1) {
+            const double n = std::max(1.0, std::round(step / period_seconds));
+            const double ms = std::abs(step - n * period_seconds) * 1000.0;
+            ++histogram[std::min<std::size_t>(std::size_t(ms * 4.0), histogram.size() - 1)];
+            maximum_ms = std::max(maximum_ms, ms);
+            ++steps;
+            if (n > 1.0) ++double_steps;
+        }
+        last = shown_seconds;
+    }
+} g_motion;
+double g_shown_seconds = 0.0, g_shown_period = 0.0;
 // Host CPU stage costs for the smoke report (simulation, scene/effects
 // preparation and window presentation). Measurement only; never paces work.
 struct StageTiming {
@@ -208,7 +240,7 @@ StageTiming g_time_sim, g_time_scene, g_time_present;
 std::filesystem::path g_rom_path;
 bool g_restart_requested = false, g_disconnect_requested = false;
 bool g_connecting = false, g_cancel_connect = false;
-enum class ConfirmAction { None, Restart, MainMenu, Disconnect, Quit };
+enum class ConfirmAction { None, Restart, MainMenu, Disconnect, Quit, Unranked };
 ConfirmAction g_confirm = ConfirmAction::None;
 bool g_confirm_yes = false;
 bool g_name_edit = false;
@@ -265,7 +297,10 @@ XInputGetStateFn g_xinput = nullptr;
 stv::host::RecompAchievements g_achievements;
 stv::host::AchievementsBrowser g_ach_browser;   // main menu Hall of Fame
 stv::host::CompendiumBrowser g_compendium;     // main menu prize wall of every weapon variant
+stv::host::EnemyEncyclopedia g_ency;          // main menu file on every enemy and boss
 stv::host::CharacterSelect g_char_select;      // MAIN MENU > CHARACTER: contestant and style per player
+stv::host::CompanionsSelect g_companions_select; // MAIN MENU > COMPANIONS: 1 Widescreen local AI bodyguard per player
+stv::gsp::CompanionRunWatch g_companion_run;   // AI companions fought in this game: its score ranks on the COMPANIONS board
 #ifdef STV_SDL_PADS
 std::unique_ptr<stv::host::SdlPads> g_sdl_pads;
 #endif
@@ -289,6 +324,7 @@ static_assert(ACTION_COUNT == stv::host::PadBindings::Count);
 stv::host::PadBindings g_pad_bindings;
 stv::host::PadRouter g_pad_router;
 stv::host::ConfirmStartRouter g_confirm_start;
+stv::host::BonusSkipRouter g_bonus_skip;
 int g_deadzone = 12000;
 bool g_pad_controls = false, g_pad_capture = false;
 int g_pad_player = 0, g_pad_selection = 0;
@@ -335,6 +371,18 @@ bool g_host_booting = false, g_start_together = false;
 // Controls of the current local run from power-on, attached to leaderboard scores
 // so anyone with the ROM can re-simulate and confirm them (see replay_proof.hpp).
 stv::host::ReplayProof g_proof;
+bool g_service_changed = false;
+std::array<std::uint32_t, stv::host::kAdjustmentCount> g_boot_adjustments{};
+bool g_boot_adjustments_valid = false;
+void leaderboard_after_frame();
+// Enemies killed per player this game (leaderboard rows) and the global leaderboard replay
+// being played (leaderboard_replay.hpp). While a replay owns the machine nothing is recorded,
+// saved, submitted or unlocked.
+stv::host::RunKills g_run_kills;
+std::array<std::uint32_t, 2> g_prev_run_kills{};
+bool g_char_kills_dirty = false;
+stv::host::ReplayPlayback g_lbr;
+stv::host::LeaderboardSprites g_lb_sprites;
 std::vector<stv::net::PlayerInput> g_script1, g_script2;   // STV_HOST_INPUTS scenario (frames from power-on)
 struct RoomInputs { u32 p1, p2; u16 frames; std::optional<u16> local_switches; };
 u32 g_room_frames = 0;
@@ -389,6 +437,7 @@ void sync_menu_input() {
     if (previous_menu != g_menu) {
         g_keyboard_blocked = true;
         g_confirm_start.reset();
+        g_bonus_skip.suppress_until_release();
         previous_menu = g_menu;
         frontend_event(g_menu ? "menu_open" : "menu_closed");
     }
@@ -434,16 +483,21 @@ bool pad_state(DWORD slot, XINPUT_STATE& s) {
 
 enum class StartContext { Other, Attract, Continue };
 StartContext start_context(int player);
+struct BonusScreenContext { bool active = false; bool online = false; bool host = false; u16 status = 0; };
+BonusScreenContext bonus_screen_context();
+void trigger_bonus_skip_sfx();
 
 // Keyboard and pads as Y-unit IN0/IN1 bits (active high).
 void read_controls(u16& in0, u16& in1, std::array<u32,2>* angles=nullptr) {
     in0 = 0, in1 = 0;
-    if (g_menu || g_paused) return;
+    if (g_menu || g_paused) { g_bonus_skip.clear_pending_keys(); return; }
     if (g_keyboard_blocked && GetForegroundWindow() == g_wnd) {
         bool held = (GetAsyncKeyState(VK_F2) & 0x8000) || (GetAsyncKeyState('9') & 0x8000);
         for (int i = 0; i < ACTION_COUNT; ++i) held = held || (GetAsyncKeyState(g_keys[i]) & 0x8000);
         if (!held) g_keyboard_blocked = false;
     }
+    const BonusScreenContext bonus = bonus_screen_context();
+    std::array<bool, 2> bonus_slot_held{false, false};
     for (int p = 0; p < 2; ++p) {
         u16 mv = 0, fr = 0;
         const int* k = &g_keys[p * 8];
@@ -485,10 +539,19 @@ void read_controls(u16& in0, u16& in1, std::array<u32,2>* angles=nullptr) {
         const bool attract_fire = context == StartContext::Attract && g_enhanced && fr != 0;
         const bool fresh_confirm = g_confirm_start.update(p, confirm || attract_fire, context != StartContext::Other);
         const bool mapped_start = start_key || g_pad_bindings.held(START1 + p, s);
-        if (fresh_confirm || (context != StartContext::Continue && mapped_start))
+        const int logical = (bonus.online && p == 0) ? (bonus.host ? 0 : 1) : p;
+        const bool active_on_bonus = bonus.active && ((bonus.status & (1u << logical)) != 0) && (!bonus.online || p == 0);
+        if (active_on_bonus) {
+            bonus_slot_held[std::size_t(p)] = confirm || mapped_start;
+        } else if (fresh_confirm || (context != StartContext::Continue && mapped_start)) {
             in1 |= p ? 0x0020 : 0x0004;
+        }
         in0 |= u16((mv | (fr << 4)) << (p * 8));
     }
+    const auto skip_res = g_bonus_skip.step(bonus.active, bonus.status, bonus.online, bonus.host,
+                                            bonus_slot_held, key(VK_RETURN) || key(VK_SPACE));
+    if (skip_res.in1_mask) in1 |= skip_res.in1_mask;
+    if (skip_res.just_triggered) trigger_bonus_skip_sfx();
     if (key(g_keys[COIN1])) in1 |= 0x0001;
     if (key(g_keys[COIN2])) in1 |= 0x0002;
     if (key(VK_F2) || g_test_frames > 0) in1 |= 0x0010;   // test switch (operator menus)
@@ -534,6 +597,7 @@ stv::net::PlayerInput local_player_input() {
 // immutable RGB snapshot; they never run a CPU, sample inputs, or produce sound.
 stv::host::EnhanceEffects g_enhance_effects;
 stv::host::EnemyRemainsTracker g_enemy_remains;
+stv::host::PlayerCorpseTracker g_player_corpses;
 stv::host::ResidentEffects g_resident_effects;
 bool g_resident_ready = false;
 bool g_resident_prepared = false;   // D3D11 device up (the live menu arena needs no game frame)
@@ -559,21 +623,24 @@ void sync_prompts() {
 
 // A player's character (characters.hpp) or, for the contestant, their outfit style.
 int player_character(int p) {
-    const int c = g_settings.character[std::size_t(p & 1)];
+    const int c = g_lbr.active() ? g_lbr.character(p) : g_settings.character[std::size_t(p & 1)];
     return stv::host::character::valid(c) ? c : 0;
+}
+int player_outfit(int p) {
+    return g_lbr.active() ? g_lbr.outfit(p) : g_settings.outfit[std::size_t(p & 1)];
 }
 const std::vector<u32>& display_pens(const Machine& m) {
     namespace of = stv::host::outfit;
     namespace pc = stv::host::character;
     bool any = false;
-    for (int p = 0; p < 2; ++p) any |= player_character(p) > 0 || of::valid(g_settings.outfit[std::size_t(p)]);
+    for (int p = 0; p < 2; ++p) any |= player_character(p) > 0 || of::valid(player_outfit(p));
     if (!any) return m.pens;
     static std::vector<u32> pens;
     pens = m.pens;
     for (int p = 0; p < 2; ++p) {
         const int bank = of::player_bank(m.ram, p), c = player_character(p);
         if (c > 0) pc::apply_palette(pens, bank, c, p);
-        else of::apply(pens, bank, g_settings.outfit[std::size_t(p)]);
+        else of::apply(pens, bank, player_outfit(p));
     }
     return pens;
 }
@@ -584,6 +651,68 @@ void apply_characters(Machine& m) {
         m.player_gfx[std::size_t(p)] = c > 0 ? stv::host::character::gfx(m, c) : nullptr;
         m.player_gfx_bank[std::size_t(p)] = m.player_gfx[std::size_t(p)] ? stv::host::outfit::player_bank(m.ram, p) : -1;
     }
+}
+
+// Who decides the AI companion roster of a Widescreen machine:
+//   Settings - local play (solo, 2P co-op, host-solo): MAIN MENU > COMPANIONS, live.
+//   Machine  - online rooms (the host's roster, agreed at the handshake or carried by the
+//              drop-in snapshot) and leaderboard replays (the proof's roster events).
+//   None     - Classic 4:3 never has companions.
+enum class CompanionOwner { None, Settings, Machine };
+CompanionOwner companion_owner();
+
+// The roster picked in MAIN MENU > COMPANIONS as machine slot configuration.
+void settings_roster(stv::gsp::CompanionSlotConfig (&cfg)[stv::gsp::kMaxCompanions]) {
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+        const auto& src = g_settings.companions[std::size_t(i)];
+        cfg[i] = {};
+        if (!src.enabled) continue;
+        cfg[i].enabled = 1;
+        cfg[i].char_id = u8(std::clamp(src.character, 0, stv::host::character::kCount - 1));
+        cfg[i].outfit  = u8(std::clamp(src.outfit, 0, 15));
+    }
+}
+
+// Host art (sprites, palettes) for the machine's own roster. Presentation only:
+// the companions' game logic never reads it, so peers and the verifier agree without it.
+void install_companion_assets(Machine& m) {
+    if (!m.enhanced || m.companions.empty()) {
+        for (auto& g : m.companion_gfx) g.reset();
+        return;
+    }
+    if (m.pens.size() < 4096) return;
+    const auto& cfg = m.companions.config;
+    if (m.pens[std::size_t(stv::gsp::kCompanionFxBank) * 64u + 3] == 0)
+        stv::gsp::companions_install_fx_palette(m);
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+        if (!cfg[i].enabled) {
+            m.companion_gfx[std::size_t(i)].reset();
+            continue;
+        }
+        const int cid = std::clamp(int(cfg[i].char_id), 0, stv::host::character::kCount - 1);
+        m.companion_gfx[std::size_t(i)] = cid > 0 ? stv::host::character::gfx(m, cid) : nullptr;
+        // Use classic P1 colors unless P1 human or an earlier companion already wears the same skin.
+        int pal_variant = (cid == 0) ? (i & 1) : 0;
+        if (cid > 0) {
+            if (player_character(0) == cid) pal_variant = 1;
+            for (int j = 0; j < i; ++j)
+                if (cfg[j].enabled && int(cfg[j].char_id) == cid) pal_variant = 1;
+        }
+        const auto pal = stv::host::character::palette(m, pal_variant, cid, int(cfg[i].outfit));
+        const std::size_t base = std::size_t(stv::gsp::kCompanionPalBaseBank + i) * 64u;
+        for (std::size_t p = 0; p < 64u; ++p) m.pens[base + p] = pal[p];
+    }
+}
+
+// Keep the machine's roster current for its owner, then its art.
+void apply_companions(Machine& m) {
+    const CompanionOwner owner = companion_owner();
+    if (owner != CompanionOwner::Machine) {
+        stv::gsp::CompanionSlotConfig cfg[stv::gsp::kMaxCompanions]{};
+        if (owner == CompanionOwner::Settings) settings_roster(cfg);
+        stv::gsp::companions_apply_roster(m, cfg);
+    }
+    install_companion_assets(m);
 }
 
 // Keep the latest clean picture of each player's sprite (their own palette's
@@ -727,7 +856,7 @@ struct MenuTitle {
 } g_menu_title;
 
 void capture_menu_title(std::filesystem::path rom) {
-    g_menu_title.worker = std::thread([rom] {
+    g_menu_title.worker = std::thread([rom = std::move(rom)] {
         auto m = std::make_unique<Machine>();
         std::string error;
         if (!stv::gsp::load_imported_roms(*m, rom, error)) return;
@@ -978,7 +1107,24 @@ float g_camera_phase = 1.0f;
 float g_prev_camera_trauma = 0.0f;
 float g_prev_zoom_punch = 0.0f;
 stv::host::FrameClock* g_sim_clock = nullptr;   // presentation phase source (set at startup)
-void refresh_presentation_phase();
+stv::host::PresentClock g_present_clock;        // display-locked interpolation time
+stv::host::VrrPacer g_vrr_pacer;                // hardware VRR integer-multiple precision pacer & detector
+bool g_present_pacing_enabled = false;
+bool g_present_raw = false;                     // STV_PRESENT_RAW=1: measure the unlocked host-counter phase
+bool g_deferred_present_ready = false;          // VRR pre-rendered & flushed, awaiting exact flip QPC
+void render_frame(HWND wnd, bool from_wm_paint, bool defer_present = false);
+bool finish_deferred_present(HWND wnd);
+// The display slot being drawn: its interpolation time is sampled once and
+// kept across a game tick that has to run first.
+bool g_slot_pending = false;
+u64 g_slot_time = 0, g_slot_sampled = 0;
+// Offline, game ticks are scheduled by display slots (schedule_ticks_after_present):
+// a tick the next picture must show runs right after this present, up to
+// g_tick_lead early; a tick the next picture must not show waits for that
+// present, until g_tick_hold at the latest.
+u64 g_tick_lead = 0, g_tick_hold = 0;
+bool claim_presentation_slot();
+void schedule_ticks_after_present();
 bool smooth_motion();
 
 // Widescreen aim crosshair (docs/CROSSHAIR_SPEC.md): host presentation only,
@@ -986,7 +1132,10 @@ bool smooth_motion();
 stv::host::crosshair::Style g_crosshair_style = stv::host::crosshair::kDefaultStyle;
 std::array<stv::host::crosshair::Tracker, 2> g_crosshair{};
 std::array<stv::host::crosshair::Pivot, 2> g_crosshair_pivot{};   // torso of the presented game frame
-std::array<std::array<float, 4>, 2> g_crosshair_motion{};         // torso presentation_motion {dx,dy,frames,age}
+std::array<std::array<float, 4>, 2> g_crosshair_motion{};         // torso presentation_motion {step_x,step_y,frames,age}
+std::array<std::array<float, 4>, 2> g_crosshair_motion_ext{};     // torso presentation_motion_ext {err_x,err_y,order,flags}
+u64 g_show_canvas_serial = 0;
+static_assert(stv::host::ResidentEffects::kMotionTagCapacity == stv::gsp::Machine::motion_tag_count);
 
 // Widescreen game show (docs/GAME_SHOW_SPEC.md): one keyed game-pixel canvas,
 // drawn at game-frame rate in present_frame and blitted by dirty tiles in paint.
@@ -1001,19 +1150,22 @@ bool g_show_live = false;                         // arena play on screen (achie
 bool g_ach_room_over = false;                     // room cleared (last kill / exit arrow): queued unlock cards may play
 stv::host::show::Canvas g_show_canvas;
 stv::host::MenuSfx g_menu_sfx;                    // menu navigation ticks (speaker copy only)
-// Main menu idle: the HUD fades out after kMenuIdleMs without input so the
-// booth scene shows clearly; the first key or button brings it straight back.
-constexpr ULONGLONG kMenuIdleMs = 5000, kMenuFadeMs = 700;
+unsigned g_bonus_screen_age = 0;                  // frames spent in bonus results CTP (for skip prompt)
+void trigger_bonus_skip_sfx() { g_menu_sfx.trigger(stv::host::MenuSound::Select); }
+// Last main-menu input (kept for the idle clock users).
 ULONGLONG g_menu_input_tick = 0;
-float menu_hud_alpha(ULONGLONG now) {
-    if (!g_mode_menu || !g_menu_input_tick || now < g_menu_input_tick + kMenuIdleMs) return 1.f;
-    return 1.f - std::min(1.f, float(now - g_menu_input_tick - kMenuIdleMs) / float(kMenuFadeMs));
-}
+// Idle fade disabled by user request (2026-12-03): the main menu always stays fully visible.
+float menu_hud_alpha(ULONGLONG) { return 1.f; }
 stv::host::KillTick g_kill_tick;                  // enemy-death tick (speaker copy only)
 stv::host::PickupChime g_pickup_chime;            // item pickup jingle (speaker copy only)
-stv::host::LeaderboardToastQueue g_lb_toasts;     // global leaderboard cards (between rounds only)
+stv::host::LeaderboardToastQueue g_lb_toasts;     // global leaderboard broadcast chyrons (after replay / round end)
 stv::host::PickupChime g_lb_jingle;               // their fanfare (speaker copy only)
-bool g_lb_window = true;                          // no round in progress: between rooms, game over, attract
+bool g_lb_live = false;                           // active arena round in progress
+bool g_lb_room_over = true;                       // current room ended (cleared or exit open)
+bool lb_toast_open() {
+    const bool replay_busy = g_big_replay.active() || g_replay.playing() || g_replay.armed();
+    return (!g_lb_live || g_lb_room_over) && !replay_busy;
+}
 HDC g_show_dc = nullptr;
 HBITMAP g_show_bitmap = nullptr;
 HGDIOBJ g_show_old_bitmap = nullptr;
@@ -1071,7 +1223,7 @@ void big_replay_tick(bool audio) {
     g_big_replay_ms = t;
     const double before = g_big_replay.cursor();
     g_big_replay.advance(dt, 1.0 / stv::host::FrameClock::kSeconds);
-    if (g_big_replay.state() == stv::host::show::BigReplay::State::Playing && !g_replay_cued_play) {
+    if (g_big_replay.active() && !g_replay_cued_play) {
         g_replay_cued_play = true; g_replay_sound.riser();
     }
     if (g_big_replay.in_slow() && !g_replay_cued_slow) {
@@ -1088,6 +1240,7 @@ void big_replay_tick(bool audio) {
     g_show_canvas.begin();
     g_show.render(g_show_canvas, g_show_last_frame, show_options());
     g_big_replay.render_labels(g_show_canvas, g_settings.reduce_flashing);
+    ++g_show_canvas_serial;
 }
 
 // Stable label anchor for a live player. The torso bounding-box centre moves
@@ -1136,22 +1289,28 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
     namespace sh = stv::host::show;
     namespace ch = stv::host::crosshair;
     static std::uint32_t replay_room = 0;
-    {   // Leaderboard cards wait for a break: outside arena play, or once the exit arrow is up.
+    {   // Leaderboard and achievement cards wait until the screen ends (and for
+        // leaderboard chyrons, until any slo-mo instant replay has finished).
         sh::Frame room;
         sh::observe_ram(m.ram, room);
-        g_lb_window = !(scene.in_arena && game_scene_state(m) == 0x10) || room.exit_open;
-        // Unlock cards never play mid-round: they queue until the room is over.
         static std::uint32_t ach_room = 0; static bool ach_live = false;
         const bool live = scene.in_arena && game_scene_state(m) == 0x10;
         if (live && (!ach_live || room.room != ach_room)) {
-            g_ach_room_over = false; ach_room = room.room;
+            g_ach_room_over = false; g_lb_room_over = false; ach_room = room.room;
             if (auto* card = g_ach_toasts.front()) card->age_ms = 0;   // an interrupted card replays in full
         }
-        if (live && room.exit_open) g_ach_room_over = true;
+        if (live && room.exit_open) { g_ach_room_over = true; g_lb_room_over = true; }
         ach_live = live;
+        g_lb_live = live;
     }
     if (!show_canvas(g_frame_width, VIS_H)) return;
+    sync_prompts();
+    const bool had_show = g_show_canvas.any();
     g_show_canvas.begin();
+    const bool on_bonus = m.bonus_skip_enabled && stv::gsp::in_bonus_results_screen(m) &&
+                          !g_lbr.active() && !g_menu && !g_connecting;
+    if (on_bonus) { if (g_bonus_screen_age < 1000000u) ++g_bonus_screen_age; }
+    else g_bonus_screen_age = 0;
     const sh::Options o = show_options();
     sh::Frame f;
     f.frame = m.frame_number; f.width = g_frame_width; f.height = VIS_H;
@@ -1159,6 +1318,11 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
         g_show.reset(); g_replay.reset(); g_show_log.reset(); g_big_replay.reset();
         g_resident_effects.replay_record(false, 0);
         g_show_live = true;
+        if (on_bonus) {
+            sh::render_bonus_skip_prompt(g_show_canvas, g_frame_width, VIS_H, g_bonus_screen_age,
+                                         stv::host::prompts::active(), g_settings.reduce_flashing);
+        }
+        if (had_show || g_show_canvas.any()) ++g_show_canvas_serial;
         return;
     }
     sh::observe_ram(m.ram, f);
@@ -1166,6 +1330,22 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
     for (int p = 0; p < 2; ++p) {
         const auto pivot = stable_pivot(m, p, f.camera_x, f.camera_y, g_show_anchor[std::size_t(p)]);
         f.player[p] = pivot.valid; f.px[p] = pivot.x; f.py[p] = pivot.y;
+    }
+    if (!m.companions.empty()) {
+        const auto& cs = m.companions;
+        for (int i = 0; i < stv::gsp::kMaxCompanions && f.companion_count < int(f.companions.size()); ++i) {
+            if (!cs.config[i].enabled) continue;
+            const auto& a = cs.actors[i];
+            const auto ph = stv::gsp::CompanionPhase(a.state);
+            if (ph != stv::gsp::CompanionPhase::Active && ph != stv::gsp::CompanionPhase::RoomClearExit) continue;
+            const int sx = int(a.wx_q8 >> 8) - f.camera_x;
+            const int sy = int(a.wy_q8 >> 8) - f.camera_y;
+            if (sx < 16 || sx > f.width - 16 || sy < 36 || sy > f.height - 8) continue;
+            const int cid = stv::host::character::valid(int(cs.config[i].char_id)) ? int(cs.config[i].char_id) : 0;
+            f.companions[std::size_t(f.companion_count++)] = {
+                sx, sy, stv::gsp::companion_slot_color(i), stv::host::character::name(cid), cid, i, true
+            };
+        }
     }
     // Score panels: leftmost belongs to P1, rightmost to P2.
     for (const auto& part : scene.hud) {
@@ -1198,7 +1378,7 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
         f.season = int(stv::gsp::enhanced_season(m));
     }
     const bool cleared = g_show.step(f, o);
-    if (cleared) g_ach_room_over = true;   // last kill: start the unlock cards
+    if (cleared) { g_ach_room_over = true; g_lb_room_over = true; }   // last kill: round over (replay holds lb chyron until done)
     if (cleared) {   // personal-best split for this room
         long long total = 0; int players = 0;
         for (int p = 0; p < 2; ++p) if (f.score[p] >= 0 && f.player[p]) { total += f.score[p]; ++players; }
@@ -1210,7 +1390,7 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
     const bool room_changed = f.live && f.room != replay_room;
     if (f.live) replay_room = f.room;
     const bool big = big_replay_path();
-    const bool replay_enabled = o.replay && !sh::replay_boss_room(f.room);
+    const bool replay_enabled = o.replay && !sh::replay_excluded_room(f.room);
     if (big) {
         g_replay.step(f.frame, room_changed, false);
         g_resident_effects.replay_record(replay_enabled && f.live, f.frame);
@@ -1243,6 +1423,10 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
     }
     g_show.render(g_show_canvas, f, o);
     if (g_big_replay.active()) g_big_replay.render_labels(g_show_canvas, g_settings.reduce_flashing);
+    if (on_bonus) {
+        sh::render_bonus_skip_prompt(g_show_canvas, g_frame_width, VIS_H, g_bonus_screen_age,
+                                     stv::host::prompts::active(), g_settings.reduce_flashing);
+    }
     if (!big && g_replay.playing()) {   // the monitor stays put while it is on screen
         if (mx_ < 0) { mx_ = (f.width - (g_replay.tw + 8)) / 2; my_ = f.height - (g_replay.th + 8) - 8; }   // bottom centre
         g_replay.render(g_show_canvas, mx_, my_, f.frame, g_settings.reduce_flashing);
@@ -1256,6 +1440,7 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
     }
     g_show_last_frame = std::move(f);
     g_show_live = g_show_last_frame.live;
+    ++g_show_canvas_serial;
 }
 
 void update_crosshair(const Machine& m, const stv::host::EffectScene& scene) {
@@ -1263,6 +1448,7 @@ void update_crosshair(const Machine& m, const stv::host::EffectScene& scene) {
     static std::array<u64, 2> last_shot{};
     g_crosshair_pivot = {};
     g_crosshair_motion = {{{0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}};
+    g_crosshair_motion_ext = {{{0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}}};
     const bool live = m.enhanced && scene.in_arena && game_scene_state(m) == 0x10 &&
                       g_crosshair_style != ch::Style::Off;
     for (int p = 0; p < 2; ++p) {
@@ -1277,6 +1463,7 @@ void update_crosshair(const Machine& m, const stv::host::EffectScene& scene) {
             if (at < object_slots * object_stride && at % object_stride == 0) {
                 const std::size_t idx = std::size_t(at / object_stride) + 1;
                 if (idx < m.presentation_motion.size()) g_crosshair_motion[p] = m.presentation_motion[idx];
+                if (idx < m.presentation_motion_ext.size()) g_crosshair_motion_ext[p] = m.presentation_motion_ext[idx];
             }
         }
         if (last_shot[p] > m.frame_number) last_shot[p] = 0;   // reset or rollback rewound time
@@ -1295,23 +1482,101 @@ void update_crosshair(const Machine& m, const stv::host::EffectScene& scene) {
     }   // placed and drawn per paint (paint_crosshair), not per game frame
 }
 
+struct VariantFxMeta {
+    std::uint8_t tier{1};
+    stv::host::EffectElement element{stv::host::EffectElement::Default};
+    std::uint32_t color{0};
+    bool shotgun{false};
+};
+
+static std::vector<stv::host::PickupBurst> g_pending_pickup_bursts;
+
+static VariantFxMeta classify_variant_fx(std::uint16_t id) {
+    using EE = stv::host::EffectElement;
+    VariantFxMeta out{};
+    if (id == 0 || id >= std::uint16_t(stv::gsp::Variant::Count)) return out;
+    const auto v = stv::gsp::Variant(id);
+    const auto& info = stv::gsp::variant_info(v);
+    const auto& rec = stv::gsp::variant_recipe(v);
+    out.tier = rec.tier ? rec.tier : 1;
+    out.color = info.tint;
+    out.shotgun = (stv::gsp::VariantFamily(rec.family) == stv::gsp::VariantFamily::Shotgun);
+    if (id >= stv::gsp::kFirstTurretVariant && id < stv::gsp::kFirstTurretVariant + stv::gsp::kTurretTypeCount) {
+        const auto tvis = stv::gsp::turret_visual_info(std::uint8_t(id - stv::gsp::kFirstTurretVariant));
+        if (tvis.accent_rgb) out.color = tvis.accent_rgb & 0xffffffu;
+    }
+    const char* name = info.name ? info.name : "";
+    auto has = [&](const char* needle) { return std::strstr(name, needle) != nullptr; };
+    const bool has_acid = has("ACID") || has("VENOM") || has("TOXIC") || has("BIO");
+    const bool has_cryo = has("FREEZ") || has("ICE") || has("FROST") || has("CRYO") || has("CHILL") ||
+                          rec.kill.stun || rec.impact.stun || rec.emit.stun || rec.muzzle.stun;
+    const bool has_elec = has("TESLA") || has("LIGHTNING") || has("ELECTRIC") || has("SHOCK") ||
+                          has("CIRCUIT") || has("RAIL") || has("LASER") || has("OBELISK") ||
+                          has("SPARK") || has("STATIC") || has("VOLT") || has("ORB");
+    const bool has_fire = !has_acid && (rec.burn || rec.kill.patch || rec.impact.patch || rec.emit.patch || rec.muzzle.patch ||
+                          has("FIRE") || has("FLAME") || has("NAPALM") || has("LAVA") || has("INFERNO") ||
+                          has("MOLTEN") || has("SOLAR") || has("BURN") || has("DRAGON") || has("FURNACE") || has("KILN"));
+    const bool has_gold = rec.gold || rec.kill.cash || rec.impact.cash || rec.emit.cash ||
+                          has("CASH") || has("GOLD") || has("JACKPOT") || has("COIN") || has("PRIZE") || has("VAULT");
+    if (has_acid) out.element = EE::Acid;
+    else if (has_cryo) out.element = EE::Cryo;
+    else if (has_elec) out.element = EE::Electric;
+    else if (has_fire) out.element = EE::Fire;
+    else if (has_gold) out.element = EE::Gold;
+    else if (out.shotgun || stv::gsp::VariantFamily(rec.family) == stv::gsp::VariantFamily::Lobber ||
+             stv::gsp::VariantFamily(rec.family) == stv::gsp::VariantFamily::Rocket ||
+             stv::gsp::VariantFamily(rec.family) == stv::gsp::VariantFamily::Smart ||
+             rec.kill.blasts >= 2 || rec.impact.blasts >= 2 || rec.emit.blasts >= 2)
+        out.element = EE::Heavy;
+    else {
+        // Vibrant cyan/blue/purple/magenta tints read as Plasma; crisp warm/white/metal tints as Kinetic.
+        const unsigned r = (out.color >> 16) & 255u, g = (out.color >> 8) & 255u, b = out.color & 255u;
+        out.element = (b >= 190u && (r < 200u || g < 160u)) ? EE::Plasma : EE::Kinetic;
+    }
+    return out;
+}
+
+static VariantFxMeta classify_companion_fx(std::uint16_t id) {
+    using EE = stv::host::EffectElement;
+    VariantFxMeta out{};
+    if (id < stv::gsp::kCompanionWeaponTagBase) return out;
+    const unsigned idx = unsigned(id - stv::gsp::kCompanionWeaponTagBase);
+    if (idx >= stv::gsp::kCompanionCharacterCount) return out;
+    const auto& w = stv::gsp::companion_weapon(int(idx));
+    out.tier = 1;
+    out.color = w.tint;
+    out.shotgun = (w.kind == stv::gsp::CompanionWeaponKind::Shotgun);
+    if (w.burn || w.kind == stv::gsp::CompanionWeaponKind::Flame) {
+        out.element = EE::Fire;
+    } else if (w.kind == stv::gsp::CompanionWeaponKind::Beam) {
+        out.element = EE::Electric;
+    } else if (w.kind == stv::gsp::CompanionWeaponKind::Rocket ||
+               w.kind == stv::gsp::CompanionWeaponKind::Lobber ||
+               w.kind == stv::gsp::CompanionWeaponKind::Pod || out.shotgun) {
+        out.element = EE::Heavy;
+    } else {
+        const unsigned r = (out.color >> 16) & 255u, g = (out.color >> 8) & 255u, b = out.color & 255u;
+        if (g >= 200u && r < 140u && b < 140u) out.element = EE::Acid;
+        else if (r >= 220u && g >= 180u && b < 110u) out.element = EE::Gold;
+        else if (b >= 190u && (r < 180u || g < 150u)) out.element = EE::Plasma;
+        else out.element = EE::Kinetic;
+    }
+    return out;
+}
+
 void present_frame(const Machine& m, bool use_presentation_rows = true) {
     const int width = stv::gsp::scene_view_width(m);
     const bool wide = m.enhanced && width == VIS_W;
     const bool title = wide && game_scene_state(m)==0x30 && scene_background(m)==0xffea56d0u;
     g_frame_width = wide ? 547 : width;
+    // Observe scene geometry and pan with the camera the shown picture was drawn
+    // against; the RAM camera runs two video frames ahead of the beam, which
+    // otherwise shifts floor decals, room AO and lighting 6 px ahead during pans.
     auto scene = stv::host::observe_effect_scene(m.ram, m.frame_number, g_frame_width, VIS_H,
-                                                g_settings.enhance || g_settings.hardware_rt || g_settings.room_cinema);
-    {
-        // Pan with the camera the shown picture was drawn against; the RAM
-        // camera runs two video frames ahead of the beam. Observe reads only
-        // the frame, arena flag, width and camera, so swap the two camera values
-        // in place instead of deep-copying the whole scene for this call.
-        const int ram_x = scene.camera_x, ram_y = scene.camera_y;
-        if (m.presentation_camera.valid) { scene.camera_x = m.presentation_camera.x; scene.camera_y = m.presentation_camera.y; }
-        g_camera.observe(scene);
-        scene.camera_x = ram_x; scene.camera_y = ram_y;
-    }
+                                                g_settings.enhance || g_settings.hardware_rt || g_settings.room_cinema,
+                                                m.presentation_camera.valid,
+                                                m.presentation_camera.x, m.presentation_camera.y);
+    g_camera.observe(scene);
     update_crosshair(m, scene);
     capture_outfit_sprite(m);
     update_show(m, scene, use_presentation_rows);
@@ -1326,7 +1591,293 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
     }
     scene.visible_muzzles=m.visible_muzzles;
     scene.remains=g_enemy_remains.take(scene.room);
+    if (scene.in_arena && g_settings.enhance && g_settings.persistent_gore) {
+        stv::host::PlayerCorpseArt art;
+        art.gfx = m.gfx;
+        for (std::size_t p = 0; p < 2; ++p) {
+            if (m.player_gfx[p]) art.player_gfx[p] = *m.player_gfx[p];
+            art.player_bank[p] = m.player_gfx_bank[p];
+        }
+        art.pens = display_pens(m);
+        if (m.retail_shadow_pixels) art.shadow = *m.retail_shadow_pixels;
+        g_player_corpses.observe(m.ram, scene.room, art);
+    } else if (!scene.in_arena) {
+        g_player_corpses = {};   // a new game may fall on the same spot again
+    }
+    scene.corpses=g_player_corpses.take(scene.room);
     scene.impacts=g_enemy_remains.take_impacts(scene.room);
+    if (!scene.in_arena) {
+        g_pending_pickup_bursts.clear();
+    } else if (!g_pending_pickup_bursts.empty()) {
+        scene.pickup_bursts = std::move(g_pending_pickup_bursts);
+        g_pending_pickup_bursts.clear();
+    }
+    // Annotate live variant projectiles, floor patches/trails, explosions & impacts with their
+    // exact elemental style, tier and RGB tint (presentation only, never touches game state).
+    if (scene.in_arena && m.variants_active()) {
+        constexpr u32 kProcPool = 0x01086790u, kProcStride = 0x5a0u;
+        auto proc_slot_of = [&](u32 obj_addr) -> int {
+            if (obj_addr < object_pool_base || obj_addr >= object_pool_base + object_slots * object_stride) return -1;
+            const u32 off_w = (obj_addr + 0x160u - 0x01000000u) >> 4;
+            if (off_w + 1u >= m.ram.size()) return -1;
+            const u32 link = u32(m.ram[off_w]) | (u32(m.ram[off_w + 1u]) << 16);
+            const u32 d = link - kProcPool;
+            return (d < 240u * kProcStride && d % kProcStride == 0u) ? int(d / kProcStride) : -1;
+        };
+        auto active_player_var_for = [&](u16 weapon_oid) -> u16 {
+            for (int p = 0; p < 2; ++p) {
+                const auto& vp = m.variants.player[std::size_t(p)];
+                if (weapon_oid == 0x4201u && vp.gun) return vp.gun;
+                if (vp.weapon) return vp.weapon;
+            }
+            return 0;
+        };
+        for (auto& obj : scene.objects) {
+            const int ps = proc_slot_of(obj.slot);
+            u16 var_id = 0;
+            u8 ck = 0;
+            bool is_cmp = false;
+            if (ps >= 0) {
+                var_id = m.variants.proc_var[std::size_t(ps)];
+                ck = m.variants.proc_kind[std::size_t(ps)];
+                is_cmp = ((m.variants.proc_flags[std::size_t(ps)] & stv::gsp::kVarCompanionFlag) != 0) ||
+                         (var_id >= stv::gsp::kCompanionWeaponTagBase);
+            }
+            if (is_cmp) {
+                obj.companion = true;
+                const auto meta = classify_companion_fx(var_id);
+                obj.variant_tier = meta.tier;
+                obj.element = meta.element;
+                obj.child_kind = ck;
+                obj.color = meta.color;
+                obj.shotgun = meta.shotgun;
+                continue;
+            }
+            if (!var_id && obj.kind == stv::host::EffectKind::Explosion) {
+                // Attribute stock/smart-bomb explosions to active smart bomb or nearby active turret/player variant.
+                for (int p = 0; p < 2 && !var_id; ++p) {
+                    const auto& vp = m.variants.player[std::size_t(p)];
+                    if (vp.bomb_var) var_id = vp.bomb_var;
+                    else if (vp.gold_timer && vp.smart_var) var_id = vp.smart_var;
+                }
+                if (!var_id && !m.turrets.empty()) {
+                    const float tlx = m.ram.size() > 0x29u ? float(s16(m.ram[0x28u])) : 0.0f;
+                    const float tly = m.ram.size() > 0x29u ? float(s16(m.ram[0x29u])) : 0.0f;
+                    for (const auto& t : m.turrets.turrets) {
+                        if (!t.active) continue;
+                        if (std::abs((float(t.wx) - tlx) - obj.x) < 42.f && std::abs((float(t.wy) - tly) - obj.y) < 42.f) {
+                            var_id = t.variant; break;
+                        }
+                    }
+                }
+            }
+            if (var_id >= 1u && var_id < u16(stv::gsp::Variant::Count)) {
+                const auto meta = classify_variant_fx(var_id);
+                obj.variant = var_id;
+                obj.variant_tier = meta.tier;
+                obj.element = meta.element;
+                obj.child_kind = ck;
+                obj.color = meta.color;
+                obj.shotgun = meta.shotgun;
+            }
+        }
+        for (auto& imp : scene.impacts) {
+            const float ix = imp.x - float(scene.camera_x), iy = imp.y - float(scene.camera_y);
+            u16 best_v = 0;
+            const stv::host::EffectObject* best_cmp = nullptr;
+            float best_d2 = 34.f * 34.f;
+            for (const auto& obj : scene.objects) {
+                if (obj.kind != stv::host::EffectKind::Projectile || (!obj.variant && !obj.companion)) continue;
+                const float dx = obj.x - ix, dy = obj.y - iy;
+                const float d2 = dx * dx + dy * dy;
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_v = obj.variant;
+                    best_cmp = obj.companion ? &obj : nullptr;
+                }
+            }
+            if (best_cmp) {
+                imp.companion = true;
+                imp.variant_tier = best_cmp->variant_tier;
+                imp.element = best_cmp->element;
+                imp.color = best_cmp->color;
+            } else {
+                if (!best_v) best_v = active_player_var_for(imp.weapon);
+                if (best_v >= 1u && best_v < u16(stv::gsp::Variant::Count)) {
+                    const auto meta = classify_variant_fx(best_v);
+                    imp.variant = best_v;
+                    imp.variant_tier = meta.tier;
+                    imp.element = meta.element;
+                    imp.color = meta.color;
+                }
+            }
+        }
+        scene.freeze_timer = m.variants.stun_timer;
+    }
+    // Feed Widescreen deployable Turrets into HDR/DXR shadows, true-colored lighting, beam FX & blasts!
+    if (scene.in_arena && m.enhanced && !m.turrets.empty()) {
+        const auto& ts = m.turrets;
+        const float tlx = m.ram.size() > 0x29u ? float(s16(m.ram[0x28u])) : 0.0f;
+        const float tly = m.ram.size() > 0x29u ? float(s16(m.ram[0x29u])) : 0.0f;
+        auto pen_rgb = [&](u8 bank_idx, u8 accent_slot) -> u32 {
+            const std::size_t idx = std::size_t(stv::gsp::turret_pal_bank(bank_idx)) * 64u + 16u + std::size_t(accent_slot) * 6u + 4u;
+            return (idx < m.pens.size() && m.pens[idx]) ? (m.pens[idx] & 0xffffffu) : 0x80e8ffu;
+        };
+        auto rgb_f = [](u32 hex, float& r, float& g, float& b) {
+            r = float((hex >> 16) & 255u) / 255.f;
+            g = float((hex >> 8) & 255u) / 255.f;
+            b = float(hex & 255u) / 255.f;
+        };
+        for (int i = 0; i < stv::gsp::TurretState::kMaxTurrets; ++i) {
+            const auto& t = ts.turrets[i];
+            if (!t.active) continue;
+            const auto tvis = stv::gsp::turret_visual_info(t.type);
+            const float sx = float(t.wx) - tlx;
+            const float sy = float(t.wy) - tly - float(t.deploy_tick / 2);
+            if (sx > -24.0f && sx < float(g_frame_width) + 24.0f && sy > 16.0f && sy < float(VIS_H) + 24.0f) {
+                const float bank = float(stv::gsp::turret_pal_bank(tvis.pal_bank) * 64u);
+                const float hw = (t.tier == 4) ? 13.0f : 10.5f;
+                const float hh = (t.tier == 4) ? 12.0f : 10.0f;
+                const float foot = sy + ((t.tier == 4) ? 9.0f : 7.5f);
+                scene.casters.push_back({sx - hw, sy - hh, hw * 2.0f, foot - (sy - hh), foot, bank, 0.0f, 2.0f});
+            }
+        }
+        for (int i = 0; i < stv::gsp::TurretState::kMaxBeams; ++i) {
+            const auto& b = ts.beams[i];
+            if (!b.active) continue;
+            const u32 bcol = pen_rgb(b.bank, b.accent_slot);
+            const auto bel = (b.kind == 2) ? stv::host::EffectElement::Fire : stv::host::EffectElement::Electric;
+            const u8 btier = (b.width >= 3) ? 4 : 3;
+            scene.turret_beams.push_back({float(b.x0), float(b.y0), float(b.x1), float(b.y1), b.kind, b.width, btier, bel, bcol});
+        }
+        for (int i = 0; i < stv::gsp::TurretState::kMaxFx; ++i) {
+            const auto& f = ts.fx[i];
+            if (!f.active) continue;
+            const u32 fcol = pen_rgb(f.bank, f.accent_slot);
+            float lr, lg, lb;
+            rgb_f(fcol, lr, lg, lb);
+            if (f.kind == 2) {
+                stv::host::EffectObject eo{};
+                eo.slot = 0xF4000000u + u32(i);
+                eo.kind = stv::host::EffectKind::Explosion;
+                eo.x = float(f.x);
+                eo.y = float(f.y);
+                eo.w = 36.0f; eo.h = 36.0f;
+                eo.variant = stv::gsp::kFirstTurretVariant;
+                eo.variant_tier = 3;
+                eo.color = fcol;
+                scene.objects.push_back(eo);
+                eo.slot = 0xF4100000u + u32(i);
+                eo.kind = stv::host::EffectKind::MetalBreak;
+                scene.objects.push_back(eo);
+            } else if (f.kind == 0) {
+                // Brief deploy spark ring on frame 0 (no dynamic light on turret placement).
+                if (f.tick == 0) {
+                    const auto del = (lg > lr * 1.25f && lg > lb * 1.25f) ? stv::host::EffectElement::Acid :
+                                     (lb > lr * 1.2f) ? stv::host::EffectElement::Electric : stv::host::EffectElement::Gold;
+                    scene.pickup_bursts.push_back({float(f.x), float(f.y), 1, del, fcol, false});
+                }
+            }
+        }
+    }
+    // Feed Widescreen local AI Companions into HDR/DXR shadows, muzzle lighting & gore FX!
+    if (scene.in_arena && m.enhanced && !m.companions.empty()) {
+        const auto& cs = m.companions;
+        const float clx = m.ram.size() > 0x29u ? float(s16(m.ram[0x28u])) : 0.0f;
+        const float cly = m.ram.size() > 0x29u ? float(s16(m.ram[0x29u])) : 0.0f;
+        for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+            if (!cs.config[i].enabled) continue;
+            const auto& a = cs.actors[i];
+            const auto ph = stv::gsp::CompanionPhase(a.state);
+            if (ph != stv::gsp::CompanionPhase::Entering && ph != stv::gsp::CompanionPhase::Active &&
+                ph != stv::gsp::CompanionPhase::Dying && ph != stv::gsp::CompanionPhase::RoomClearExit)
+                continue;
+            const float sx = float(a.wx_q8 >> 8) - clx;
+            const float sy = float(a.wy_q8 >> 8) - cly;
+            // Only cast floor shadows while boots stand on the visible arena floor (never onto wall headers/lintels).
+            if (ph != stv::gsp::CompanionPhase::Dying &&
+                sx > 40.0f && sx < float(g_frame_width) - 40.0f && sy > 46.0f && sy < 220.0f) {
+                const float bank = float((stv::gsp::kCompanionPalBaseBank + i) * 64);
+                scene.casters.push_back({sx - 10.0f, sy - 38.0f, 20.0f, 38.0f, sy, bank, 0.0f, 1.0f});
+            }
+            if (a.muzzle_flash > 0) {
+                const auto& wspec = stv::gsp::companion_weapon(cs.config[i].char_id);
+                const bool heavy_fx = wspec.kind == stv::gsp::CompanionWeaponKind::Shotgun ||
+                                      wspec.kind == stv::gsp::CompanionWeaponKind::Rocket ||
+                                      wspec.kind == stv::gsp::CompanionWeaponKind::Beam ||
+                                      wspec.kind == stv::gsp::CompanionWeaponKind::Flame;
+                const float mr = float((wspec.tint >> 16) & 255u) / 255.0f;
+                const float mg = float((wspec.tint >> 8) & 255u) / 255.0f;
+                const float mb = float(wspec.tint & 255u) / 255.0f;
+                const float mfade = float(a.muzzle_flash) / 3.0f;
+                if (heavy_fx) {
+                    scene.custom_lights.push_back({float(a.muzzle_lx), float(a.muzzle_ly), 14.0f,
+                                                   36.0f, mr, mg, mb, 0.11f * mfade});
+                }
+                stv::host::EffectObject eo{};
+                eo.slot = 0xF5000000u + u32(i);
+                eo.kind = stv::host::EffectKind::Flame;
+                eo.x = float(a.muzzle_lx);
+                eo.y = float(a.muzzle_ly);
+                eo.w = heavy_fx ? 16.0f : 11.0f;
+                eo.h = eo.w;
+                eo.companion = true;
+                scene.objects.push_back(eo);
+            }
+            if (a.just_died) {
+                stv::host::EffectObject eo{};
+                eo.slot = 0xF5100000u + u32(i);
+                eo.kind = stv::host::EffectKind::Blood;
+                eo.x = sx;
+                eo.y = sy - 14.0f;
+                eo.w = 24.0f;
+                eo.h = 24.0f;
+                scene.objects.push_back(eo);
+            }
+        }
+        for (int i = 0; i < stv::gsp::CompanionState::kMaxBeams; ++i) {
+            const auto& b = cs.beams[i];
+            if (!b.active || b.kind == 3) continue; // skip sightlines from heavy bloom
+            const float br = float((b.rgb >> 16) & 255u) / 255.0f;
+            const float bg = float((b.rgb >> 8) & 255u) / 255.0f;
+            const float bb = float(b.rgb & 255u) / 255.0f;
+            const float bfade = b.max_life ? float(b.life) / float(b.max_life) : 1.0f;
+            scene.custom_lights.push_back({0.5f * float(b.x0 + b.x1), 0.5f * float(b.y0 + b.y1), 16.0f,
+                                           (b.kind == 4) ? 38.0f : 30.0f, br, bg, bb, 0.10f * bfade});
+            stv::host::EffectObject eo{};
+            eo.slot = 0xF5200000u + u32(i);
+            eo.kind = stv::host::EffectKind::Flame;
+            eo.x = float(b.x1);
+            eo.y = float(b.y1);
+            eo.w = (b.kind == 4) ? 16.0f : 12.0f;
+            eo.h = eo.w;
+            eo.companion = true;
+            scene.objects.push_back(eo);
+            // Midpoint beam light illuminates the arena floor along the shaft
+            eo.slot = 0xF5280000u + u32(i);
+            eo.x = 0.5f * float(b.x0 + b.x1);
+            eo.y = 0.5f * float(b.y0 + b.y1);
+            eo.w = (b.kind == 4) ? 12.0f : 9.0f;
+            eo.h = eo.w;
+            scene.objects.push_back(eo);
+        }
+        for (int i = 0; i < stv::gsp::CompanionState::kMaxLobs; ++i) {
+            const auto& l = cs.lobs[i];
+            if (!l.active) continue;
+            const float u = l.max_ticks ? float(l.tick) / float(l.max_ticks) : 0.0f;
+            const float arc_h = (l.kind == 0) ? (104.0f * u * (1.0f - u)) : 6.0f;
+            // Landing spawns a real companion VariantSpawnKind::Blast; keep the lob visual to a small in-flight glint.
+            stv::host::EffectObject eo{};
+            eo.slot = 0xF5300000u + u32(i);
+            eo.kind = stv::host::EffectKind::Flame;
+            eo.x = float(l.wx_q8 >> 8) - clx;
+            eo.y = float(l.wy_q8 >> 8) - cly - arc_h;
+            eo.w = 10.0f;
+            eo.h = 10.0f;
+            eo.companion = true;
+            scene.objects.push_back(eo);
+        }
+    }
     {
         const auto& prev_dir = g_enhance_effects.packet().weaponFx.director;
         g_prev_camera_trauma = prev_dir.camera_trauma;
@@ -1345,13 +1896,18 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
         g_toast_until = GetTickCount64() + 5000;
         frontend_event("gpu_device_reset", recovered ? 1 : 0, g_resident_effects.error());
     }
-    // Display-rate motion: world sprites are re-placed between game frames.
+    // Display-rate motion: world sprites (and AI companions/lobs) are re-placed
+    // with continuous sub-pixel trajectories and exact DMA Z-order.
     if (use_presentation_rows && smooth_motion() && !m.presentation_tag.empty() &&
-        m.presentation_back.size() == m.presentation_tag.size())
+        m.presentation_back.size() == m.presentation_tag.size() && !m.presentation_motion.empty()) {
+        std::span<const float> ext_span;
+        if (m.presentation_motion_ext.size() == m.presentation_motion.size())
+            ext_span = std::span<const float>(m.presentation_motion_ext.front().data(), m.presentation_motion_ext.size() * 4);
         g_resident_effects.set_motion_layer(std::span<const u16>(m.presentation_tag).subspan(start),
                                             std::span<const u16>(m.presentation_back).subspan(start),
-                                            std::span<const float>(m.presentation_motion.front().data(), m.presentation_motion.size() * 4));
-    else
+                                            std::span<const float>(m.presentation_motion.front().data(), m.presentation_motion.size() * 4),
+                                            ext_span);
+    } else
         g_resident_effects.set_motion_layer({}, {}, {});
     g_resident_ready = g_wnd && g_resident_effects.update_arcade(visible, m.vram_w, width, VIS_H, display_pens(m),
                                                                 wide, title, g_enhance_effects.packet(), g_settings,
@@ -1368,13 +1924,112 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
     g_frame_ready = true;
 }
 
-bool present_current_frame() {
+// Frame rate ARCADE: while the game runs, one picture per game frame (the
+// board's exact 54.7 Hz, no in-between pictures); VSync then shows each one on
+// the next display refresh. Paused, menu and replay screens keep repainting.
+u64 g_presented_capture = ~u64(0);
+bool arcade_frame_cap() {
+    return !g_settings.unlocked_fps && !g_paused && !g_menu && !g_big_replay.active() && !scripted_run();
+}
+bool use_compositor_sync() {
+    // D3D11 flip-model swap chains already pace via Present(1) and the
+    // frame-latency waitable object. Running DwmFlush on top double-syncs and
+    // breaks VRR (G-Sync / FreeSync); reserve DwmFlush for the GDI fallback.
+    return !g_resident_ready && g_settings.sync_presentation() && !g_compositor_failed;
+}
+// Precision hybrid wait until `target_qpc`: sleeps cleanly on the high-res
+// waitable timer until ~0.75 ms before the deadline, then spins with
+// YieldProcessor() for sub-20-microsecond VRR flip precision.
+void wait_until_qpc(HANDLE timer, u64 target_qpc, u64 freq) {
+    if (!freq) return;
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    while (u64(now.QuadPart) < target_qpc) {
+        const double rem = double(target_qpc - u64(now.QuadPart)) / double(freq);
+        if (timer && rem > 0.00075) {
+            LARGE_INTEGER due{};
+            due.QuadPart = -LONGLONG((rem - 0.00055) * 1e7);
+            if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+                WaitForSingleObject(timer, 20);
+        } else if (!timer && rem > 0.002) {
+            Sleep(1);
+        } else {
+            YieldProcessor();
+        }
+        QueryPerformanceCounter(&now);
+    }
+}
+
+double display_refresh_hz(HWND wnd);
+bool vrr_pacing_eligible();
+
+double next_vrr_wake_seconds(u64 now) {
+    if (!vrr_pacing_eligible() || !g_vrr_pacer.pacing_active()) return 1.0;
+    u64 flip_qpc = 0; float phase = 1.f; double shown_s = 0.0, shown_p = 0.0;
+    if (!g_vrr_pacer.next_subframe(now, g_sim_clock->deadline(), g_sim_clock->completed(),
+                                   flip_qpc, phase, shown_s, shown_p))
+        return 1.0;
+    const u64 pre_ticks = u64(double(g_sim_clock->frequency()) * 0.0035);
+    const u64 wake_qpc = flip_qpc > pre_ticks ? (flip_qpc - pre_ticks) : 0;
+    return now < wake_qpc ? double(wake_qpc - now) / double(g_sim_clock->frequency()) : 0.0;
+}
+
+bool present_current_frame(HANDLE timer = nullptr) {
     if (!g_frame_ready || !IsWindowVisible(g_wnd) || IsIconic(g_wnd)) return false;
+    // Check VRR precision pacing first (both ARCADE 54.71 Hz and UNLOCKED N*54.71 Hz).
+    if (vrr_pacing_eligible()) {
+        g_vrr_pacer.configure(display_refresh_hz(g_wnd), g_settings.unlocked_fps, g_sim_clock->frequency());
+        if (g_vrr_pacer.pacing_active()) {
+            LARGE_INTEGER q{};
+            QueryPerformanceCounter(&q);
+            const u64 now = u64(q.QuadPart);
+            u64 flip_qpc = 0; float phase = 1.f; double shown_s = 0.0, shown_p = 0.0;
+            if (!g_vrr_pacer.next_subframe(now, g_sim_clock->deadline(), g_sim_clock->completed(),
+                                           flip_qpc, phase, shown_s, shown_p))
+                return false;
+            // Stay 100% message-responsive until ~3.5 ms before the target flip,
+            // then pre-render + Flush early so GPU work finishes well ahead of Present.
+            const u64 pre_ticks = u64(double(g_sim_clock->frequency()) * 0.0035);
+            if (flip_qpc > now + pre_ticks) return false;
+            const double rem = double(flip_qpc > now ? (flip_qpc - now) : 0) / double(g_sim_clock->frequency());
+            if (!g_resident_effects.wait_present_until(timer, std::min(rem, 0.003))) {
+                QueryPerformanceCounter(&q);
+                if (u64(q.QuadPart) < flip_qpc) return false;
+            }
+            g_camera_phase = smooth_motion() ? phase : 1.0f;
+            g_shown_seconds = shown_s;
+            g_shown_period = shown_p;
+            g_last_paint_ok = false;
+            render_frame(g_wnd, false, /*defer_present=*/true);
+            if (g_deferred_present_ready) {
+                wait_until_qpc(timer, flip_qpc, g_sim_clock->frequency());
+                finish_deferred_present(g_wnd);
+            }
+            if (g_resident_effects.last_present_occluded()) {
+                g_vrr_pacer.commit_subframe(flip_qpc);
+                return false;
+            }
+            if (g_last_paint_ok) {
+                uint64_t sync_ref = 0, sync_qpc = 0;
+                const bool has_stats = g_resident_effects.frame_statistics(sync_ref, sync_qpc);
+                g_vrr_pacer.observe_flip(has_stats, sync_ref, sync_qpc);
+                g_vrr_pacer.commit_subframe(flip_qpc);
+                g_presented_capture = g_frame_captures;
+                if (smooth_motion() && g_shown_period > 0.0) g_motion.add(g_shown_seconds, g_shown_period);
+                if (g_vrr_pacer.status() == stv::host::VrrPacer::Status::FixedRefresh) {
+                    g_present_clock.reset();
+                    g_slot_pending = false;
+                }
+            }
+            return g_last_paint_ok;
+        }
+    }
+    if (arcade_frame_cap() && g_frame_captures == g_presented_capture) return false;
     // VSync first: its readiness check does not consume anything, while the
     // swap chain's waitable object below is consumed by a successful wait. A
     // consumed wait that is then refused by VSync is never matched by a
     // Present, so the object starves and only the 250 ms fallback presents.
-    if (g_settings.sync_presentation() && !g_compositor_failed) {
+    if (use_compositor_sync()) {
         if (!g_dwm_flush || !g_compositor.start(g_dwm_flush) || g_compositor.errors()) {
             g_compositor_failed = true;
             // Keep the saved preference intact. Report a failed compositor
@@ -1385,27 +2040,43 @@ bool present_current_frame() {
             return false;
         }
     }
-    // Display-paced: wait for the swap chain (bounded by the next game tick)
-    // instead of polling Present(DO_NOT_WAIT). Variable refresh follows the
-    // app's rate through the same object.
+    // Display-paced: wait for the swap chain (bounded by the next game tick
+    // using the high-resolution waitable timer) instead of polling
+    // Present(DO_NOT_WAIT) or truncating to integer milliseconds.
     if (g_resident_ready) {
         double remaining = 0.0;
         if (g_sim_clock) {
             LARGE_INTEGER q{};
             QueryPerformanceCounter(&q);
             remaining = g_sim_clock->remaining_seconds(u64(q.QuadPart));
+            if (g_tick_hold > u64(q.QuadPart))
+                remaining = std::max(remaining, double(g_tick_hold - u64(q.QuadPart)) / double(g_sim_clock->frequency()));
         }
-        const unsigned timeout = unsigned(std::clamp(remaining * 1000.0, 0.0, 20.0));
-        if (!g_resident_effects.wait_present(timeout)) return false;
+        if (!g_resident_effects.wait_present_until(timer, remaining)) return false;
     }
-    // Interpolate at the instant of this present; a wait above can be a display
-    // frame long.
-    if (smooth_motion()) refresh_presentation_phase();
+    // A game tick that came due during the wait runs before this picture is
+    // drawn, so the picture never holds on the old step. The display slot
+    // stays claimed for the present that follows the tick.
+    // Interpolate at this display slot's time, not at the wait's entry.
+    if (smooth_motion() && !claim_presentation_slot()) return false;
     g_last_paint_ok = false;
-    InvalidateRect(g_wnd, nullptr, FALSE);
-    // WM_PAINT is synchronous here: count completed GDI draws, not invalidations
-    // coalesced by the message queue. There is no software presentation cap.
-    UpdateWindow(g_wnd);
+    if (g_resident_ready) {
+        // Render directly without InvalidateRect/UpdateWindow/BeginPaint so
+        // Windows 11 DWM never drops Hardware Independent Flip / MPO.
+        render_frame(g_wnd, false, false);
+    } else {
+        InvalidateRect(g_wnd, nullptr, FALSE);
+        // WM_PAINT is synchronous here: count completed GDI draws, not invalidations
+        // coalesced by the message queue. There is no software presentation cap.
+        UpdateWindow(g_wnd);
+    }
+    if (g_resident_ready && g_resident_effects.last_present_occluded()) {
+        g_slot_pending = false;
+        g_present_clock.reset();
+        return false;
+    }
+    if (g_last_paint_ok) { g_slot_pending = false; schedule_ticks_after_present(); g_presented_capture = g_frame_captures; }
+    if (g_last_paint_ok && smooth_motion() && g_shown_period > 0.0) g_motion.add(g_shown_seconds, g_shown_period);
     return g_last_paint_ok;
 }
 
@@ -1415,7 +2086,7 @@ bool present_current_frame() {
 // The compositor can release presentation before the next simulation deadline.
 // Neither it nor the message queue may block fixed-rate game/audio work.
 void wait_seconds(HANDLE timer, double s, HANDLE compositor_ready = nullptr) {
-    if (s < 0.0005) return;
+    if (s < 0.00025) return;
     LARGE_INTEGER due;
     due.QuadPart = -LONGLONG(s * 1e7);   // relative, 100 ns units
     if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
@@ -1427,28 +2098,54 @@ void wait_seconds(HANDLE timer, double s, HANDLE compositor_ready = nullptr) {
 }
 
 HANDLE presentation_wait_event() {
-    if (g_settings.sync_presentation() && !g_compositor_failed) return g_compositor.pending_event();
-    // Unlocked: display-paced presents are retried on the frame timer; the
-    // swap chain's own waitable object is consumed by the present attempt.
+    if (use_compositor_sync()) return g_compositor.pending_event();
+    // D3D11 flip-model waits directly on the swap chain's waitable object in
+    // present_current_frame() with the high-resolution timer.
     return nullptr;
 }
 
-// Refresh rate of the monitor showing the window, re-read at most once a second
-// (moves between monitors and mode changes). Falls back to 60 Hz.
+// Exact rational refresh rate of the monitor showing the window via
+// QueryDisplayConfig (distinguishing 59.94 vs 60.0, 119.88 vs 120.0, 143.998
+// vs 144.0, etc.), cached until WM_DISPLAYCHANGE/WM_MOVE/WM_SIZE invalidates
+// it. Falls back to EnumDisplaySettingsW, then 60 Hz.
+bool g_refresh_dirty = true;
 double display_refresh_hz(HWND wnd) {
     static double hz = 60.0;
-    static ULONGLONG checked = 0;
-    const ULONGLONG tick = GetTickCount64();
-    if (checked && tick - checked < 1000) return hz;
-    checked = tick;
+    if (!g_refresh_dirty) return hz;
+    g_refresh_dirty = false;
     MONITORINFOEXW info{};
     info.cbSize = sizeof info;
+    HMONITOR monitor = MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST);
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) return hz;
+    UINT32 num_paths = 0, num_modes = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &num_paths, &num_modes) == ERROR_SUCCESS && num_paths > 0) {
+        std::vector<DISPLAYCONFIG_PATH_INFO> paths(num_paths);
+        std::vector<DISPLAYCONFIG_MODE_INFO> modes(num_modes);
+        if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &num_paths, paths.data(), &num_modes, modes.data(), nullptr) == ERROR_SUCCESS) {
+            for (UINT32 i = 0; i < num_paths; ++i) {
+                DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
+                src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+                src_name.header.size = sizeof(src_name);
+                src_name.header.adapterId = paths[i].sourceInfo.adapterId;
+                src_name.header.id = paths[i].sourceInfo.id;
+                if (DisplayConfigGetDeviceInfo(&src_name.header) == ERROR_SUCCESS &&
+                    std::wcscmp(src_name.viewGdiDeviceName, info.szDevice) == 0) {
+                    const auto& r = paths[i].targetInfo.refreshRate;
+                    if (r.Denominator > 0 && r.Numerator > 0) {
+                        const double exact = double(r.Numerator) / double(r.Denominator);
+                        if (exact >= 30.0 && exact <= 1000.0) {
+                            hz = exact;
+                            return hz;
+                        }
+                    }
+                }
+            }
+        }
+    }
     DEVMODEW mode{};
     mode.dmSize = sizeof mode;
-    if (HMONITOR monitor = MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST);
-        monitor && GetMonitorInfoW(monitor, &info) && EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
-        mode.dmDisplayFrequency > 1)
-        hz = std::clamp(double(mode.dmDisplayFrequency), 30.0, 500.0);
+    if (EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+        hz = std::clamp(double(mode.dmDisplayFrequency), 30.0, 1000.0);
     return hz;
 }
 
@@ -1460,6 +2157,10 @@ void run_one_frame() {
     // stock explosion disc is left out of the presented picture.
     g_m.hide_stock_blasts = g_enhanced && g_settings.enhance && g_settings.fire && g_resident_ready;
     apply_characters(g_m);
+    apply_companions(g_m);
+    // Local play records the roster in force for this frame (before its controls) so the
+    // run replays with the same companions; an online room records its roster once, at the start.
+    if (companion_owner() == CompanionOwner::Settings) g_proof.companions(stv::net::companion_roster_bytes(g_m));
     g_frame_done = false;
     // YM synthesis runs on a worker unless an exact per-timeslice PCM audit or
     // online play needs the synchronous path (both read PCM per base).
@@ -1488,7 +2189,8 @@ void run_one_frame() {
 // The sound board must run with it: main-CPU state depends on the sound
 // handshake (a main-CPU-only fork diverged from held-input replay).
 const Machine& local_video_frame() {
-    if (!g_settings.run_ahead || g_m.stop || !g_snd.fault.empty()) return g_m;
+    // A leaderboard replay shows the recorded frames themselves: no prediction from held controls.
+    if (!g_settings.run_ahead || g_lbr.active() || g_m.stop || !g_snd.fault.empty()) return g_m;
     static Machine future;
     static stv::snd::Board sound;
     // Program, native tables, graphics and sound ROMs (about 10 MB) are
@@ -1508,14 +2210,16 @@ const Machine& local_video_frame() {
     // predicted frame out of the memcpy; the fork renders into sized scratch
     // rows instead of a copy of the live ones.
     struct DisplayRows {
-        std::vector<u16> shown, clean, tag, back;
+        std::vector<u16> frame, shown, clean, tag, back;
         void take(Machine& m) {
+            frame.swap(m.frame);
             shown.swap(m.presentation_frame);
             clean.swap(m.presentation_without_blobs);
             tag.swap(m.presentation_tag);
             back.swap(m.presentation_back);
         }
-        void fit(std::size_t rows, std::size_t clean_rows) {
+        void fit(std::size_t frame_rows, std::size_t rows, std::size_t clean_rows) {
+            if (frame.size() != frame_rows) frame.assign(frame_rows, 0);
             if (shown.size() != rows) shown.assign(rows, 0);
             if (tag.size() != rows) tag.assign(rows, 0);
             if (back.size() != rows) back.assign(rows, 0);
@@ -1525,7 +2229,7 @@ const Machine& local_video_frame() {
     static DisplayRows display;   // between calls: the rows of the last prediction
     display.take(future);         // empty on the first call or after a failed prediction
     const std::size_t shown_rows = g_m.presentation_frame.size();
-    display.fit(shown_rows, g_m.presentation_without_blobs.empty() ? 0 : shown_rows);
+    display.fit(g_m.frame.size(), shown_rows, g_m.presentation_without_blobs.empty() ? 0 : shown_rows);
     DisplayRows live_rows;
     live_rows.take(g_m);
     try {
@@ -1629,25 +2333,81 @@ struct NetPlay {
     std::vector<ResyncTraceRow> resync_trace;
 } g_net;
 
-// Presentation phase at the instant of a present: 0 right after a game tick,
-// 1 just before the next. Read from the live frame clock so a display-paced
-// wait cannot leave a stale interpolation value.
-void refresh_presentation_phase() {
-    if (!g_sim_clock) return;
+// Presentation phase for the display slot just claimed: 0 right after a game
+// tick, 1 just before the next. Returns false when a game tick belongs before
+// this picture; the slot stays claimed and is drawn right after that tick.
+bool claim_presentation_slot() {
+    if (!g_sim_clock) return true;
     const bool paused = g_paused || g_menu || g_connecting ||
         (g_net.on && g_net.session && g_net.session->paused_by_peer());
-    if (paused) { g_camera_phase = 1.0f; return; }
-    LARGE_INTEGER now{};
-    QueryPerformanceCounter(&now);
+    if (paused) {
+        g_camera_phase = 1.0f; g_present_clock.reset(); g_shown_period = 0.0; g_slot_pending = false;
+        return true;
+    }
+    LARGE_INTEGER stamp{};
+    QueryPerformanceCounter(&stamp);
+    const u64 now = u64(stamp.QuadPart);
+    // Interpolate at the display's evenly spaced refresh, not at the instant
+    // this thread woke: wake-up and a preceding game tick move the latter.
+    const double frequency = double(g_sim_clock->frequency());
+    const double nominal = frequency / display_refresh_hz(g_wnd);
+    if (g_present_raw) {
+        g_slot_time = now;
+    } else if (!g_slot_pending || now - g_slot_sampled > u64(nominal * 4.0)) {
+        g_slot_time = g_present_clock.sample(now, nominal);
+        g_slot_sampled = now;
+        g_slot_pending = true;
+    }
+    if (!g_present_raw && g_sim_clock->due(g_slot_time)) {
+        if (!g_sim_clock->due(now)) g_tick_lead = g_slot_time - now + 1;
+        g_tick_hold = 0;
+        ++g_motion.tick_first;
+        return false;
+    }
     g_camera_phase = float(std::clamp(
-        1.0 - g_sim_clock->remaining_seconds(u64(now.QuadPart)) / stv::host::FrameClock::kSeconds, 0.0, 1.0));
+        1.0 - g_sim_clock->remaining_seconds(g_slot_time) / stv::host::FrameClock::kSeconds, 0.0, 1.0));
+    g_shown_seconds = (double(g_sim_clock->completed()) + double(g_camera_phase)) * stv::host::FrameClock::kSeconds;
+    g_shown_period = (g_present_clock.locked() ? g_present_clock.period() : nominal) / frequency;
+    return true;
 }
 
-// Every interactive mode presents at the display rate (unlocked, display sync
-// and VSync alike), which is rarely the board's 54.7 Hz: camera, sprites and
-// particles glide between game frames in all of them. Scripted captures keep
-// the exact newest picture unless they ask for the unlocked frame rate.
-bool smooth_motion() { return g_settings.unlocked_fps || !scripted_run(); }
+// A game tick costs a few milliseconds. Run at its host deadline it lands at
+// any point of the refresh, sometimes between the display's wake-up and the
+// present (a late or repeated picture), and "has it run" then disagrees with
+// "does this picture show it" (a held or skipped motion step). Offline, each
+// tick instead runs in the idle time right after the last picture that must
+// not show it: at most one refresh (capped at 9 ms) before its deadline, with
+// the average rate still fixed by the absolute deadlines. Online play keeps
+// ticking at the host deadline.
+void schedule_ticks_after_present() {
+    g_tick_hold = 0;
+    if (g_present_raw || !g_sim_clock || g_net.on || !smooth_motion() || !g_present_clock.locked() || g_shown_period <= 0.0) return;
+    LARGE_INTEGER stamp{};
+    QueryPerformanceCounter(&stamp);
+    const u64 now = u64(stamp.QuadPart), frequency = g_sim_clock->frequency();
+    const u64 next = g_slot_time + u64(g_present_clock.period());   // the next picture's time
+    if (g_sim_clock->due(next)) {
+        // Allow up to one full display refresh (capped below one game frame) so
+        // 60 Hz displays have no dead zone where a tick collides with VBlank.
+        const u64 max_lead = std::min(u64(g_present_clock.period()), frequency * 17 / 1000);
+        if (next > now) g_tick_lead = std::min(next - now, max_lead);
+    } else {
+        g_tick_hold = next + frequency * 3 / 1000;   // a late wake-up is waited for, briefly
+    }
+}
+
+// Frame rate UNLOCKED presents at the display rate (VSync on) or as fast as the
+// GPU allows (VSync off), which is rarely the board's 54.7 Hz: camera, sprites
+// and particles glide between game frames. ARCADE (and scripted captures) shows
+// the exact newest game frame.
+bool smooth_motion() { return g_settings.unlocked_fps; }
+
+bool vrr_pacing_eligible() {
+    return g_resident_ready && g_present_pacing_enabled && g_settings.vsync &&
+           !g_net.on && !g_present_raw && !g_paused && !g_menu && !g_connecting &&
+           !g_big_replay.active() && !scripted_run() && g_sim_clock != nullptr;
+}
+
 
 bool ym_async_allowed() { return !g_net.audio_audit.enabled; }
 // Staged inputs applied inside g_m.on_vblank so CoScheduler's coupled sound
@@ -1791,6 +2551,7 @@ void connect_machine_callbacks() {
     g_m.enable_sprite_coverage();
     g_camera = {};
     g_enemy_remains={};
+    g_player_corpses={};
     g_audio_peaks.reset();
     g_enhance_effects.reset_room_cinema();
     // In online play this coupled machine executes confirmed inputs only.
@@ -1798,7 +2559,10 @@ void connect_machine_callbacks() {
         if((g_settings.enhance && (g_settings.explosive_debris || g_settings.persistent_gore ||
             g_settings.destruction || g_settings.blood || g_settings.particles)) || g_settings.room_cinema)
             g_enemy_remains.observe(g_m.ram,event,node,g_m.c.cyc,g_m.gfx,g_m.pens,partner);
-        if(!g_net.on) g_achievements.object(g_m,event,node,partner);
+        if(!g_lbr.active()) {
+            if(!g_net.on) g_achievements.object(g_m,event,node,partner);
+            g_run_kills.object(g_m,event,node,partner);
+        }
         if(g_m.enhanced) g_show_log.observe(g_m.ram,event,node,partner);
     };
     g_sched->on_base = [](const stv::snd::Atto& base) {
@@ -1824,8 +2588,30 @@ void connect_machine_callbacks() {
             g_vblank_inputs_pending = false;
         }
         if (!g_script1.empty()) apply_script(g_m.frame_number);
-        g_achievements.frame(g_m, g_net.on);
-        for (auto& n : g_achievements.take_notices()) g_ach_toasts.push(std::move(n.title), std::move(n.description), n.points);
+        if (!g_lbr.active()) {   // a leaderboard replay never unlocks, counts or records anything
+            g_achievements.frame(g_m, g_net.on);
+            for (auto& n : g_achievements.take_notices()) g_ach_toasts.push(std::move(n.title), std::move(n.description), n.points);
+            // Companions that fight in a live game make this a COMPANIONS board run (as the verifier judges it).
+            g_companion_run.frame(g_m);
+            if (g_run_kills.frame(g_m)) {
+                g_proof.mark_game_start();
+                g_prev_run_kills = {};
+            }
+            for (int p = 0; p < 2; ++p) {
+                const std::uint32_t cur = g_run_kills.kills(p);
+                if (cur > g_prev_run_kills[std::size_t(p)]) {
+                    g_settings.character_kills[stv::host::character::id(player_character(p))] +=
+                        std::uint64_t(cur - g_prev_run_kills[std::size_t(p)]);
+                    g_char_kills_dirty = true;
+                }
+                g_prev_run_kills[std::size_t(p)] = cur;
+            }
+            const auto sc = stv::gsp::game_scene_state(g_m);
+            if (g_char_kills_dirty && (sc == 0x30 || sc == 0x40)) {
+                g_char_kills_dirty = false;
+                save_preferences();
+            }
+        }
         g_frame_done = true;
         g_sched->request_stop();
     };
@@ -2309,6 +3095,38 @@ bool extract_snapshot(const std::vector<u16>& words, std::size_t at, std::vector
     return true;
 }
 
+// A room started from power-on plays with the host's AI companions. The host adds its
+// roster to the agreed settings (6 words: tag, then enabled|character<<8 and outfit per
+// slot); both peers take it off again and give it to both of their machines before frame 0.
+// A drop-in join needs none of this: the snapshot carries the live companions.
+constexpr u16 kRoomRosterTag[2] = {0x4d43, 0x5350};   // "CMPS"
+constexpr std::size_t kRoomRosterWords = 2 + 2 * std::size_t(stv::gsp::kMaxCompanions);
+void append_room_roster(std::vector<u16>& words) {
+    stv::gsp::CompanionSlotConfig cfg[stv::gsp::kMaxCompanions]{};
+    if (g_enhanced) settings_roster(cfg);
+    words.insert(words.end(), std::begin(kRoomRosterTag), std::end(kRoomRosterTag));
+    for (const auto& c : cfg) {
+        words.push_back(u16((c.enabled ? 1u : 0u) | (u32(c.char_id) << 8)));
+        words.push_back(c.enabled ? c.outfit : u16(0));
+    }
+}
+bool take_room_roster(std::vector<u16>& words, std::size_t cmos_words,
+                      stv::gsp::CompanionSlotConfig (&cfg)[stv::gsp::kMaxCompanions]) {
+    if (words.size() != cmos_words + kRoomRosterWords || words[cmos_words] != kRoomRosterTag[0] ||
+        words[cmos_words + 1] != kRoomRosterTag[1]) return false;
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+        const u16 slot = words[cmos_words + 2 + std::size_t(i) * 2], outfit = words[cmos_words + 3 + std::size_t(i) * 2];
+        if ((slot & 0xfe) || (slot >> 8) >= stv::host::character::kCount || outfit > 15 || (!(slot & 1) && (slot || outfit)))
+            return false;
+        cfg[i] = {};
+        cfg[i].enabled = u8(slot & 1);
+        cfg[i].char_id = u8(slot >> 8);
+        cfg[i].outfit = u8(outfit);
+    }
+    words.resize(cmos_words);
+    return true;
+}
+
 // Connect, check compatibility, agree on the host's CMOS and set up both machines.
 bool start_rollback_session();
 bool net_connect(const std::filesystem::path& zip) {
@@ -2324,6 +3142,8 @@ bool net_connect(const std::filesystem::path& zip) {
     if (resume_host) {
         join_snapshot = coupled_snapshot();
         append_snapshot(agreed_cmos, join_snapshot);
+    } else if (g_net.host) {
+        append_room_roster(agreed_cmos);
     }
     std::string err;
     if (g_net.trace_invalid) {
@@ -2352,7 +3172,8 @@ bool net_connect(const std::filesystem::path& zip) {
         }
         g_net.udp = std::move(direct);
     }
-    stv::net::Handshake hs(g_net.host, stv::net::fingerprint(g_m), agreed_cmos, bool(g_lobby));
+    // Sized transfer on every route (rooms and direct UDP): the agreed words carry more than the CMOS.
+    stv::net::Handshake hs(g_net.host, stv::net::fingerprint(g_m), agreed_cmos, true);
     LARGE_INTEGER freq, t0, now;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
@@ -2414,8 +3235,14 @@ bool net_connect(const std::filesystem::path& zip) {
     }
     g_paused = false;
     g_status.clear();
+    stv::gsp::CompanionSlotConfig room_roster[stv::gsp::kMaxCompanions]{};
+    if (!take_room_roster(agreed_cmos, cmos_words, room_roster) && agreed_cmos.size() <= cmos_words + kRoomRosterWords) {
+        g_menu_status = "The host's game settings could not be read.";
+        return false;
+    }
     // the rollback machine: same program image, same (host's) CMOS
     g_net.mr = std::make_unique<Machine>();
+    g_net.mr->bonus_skip_enabled = true;
     if (!stv::gsp::load_imported_roms(*g_net.mr, zip, err)) return false;
     if (g_enhanced) {
         g_net.mr->enhanced = true;
@@ -2463,7 +3290,27 @@ bool net_connect(const std::filesystem::path& zip) {
         g_room_boot_cmos = boot_cmos;
         g_room_history.clear(); g_room_frames = 0;
     }
-    if (!resume_host) g_m.cmos = boot_cmos;
+    if (!resume_host) {
+        g_m.cmos = boot_cmos;
+        g_proof.begin(g_enhanced, boot_cmos);
+        g_service_changed = false;
+        g_boot_adjustments_valid = false;
+        g_run_kills.reset();
+        g_prev_run_kills = {};
+        // Both machines of both peers start frame 0 with the room's roster; the proof names it.
+        for (Machine* m : {&g_m, g_net.mr.get()}) {
+            stv::gsp::companions_clear_config(*m);
+            stv::gsp::companions_apply_roster(*m, room_roster);
+        }
+        g_companion_run = {};
+        g_proof.companions(stv::net::companion_roster_bytes(g_m));
+        int room_companions = 0;
+        for (const auto& c : room_roster) room_companions += c.enabled ? 1 : 0;
+        if (room_companions && !g_net.host) {
+            g_toast = room_companions == 1 ? "THIS ROOM PLAYS WITH THE HOST'S AI COMPANION" : "THIS ROOM PLAYS WITH THE HOST'S 2 AI COMPANIONS";
+            g_toast_until = GetTickCount64() + 5000;
+        }
+    }
     for (std::size_t i = cmos_words; i < agreed_cmos.size(); i += 7) {
         const u32 p1 = agreed_cmos[i] | (u32(agreed_cmos[i+1]) << 16);
         const u32 p2 = agreed_cmos[i+2] | (u32(agreed_cmos[i+3]) << 16);
@@ -2480,6 +3327,7 @@ bool net_connect(const std::filesystem::path& zip) {
             g_net.runner->step(p1,p2);
             if (before) g_net.mr->ports[1] = agreed_cmos[i+6];
             if (!resume_host) {
+                g_proof.add(p1, p2, before ? std::optional<u16>(agreed_cmos[i+6]) : std::nullopt);
                 if (!before) { g_vblank_p1 = p1; g_vblank_p2 = p2; g_vblank_inputs_pending = true; }
                 run_one_frame();
                 g_vblank_inputs_pending = false;
@@ -2524,6 +3372,7 @@ bool start_rollback_session() {
     // RollbackSession has already restored the predicted/displayed FrameRunner.
     // Its main-only snapshot cannot restore the coupled confirmed-audio owner.
     g_net.session->on_resync = [](u32 base, const std::vector<u8>&) {
+        g_proof.taint();
         net_confirmed_resync_notice(base);
     };
     // Automation mutates one bit at the first exchanged-hash frame >= F.
@@ -2593,11 +3442,13 @@ void net_tick(bool audio, bool& output_was_paused) {
         // Apply confirmed inputs inside g_m.on_vblank at the exact vblank cycle
         // before CoScheduler::start_slice() executes the post-vblank ISR,
         // matching FrameRunner (g_net.mr) so audio never diverges from video.
+        g_proof.add(p1, p2, std::nullopt);
         g_vblank_p1 = p1; g_vblank_p2 = p2; g_vblank_inputs_pending = true;
         run_one_frame();                       // to vblank 'played'
         g_vblank_inputs_pending = false;
         if (g_lobby && g_net.host) record_room_frame(p1,p2);
         ++g_net.played;
+        if (g_frame_done && !g_lbr.active()) leaderboard_after_frame();
         const bool accepted = audio && g_audio.ok();
         deliver_audio(accepted);
         if (accepted) {
@@ -2642,6 +3493,7 @@ void net_tick(bool audio, bool& output_was_paused) {
 
 // the enhanced profile keeps its own CMOS (high scores and audits differ from the original game)
 std::wstring cmos_path() { return g_data_dir + (g_enhanced ? L"\\cmos-l8-16x9.bin" : L"\\cmos-l8.bin"); }
+std::wstring profile_cmos_path(bool enhanced) { return g_data_dir + (enhanced ? L"\\cmos-l8-16x9.bin" : L"\\cmos-l8.bin"); }
 std::wstring profile_path() { return g_data_dir + L"\\profile.cfg"; }
 bool load_profile() {
     if (g_launch_mode >= 0) return g_launch_mode == 1;
@@ -2684,6 +3536,7 @@ stv::host::PcMenuContext menu_context() {
     context.online = g_net.on;
     context.public_host = g_epic_room && g_lobby && g_lobby->hosting();
     context.title_options = g_title_submenu;
+    context.service_ready = stv::host::service::ready(g_m.cmos);
 #if !defined(STV_PLAYER_RELEASE) || !STV_PLAYER_RELEASE
     context.development_profile_chooser = false;
 #endif
@@ -2810,6 +3663,11 @@ bool scripted_run() {
            GetEnvironmentVariableW(L"STV_NET_INPUTS", nullptr, 0) != 0;
 }
 
+CompanionOwner companion_owner() {
+    if (!g_enhanced || !g_m.enhanced) return CompanionOwner::None;
+    return g_net.on || g_lbr.active() ? CompanionOwner::Machine : CompanionOwner::Settings;
+}
+
 // Weapon variants are part of the Widescreen rules (ruleset 4): every
 // Widescreen machine, local, netplay (peers share one build) and the replay
 // verifier (stv::net::run_replay), plays them at the balanced rate; Arcade never
@@ -2826,7 +3684,19 @@ void sync_variant_state() {
                 // The fanfare grows with the item's tier (retail, Normal .. Ultra).
                 g_show.item_pickup(player, variant);
                 g_pickup_chime.trigger(stv::gsp::pickup_tier(variant));
-                if (!g_net.on) g_achievements.pickup(g_m, player, variant);
+                if (!g_net.on && !g_lbr.active()) g_achievements.pickup(g_m, player, variant);
+                if (g_pending_pickup_bursts.size() < 8u && g_m.ram.size() > 0x29u) {
+                    const int cam_x = int(s16(g_m.ram[0x28u])), cam_y = int(s16(g_m.ram[0x29u]));
+                    const auto pivot = stv::host::crosshair::torso_pivot(g_m.ram, player & 1, cam_x, cam_y);
+                    if (pivot.valid) {
+                        if (variant >= 1u && variant < std::uint16_t(stv::gsp::Variant::Count)) {
+                            const auto meta = classify_variant_fx(variant);
+                            g_pending_pickup_bursts.push_back({float(pivot.x), float(pivot.y), meta.tier, meta.element, meta.color});
+                        } else {
+                            g_pending_pickup_bursts.push_back({float(pivot.x), float(pivot.y), 1, stv::host::EffectElement::Gold, 0xffd84au});
+                        }
+                    }
+                }
             };
     } else if (g_m.on_variant_pickup) {
         g_m.on_variant_pickup = {};
@@ -2892,15 +3762,22 @@ void retain_room_scores() {
 // itself writes to its high-score tables during local play; the network
 // client only fetches while the leaderboard screen is open.
 stv::host::GlobalLeaderboardScreen g_global_lb;
+stv::host::GlobalLeaderboardFeed g_lb_feed;
 rl::lb::Client g_lb_client;
 std::array<stv::host::ArcadeScoreWatch,2> g_lb_watch;
 std::uint64_t g_lb_revision = 0;
+std::uint64_t g_lb_feed_revision = 0;
+ULONGLONG g_lb_feed_poll_at = 0;
 ULONGLONG g_lb_repaint_at = 0;
 std::int64_t lb_now() { return std::int64_t(std::time(nullptr)); }
 // STV_LEADERBOARD_TEST=1 lets a scripted replay (fresh power-on CMOS, never
 // saved) exercise the real capture/upload path; point it at a test server.
 bool g_lb_scripted_test = false;
 void start_leaderboard(bool automated) {
+    g_global_lb.sprite = [](HDC dc, int c, RECT box, bool) { g_lb_sprites.draw(dc, g_m, c, box); };
+    g_global_lb.character_name = [](int c) -> const char* {
+        return stv::host::character::valid(c) ? stv::host::character::name(c) : nullptr;
+    };
     g_lb_scripted_test = GetEnvironmentVariableW(L"STV_LEADERBOARD_TEST", nullptr, 0) != 0 &&
                          GetEnvironmentVariableW(L"STV_LEADERBOARD_URL", nullptr, 0) != 0;
     if ((automated && !g_lb_scripted_test) || GetEnvironmentVariableW(L"STV_LEADERBOARD_OFF", nullptr, 0) != 0) return;
@@ -2921,16 +3798,163 @@ void start_leaderboard(bool automated) {
     config.version = stv::host::kLeaderboardClientVersion;
     config.data_dir = g_data_dir + L"\\leaderboard";
     if (g_portable) config.identity_dir = config.data_dir;   // not the shared AppData id
+    g_lb_feed.reset(lb_now());
+    g_lb_feed_revision = 0;
+    g_lb_feed_poll_at = 0;
     if (!g_lb_client.start(config)) write_player_log("Global leaderboard client could not start.");
 }
+// Options > Service changes the original operator adjustments exactly as the
+// arcade's own service menu does (service_adjust.hpp), in the running machine
+// and in the other profile's saved CMOS, so arcade and widescreen share them.
+// A profile whose CMOS the game has not initialised yet (never booted or
+// factory-cleared) receives the values once its boot has written defaults.
+// Any change after power-on makes this run's scores unranked (g_service_changed).
+struct ServicePending {
+    std::array<std::uint32_t, stv::host::kAdjustmentCount> values{};
+    std::array<std::uint8_t, 2> pending{};   // [arcade, widescreen]
+};
+std::wstring service_pending_path() { return g_data_dir + L"\\service-adjust.bin"; }
+bool read_service_pending(ServicePending& p) {
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, service_pending_path().c_str(), L"rb") != 0 || !f) return false;
+    const bool ok = std::fread(&p, sizeof p, 1, f) == 1;
+    std::fclose(f);
+    return ok;
+}
+void write_service_pending(const ServicePending& p) {
+    const std::wstring tmp = service_pending_path() + L".tmp";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f) return;
+    bool ok = std::fwrite(&p, sizeof p, 1, f) == 1;
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) MoveFileExW(tmp.c_str(), service_pending_path().c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+// Replays every Service row in menu order (pricing first, as LD_CTAB then the
+// custom pricing rows) so the original side effects happen in the same order.
+bool apply_service_values(std::vector<u16>& cmos, const std::array<std::uint32_t, stv::host::kAdjustmentCount>& values) {
+    bool changed = false;
+    for (const auto& a : stv::host::service::kAdjusts) changed |= stv::host::service::set(cmos, a, values[a.number]);
+    return changed;
+}
+void service_changed_live() {
+    g_service_changed = true;
+    g_proof.taint();
+    save_cmos();
+}
+// Shown once per entry into Options > Service, the first time a change leaves
+// the settings away from the retail factory values (build_board_view re-arms it).
+// Blocks menu navigation behind it until dismissed with A / B / Enter / Esc / Space.
+bool g_service_warned = false;
+bool g_service_warning_open = false;
+void service_warn_if_unranked() {
+    if (g_service_warned || stv::host::non_default_adjustments(g_m.cmos).empty()) return;
+    g_service_warned = true;
+    g_service_warning_open = true;
+}
+// Copies the running machine's Service values to the other profile's saved CMOS
+// (or marks them pending until that profile has booted).
+void service_store_and_propagate(bool factory);
+void apply_service_adjust(stv::host::PcMenuItem item, int delta) {
+    namespace sv = stv::host::service;
+    const auto index = std::size_t(item) - std::size_t(stv::host::PcMenuItem::ServicePricing);
+    if (index >= sv::kAdjusts.size() || g_net.on || !sv::ready(g_m.cmos)) return;
+    if (!sv::step(g_m.cmos, sv::kAdjusts[index], delta ? delta : 1)) return;
+    service_changed_live();
+    service_warn_if_unranked();
+    if (!scripted_run()) service_store_and_propagate(false);
+}
+// Options > Service "Restore factory settings": both profiles back to the retail
+// factory adjustments. A run that already changed them stays unranked until the
+// next power-on (its replay proof is tainted).
+void apply_service_factory_reset() {
+    namespace sv = stv::host::service;
+    if (g_net.on || !sv::ready(g_m.cmos)) return;
+    const bool changed = sv::factory_reset(g_m.cmos);
+    if (changed) service_changed_live();
+    if (!scripted_run()) service_store_and_propagate(true);
+    g_service_warned = false;
+    g_service_warning_open = false;
+    g_menu_status = !changed && !g_service_changed ? "ALREADY AT FACTORY SETTINGS / SCORES ARE RANKED"
+                  : "FACTORY SETTINGS RESTORED / SCORES RANK AGAIN AFTER RESTART GAME";
+}
+void service_store_and_propagate(bool factory) {
+    namespace sv = stv::host::service;
+    ServicePending p;
+    read_service_pending(p);
+    for (std::size_t i = 0; i < p.values.size(); ++i) p.values[i] = sv::get(g_m.cmos, std::uint8_t(i));
+    p.pending[g_enhanced ? 1 : 0] = 0;
+    const bool other_enhanced = !g_enhanced;
+    const std::wstring other = profile_cmos_path(other_enhanced);
+    std::vector<u16> image(g_m.cmos.size());
+    FILE* f = nullptr;
+    bool loaded = false;
+    if (_wfopen_s(&f, other.c_str(), L"rb") == 0 && f) {
+        loaded = std::fread(image.data(), 2, image.size(), f) == image.size();
+        std::fclose(f);
+    }
+    if (loaded && sv::ready(image)) {
+        if (factory ? sv::factory_reset(image) : apply_service_values(image, p.values)) {
+            const std::wstring tmp = other + L".tmp";
+            bool ok = _wfopen_s(&f, tmp.c_str(), L"wb") == 0 && f;
+            if (ok) { ok = std::fwrite(image.data(), 2, image.size(), f) == image.size(); ok = std::fclose(f) == 0 && ok; }
+            if (ok) MoveFileExW(tmp.c_str(), other.c_str(), MOVEFILE_REPLACE_EXISTING);
+            p.pending[other_enhanced ? 1 : 0] = ok ? 0 : 1;
+        } else {
+            p.pending[other_enhanced ? 1 : 0] = 0;
+        }
+    } else {
+        p.pending[other_enhanced ? 1 : 0] = 1;
+    }
+    write_service_pending(p);
+}
+// Delivers Service values to a profile that was not initialised when they changed,
+// and detects live operator-adjustment changes made inside the retail F2 service menu.
+void service_after_frame() {
+    static u64 checked_reset = ~u64(0);
+    if (g_net.on || g_lbr.active() || scripted_run() || !stv::host::service::ready(g_m.cmos)) return;
+    if (checked_reset != g_machine_resets) {
+        checked_reset = g_machine_resets;
+        ServicePending p;
+        if (read_service_pending(p) && p.pending[g_enhanced ? 1 : 0]) {
+            if (apply_service_values(g_m.cmos, p.values)) service_changed_live();
+            p.pending[g_enhanced ? 1 : 0] = 0;
+            write_service_pending(p);
+        }
+    }
+    if (!g_boot_adjustments_valid) {
+        for (std::size_t i = 0; i < g_boot_adjustments.size(); ++i)
+            g_boot_adjustments[i] = stv::host::service::get(g_m.cmos, std::uint8_t(i));
+        g_boot_adjustments_valid = true;
+        return;
+    }
+    if (!g_service_changed) {
+        for (std::size_t i = 0; i < stv::host::kAdjustmentCount; ++i) {
+            if (!stv::host::kAdjustmentNames[i]) continue;
+            if (stv::host::service::get(g_m.cmos, std::uint8_t(i)) != g_boot_adjustments[i]) {
+                service_changed_live();
+                break;
+            }
+        }
+    }
+}
+
 void leaderboard_after_frame() {
-    if (!g_lb_client.started() || g_net.on || (scripted_run() && !g_lb_scripted_test) || g_m.frame_number % 30) return;
-    const int board = g_enhanced ? 1 : 0;
-    const auto fresh = g_lb_watch[board].update(g_m.cmos);
+    if (!g_lb_client.started() || g_lbr.active() || (scripted_run() && !g_lb_scripted_test) || g_m.frame_number % 30) return;
+    if (g_net.on && !g_net.host) return;   // host owns the shared CMOS and unbroken power-on replay proof
+    const auto fresh = g_lb_watch[g_enhanced ? 1 : 0].update(g_m.cmos);   // one retail table per profile
     if (fresh.empty()) return;
+    // A Widescreen game in which AI companions fought ranks on the COMPANIONS board, never on
+    // WIDESCREEN; the replay verifier judges the same thing from the proof.
+    const int board = stv::host::leaderboard_board_for(g_enhanced, g_companion_run.used);
     // Ranked scores need the retail factory operator adjustments (difficulty,
     // lives, pricing...). A changed setting keeps the local table entry but is
     // not submitted, and the player is told why.
+    if (g_service_changed) {
+        write_player_log("Leaderboard: score not submitted; Service settings changed during this run.");
+        g_toast = "SCORE NOT RANKED: SERVICE SETTINGS CHANGED THIS RUN";
+        g_toast_until = GetTickCount64() + 8000;
+        return;
+    }
     const auto changed = stv::host::non_default_adjustments(g_m.cmos);
     if (!changed.empty()) {
         const auto list = stv::host::adjustment_list(changed);
@@ -2941,32 +3965,741 @@ void leaderboard_after_frame() {
     }
     // Attach the run's controls from power-on (empty when the run is not provable
     // or too long); the server stores it so the score can be verified by replay.
+    // The proof also names each player's character and outfit (shown by its playback).
+    g_proof.set_players({std::uint8_t(player_character(0)), std::uint8_t(player_character(1))},
+                        {std::uint8_t(std::clamp(player_outfit(0), 0, 255)), std::uint8_t(std::clamp(player_outfit(1), 0, 255))});
     const auto proof = g_proof.encode(stv::host::kMaxReplayBytes);
     if (proof.empty()) write_player_log("Leaderboard: this run cannot be attached as a replay proof.");
-    for (const auto& score : fresh)
-        g_lb_client.submit(stv::host::kLeaderboardBoards[board], score.name, score.score, proof);
+    for (const auto& score : fresh) {
+        // The entry's player is the one whose last score it is; that player's kills and character.
+        const auto who = g_run_kills.for_score(score.score);
+        const int player = who ? who->first : 0;
+        const int kills = int(std::min<std::uint32_t>(who ? who->second : g_run_kills.kills(0), 9'999'999u));
+        g_lb_client.submit(stv::host::kLeaderboardBoards[board], score.name, score.score, proof, kills, player_character(player),
+                           stv::host::adjustment_text(g_m.cmos));
+    }
 }
+// ---------------------------------------------------------------- leaderboard replays
+// REPLAY on a leaderboard row downloads that run's proof, then plays the whole recorded game on
+// this player's own coupled machine: everything before the scored game (boot, attract, earlier
+// games) is cued unseen behind the board, then the game plays at the arcade rate with its
+// recorded controls. Only START works during playback (CONTINUE / WATCH AGAIN / EXIT REPLAY).
+// The player's own CMOS is saved first and restored by a fresh power-on afterwards.
+std::uint64_t g_lbr_wanted = 0;        // replay id being downloaded
+int g_lbr_board = 0;                   // board the row was on (0 arcade, 1 widescreen, 2 companions)
+rl::lb::Row g_lbr_row;
+bool g_lbr_launch = false;             // cueing behind the board until the shown part
+bool g_lbr_saved_enhanced = false;
+ULONGLONG g_lbr_note_until = 0, g_lbr_repaint = 0;
+// Coupled machine at the cue point (taken the first time the cue completes): WATCH AGAIN loads
+// it instead of re-simulating everything from power-on, so a restart is instant however long
+// the recording's lead-up (earlier games, attract) was. Local only, never part of a proof.
+std::vector<u8> g_lbr_cue_snapshot;
+struct ReplayBookmark {
+    stv::host::ReplayPlayback::Cursor cursor;
+    std::vector<u8> snapshot;
+    bool chapter = false;              // taken where a room began (kept longer than rolling ones)
+};
+constexpr std::size_t kMaxReplayBookmarks = 24;
+std::deque<ReplayBookmark> g_lbr_bookmarks;   // ascending by frame; valid for the whole replay (it is deterministic)
+std::size_t g_lbr_chapters_marked = 0; // room chapters that already have a bookmark
+u64 g_lbr_seek_from = 0;               // where the current seek started (progress display)
+bool g_lbr_step_one = false;           // single-frame advance while paused
+std::string g_lbr_flash;               // brief broadcast action badge ("4X", "-10S", "PAUSED")
+ULONGLONG g_lbr_flash_until = 0;
+double g_lbr_cue_ms = 0.0;             // wall time of the last power-on cue (automation report)
+u64 g_lbr_restart_at = 0;              // automation: shown frames before a WATCH AGAIN
+
+void replay_note(std::string text) {
+    g_global_lb.replay_note = std::move(text);
+    g_lbr_note_until = GetTickCount64() + 4500;
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+void replay_flash(std::string text) {
+    g_lbr_flash = std::move(text);
+    g_lbr_flash_until = GetTickCount64() + 1400;
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+void cancel_leaderboard_replay_download() {
+    if (!g_lbr_wanted) return;
+    g_lbr_wanted = 0;
+    g_global_lb.replay_busy = 0;
+    g_global_lb.replay_progress = -1.0;
+    replay_note("REPLAY CANCELLED");
+}
+
+void request_leaderboard_replay(const rl::lb::Row& row) {
+    if (g_lbr.active() || g_lbr_wanted) return;
+    if (!row.replay_id) {
+        replay_note(row.character < 0 ? "NO REPLAY - RUN FROM AN EARLIER VERSION" : "NO REPLAY STORED FOR THIS RUN");
+        return;
+    }
+    if (g_net.on || g_host_solo) { replay_note("REPLAYS PLAY OFFLINE ONLY"); return; }
+    g_lbr_row = row;
+    g_lbr_board = g_global_lb.nav.board;
+    g_lbr_wanted = row.replay_id;
+    g_global_lb.replay_busy = row.replay_id;
+    g_global_lb.replay_progress = -1.0;
+    g_global_lb.replay_note.clear();
+    g_lb_client.request_replay(row.replay_id);
+}
+
+// One recorded frame on the coupled machine, its controls applied where the original run
+// sampled them (local play before the frame, scripted/vblank frames at the vblank). Returns
+// false once the recording has ended.
+bool replay_frame(bool unseen) {
+    stv::host::ReplayProof::Segment s;
+    if (!g_lbr.next(s)) return false;
+    // The recorded AI companion roster for this frame, given to the machine where the run did.
+    stv::gsp::companions_apply_roster(g_m, stv::net::companion_roster(g_lbr.roster()).slot);
+    g_m.skip_pixels = unseen;
+    if (s.before) {
+        stv::net::apply_inputs(g_m, s.p1, s.p2);
+        g_m.ports[1] = s.switches;
+        run_one_frame();
+    } else {
+        g_vblank_p1 = s.p1; g_vblank_p2 = s.p2; g_vblank_inputs_pending = true;
+        run_one_frame();
+        g_vblank_inputs_pending = false;
+    }
+    g_m.skip_pixels = false;
+    if (unseen) g_pcm.clear();
+    // Room chapters for the timeline and PREVIOUS / NEXT ROOM (WAVES circuit and wave words).
+    if (stv::gsp::game_scene_state(g_m) == 0x10) g_lbr.note_room(int(g_m.rw(0x010eb610u)), int(g_m.rw(0x010eb630u)));
+    return true;
+}
+
+// Power-on with the recorded boot CMOS and rules; the board stays up while the run cues.
+bool restart_replay_machine() {
+    g_lbr.rewind();
+    g_lbr_cue_ms = 0.0;
+    if (!reset_coupled_game(false)) return false;
+    g_m.cmos = g_lbr.proof().boot_cmos;   // nothing has run yet: the boot reads this image
+    g_proof.taint();
+    g_run_kills.reset();
+    g_prev_run_kills = {};
+    return true;
+}
+
+// WATCH AGAIN from the cue-point snapshot; false leaves a power-on restart to the caller.
+bool resume_replay_cue_point() {
+    if (g_lbr_cue_snapshot.empty() || !g_lbr.has_cue_point()) return false;
+    if (!load_coupled_snapshot(g_lbr_cue_snapshot) || !g_lbr.seek_cue_point()) {
+        g_lbr_cue_snapshot.clear();
+        return false;
+    }
+    g_lbr_step_one = false;
+    g_vblank_inputs_pending = false;
+    g_frame_done = false;
+    g_variant_toasts.clear();
+    g_run_kills.reset();
+    g_prev_run_kills = {};
+    (void)g_audio.discard_pending();
+    return true;
+}
+
+// Snapshots for seeking: a rolling one every ~10 seconds and one where each room begins. They
+// stay valid for the whole replay (it is deterministic), so a later rewind keeps the ones ahead.
+void record_replay_bookmark() {
+    if (!g_lbr.active() || g_lbr.cueing() || !g_started) return;
+    const u64 f = g_lbr.frame();
+    const bool chapter = g_lbr.chapters().size() > g_lbr_chapters_marked;
+    if (chapter) g_lbr_chapters_marked = g_lbr.chapters().size();
+    auto at = g_lbr_bookmarks.begin();
+    while (at != g_lbr_bookmarks.end() && at->cursor.frame < f) ++at;
+    if (at != g_lbr_bookmarks.end() && at->cursor.frame == f) { at->chapter |= chapter; return; }
+    if (!chapter) {
+        const u64 interval = stv::host::ReplayPlayback::kBookmarkInterval;
+        const u64 before = at == g_lbr_bookmarks.begin() ? g_lbr.cue() : std::prev(at)->cursor.frame;
+        if (f < before + interval || (at != g_lbr_bookmarks.end() && at->cursor.frame < f + interval / 2)) return;
+    }
+    ReplayBookmark bm;
+    bm.cursor = g_lbr.cursor();
+    bm.snapshot = coupled_snapshot();
+    bm.chapter = chapter;
+    if (bm.snapshot.empty()) return;
+    g_lbr_bookmarks.insert(at, std::move(bm));
+    while (g_lbr_bookmarks.size() > kMaxReplayBookmarks) {
+        // Thin the oldest rolling bookmark well behind the playhead; room starts go last.
+        auto drop = g_lbr_bookmarks.end();
+        for (auto it = g_lbr_bookmarks.begin(); it != g_lbr_bookmarks.end(); ++it)
+            if (!it->chapter && it->cursor.frame + 4 * stv::host::ReplayPlayback::kBookmarkInterval < f) { drop = it; break; }
+        if (drop == g_lbr_bookmarks.end()) drop = g_lbr_bookmarks.begin();
+        g_lbr_bookmarks.erase(drop);
+    }
+}
+
+// Seek to an exact position (frames played): restore the nearest earlier snapshot (a bookmark
+// or the cue point) unless playing on from here is shorter; the main loop then plays the gap
+// unseen in small slices and shows the landing frame (service_replay_seek).
+bool seek_replay_to(u64 target, const char* flash) {
+    if (!g_lbr.active() || !g_lbr.frames()) return false;
+    target = std::clamp<u64>(target, std::min<u64>(g_lbr.cue() + 1, g_lbr.frames()), g_lbr.frames());
+    const u64 now_f = g_lbr.frame();
+    if (target == now_f && !g_lbr.finished()) return false;
+    const ReplayBookmark* best = nullptr;
+    for (const auto& bm : g_lbr_bookmarks)
+        if (bm.cursor.frame < target && (!best || bm.cursor.frame > best->cursor.frame)) best = &bm;
+    const bool play_on = now_f < target && !g_lbr.finished() && (!best || best->cursor.frame <= now_f);
+    if (!play_on) {
+        bool restored = best && load_coupled_snapshot(best->snapshot) && g_lbr.seek_to(best->cursor);
+        if (!restored)
+            restored = !g_lbr_cue_snapshot.empty() && g_lbr.has_cue_point() && load_coupled_snapshot(g_lbr_cue_snapshot) &&
+                       g_lbr.seek_cue_point();
+        if (!restored) return false;
+        g_lbr_step_one = false;
+        g_vblank_inputs_pending = false;
+        g_frame_done = false;
+        g_variant_toasts.clear();
+        (void)g_audio.discard_pending();
+    }
+    g_lbr_seek_from = g_lbr.frame();
+    g_lbr.seek(target);
+    if (flash) replay_flash(flash);
+    return true;
+}
+
+// One slice of a seek: unseen frames up to the landing frame, which is drawn.
+void service_replay_seek(int budget_ms) {
+    LARGE_INTEGER start{}, at{}, freq{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&start);
+    while (g_lbr.seeking()) {
+        const bool last = g_lbr.frame() + 1 >= g_lbr.seek_target();
+        if (!replay_frame(!last)) {   // the recording ended first
+            g_lbr.end_seek();
+            g_lbr.finish();
+            g_paused = true;
+            break;
+        }
+        record_replay_bookmark();
+        if (g_m.stop || !g_snd.fault.empty()) { g_lbr.end_seek(); break; }
+        if (last) {
+            g_lbr.end_seek();
+            if (g_frame_done) present_frame(g_m);
+            g_pcm.clear();
+            (void)g_audio.discard_pending();
+            break;
+        }
+        QueryPerformanceCounter(&at);
+        if ((at.QuadPart - start.QuadPart) * 1000 >= freq.QuadPart * budget_ms) break;
+    }
+    if (!g_lbr.seeking() || GetTickCount64() >= g_lbr_repaint) {
+        g_lbr_repaint = GetTickCount64() + 33;
+        if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+    }
+}
+
+// Exactly ten seconds back or ahead, one frame back, and room to room.
+bool jump_replay_back() {
+    const u64 now_f = g_lbr.frame(), step = stv::host::ReplayPlayback::kBookmarkInterval;
+    return seek_replay_to(now_f > step ? now_f - step : 0, "-10S");
+}
+bool jump_replay_forward(u64 skip_frames) {
+    if (g_lbr.finished() || g_lbr.remaining() <= 1) return false;
+    return seek_replay_to(g_lbr.frame() + skip_frames, "+10S");
+}
+bool step_replay_back() {
+    return g_lbr.frame() > g_lbr.cue() + 1 && seek_replay_to(g_lbr.frame() - 1, "FRAME -1");
+}
+bool replay_previous_room() { return seek_replay_to(g_lbr.previous_room_frame(), "PREVIOUS ROOM"); }
+bool replay_next_room() {
+    if (!g_lbr.active() || g_lbr.finished() || g_lbr.remaining() <= 1) return false;
+    if (const u64 known = g_lbr.next_room_frame()) return seek_replay_to(known, "NEXT ROOM");
+    g_lbr_seek_from = g_lbr.frame();   // not reached yet: play on unseen until the room changes
+    g_lbr.seek_next_room();
+    replay_flash("NEXT ROOM");
+    return true;
+}
+
+void end_leaderboard_replay() {
+    const bool was = g_lbr.active();
+    g_lbr.stop();
+    g_lbr_wanted = 0;
+    g_lbr_cue_snapshot.clear();
+    g_lbr_cue_snapshot.shrink_to_fit();
+    g_lbr_bookmarks.clear();
+    g_lbr_chapters_marked = 0;
+    g_lbr_step_one = false;
+    g_lbr_flash.clear();
+    g_lbr_launch = false;
+    g_global_lb.replay_busy = 0;
+    g_global_lb.replay_progress = -1.0;
+    if (!was) return;
+    g_enhanced = g_lbr_saved_enhanced;
+    g_paused = false;
+    if (!reset_coupled_game(false)) write_player_log("Replay: the player's machine could not be restored.");   // own CMOS from disk
+    g_title_submenu = false;
+    g_mode_menu = g_menu = g_paused = true;
+    g_global_lb.reopen();
+    g_global_lb.sync(g_lb_client, lb_now());
+    sync_menu_input();
+    g_pad_router.suppress_until_neutral();
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+void begin_leaderboard_replay(const std::vector<std::uint8_t>& bytes) {
+    namespace h = stv::host;
+    h::ReplayProof::Decoded d;
+    if (!h::ReplayProof::decode(bytes.data(), bytes.size(), d)) {
+        if (g_lbr_row.replay_id) g_lb_client.forget_replay(g_lbr_row.replay_id);   // the next try downloads it afresh
+        replay_note("REPLAY DAMAGED - CANNOT PLAY");
+        return;
+    }
+    if (d.version < 2 || d.wide != h::leaderboard_board_wide(g_lbr_board) || (d.wide && d.ruleset != h::kWidescreenRuleset) ||
+        d.boot_cmos.size() != g_m.cmos.size()) {
+        replay_note("REPLAY FROM ANOTHER VERSION - CANNOT PLAY");
+        return;
+    }
+    if (g_net.on || g_host_solo || g_m.gfx.empty()) { replay_note("REPLAYS PLAY OFFLINE ONLY"); return; }
+    save_cmos();                              // before the replay owns the machine (saves stop then)
+    g_lbr_saved_enhanced = g_enhanced;
+    h::ReplayPlayback::Info info;
+    info.name = g_lbr_row.name;
+    info.board = h::kLeaderboardBoards[g_lbr_board];
+    info.score = g_lbr_row.score;
+    info.id = g_lbr_row.replay_id;
+    info.rank = g_lbr_row.rank;
+    info.kills = g_lbr_row.kills;
+    info.character = g_lbr_row.character;
+    info.verified = g_lbr_row.verified;
+    const std::uint64_t frames = d.frames;
+    g_lbr_cue_snapshot.clear();
+    g_lbr_bookmarks.clear();
+    g_lbr_chapters_marked = 0;
+    g_lbr_step_one = false;
+    g_lbr_flash.clear();
+    g_enhanced = d.wide;
+    g_lbr.start(std::move(d), std::move(info));
+    if (!restart_replay_machine()) {
+        end_leaderboard_replay();
+        replay_note("REPLAY COULD NOT START");
+        return;
+    }
+    g_lbr_launch = true;
+    g_global_lb.replay_progress = 0.0;
+    write_player_log("Replay: #" + std::to_string(g_lbr_row.rank) + " " + g_lbr_row.name + " " +
+                     std::to_string(g_lbr_row.score) + " (" + std::to_string(frames) + " frames).");
+}
+
+// Download progress and errors for the requested replay (main-loop tick).
+void service_leaderboard_replay() {
+    if (!g_global_lb.replay_note.empty() && GetTickCount64() >= g_lbr_note_until) {
+        g_global_lb.replay_note.clear();
+        if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+    }
+    if (!g_lbr_wanted) return;
+    std::vector<std::uint8_t> bytes;
+    switch (g_lb_client.replay(g_lbr_wanted, &bytes)) {
+    case rl::lb::ReplayFetch::Ready:
+        g_lbr_wanted = 0;
+        begin_leaderboard_replay(bytes);
+        if (!g_lbr.active()) { g_global_lb.replay_busy = 0; g_global_lb.replay_progress = -1.0; }
+        break;
+    case rl::lb::ReplayFetch::Failed:
+    case rl::lb::ReplayFetch::None:
+        g_lbr_wanted = 0;
+        g_global_lb.replay_busy = 0;
+        replay_note(g_lb_client.offline() ? "OFFLINE - REPLAY NOT AVAILABLE" : "REPLAY NOT AVAILABLE - TRY AGAIN");
+        break;
+    case rl::lb::ReplayFetch::Loading:
+        if (GetTickCount64() >= g_lbr_repaint) {   // the button's sweeping light
+            g_lbr_repaint = GetTickCount64() + 33;
+            if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+        }
+        break;
+    }
+}
+
+// Runs cue frames unseen for at most budget_ms; true once the shown part is reached.
+bool cue_leaderboard_replay(int budget_ms) {
+    LARGE_INTEGER start{}, at{}, freq{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&start);
+    while (g_lbr.cueing()) {
+        if (!replay_frame(true)) break;
+        if (g_m.stop || !g_snd.fault.empty()) return false;
+        QueryPerformanceCounter(&at);
+        if ((at.QuadPart - start.QuadPart) * 1000 >= freq.QuadPart * budget_ms) break;
+    }
+    QueryPerformanceCounter(&at);
+    g_lbr_cue_ms += 1000.0 * double(at.QuadPart - start.QuadPart) / double(freq.QuadPart);
+    // Bookmark the shown part once per replay (only after the scheduler has started).
+    if (!g_lbr.cueing() && g_lbr.at_cue_point() && !g_lbr.has_cue_point() && g_started) {
+        g_lbr_cue_snapshot = coupled_snapshot();
+        g_lbr.mark_cue_point();
+    }
+    g_global_lb.replay_progress = g_lbr.cue_progress();
+    if (GetTickCount64() >= g_lbr_repaint) {
+        g_lbr_repaint = GetTickCount64() + 33;
+        if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+    }
+    return !g_lbr.cueing();
+}
+
+// The board closes and the recorded game plays.
+void show_leaderboard_replay() {
+    g_lbr_launch = false;
+    g_global_lb.replay_busy = 0;
+    g_global_lb.replay_progress = -1.0;
+    g_global_lb.close();
+    g_mode_menu = g_menu = g_paused = g_title_submenu = false;
+    g_pc_menu.close();
+    sync_menu_input();
+    g_pad_router.suppress_until_neutral();
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// START menu actions and direct broadcast VCR controls during playback.
+void replay_menu_adjust(int delta) {
+    using C = stv::host::ReplayPlayback::Choice;
+    switch (g_lbr.confirm()) {
+    case C::Speed:
+        g_lbr.step_speed(delta);
+        break;
+    case C::Inputs:
+        g_lbr.toggle_inputs();
+        break;
+    case C::Hud:
+        g_lbr.cycle_hud_mode();
+        break;
+    default: return;
+    }
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+void replay_menu_choice() {
+    using C = stv::host::ReplayPlayback::Choice;
+    switch (g_lbr.confirm()) {
+    case C::Continue: g_lbr.close_menu(); g_paused = false; break;
+    case C::Speed: g_lbr.cycle_speed(); break;   // the menu stays open on the new speed
+    case C::JumpBack:
+        if (jump_replay_back()) { g_lbr.close_menu(); g_paused = false; }
+        break;
+    case C::JumpAhead:
+        if (jump_replay_forward(stv::host::ReplayPlayback::kBookmarkInterval)) { g_lbr.close_menu(); g_paused = false; }
+        break;
+    case C::PrevRoom:
+        if (replay_previous_room()) { g_lbr.close_menu(); g_paused = false; }
+        break;
+    case C::NextRoom:
+        if (replay_next_room()) { g_lbr.close_menu(); g_paused = false; }
+        break;
+    case C::NextRank: {
+        // The run one place higher on the same board and period (its row is index rank - 2).
+        rl::lb::Row row;
+        const int index = g_lbr.info().rank - 2;
+        const bool have = g_global_lb.row_at(g_lb_client, index, row) && row.replay_id != 0;
+        end_leaderboard_replay();
+        if (index >= 0) { g_global_lb.nav.selected = index; g_global_lb.nav.clamp(); }
+        if (have) request_leaderboard_replay(row);
+        else replay_note("NO REPLAY FOR THE NEXT RANK UP");
+        return;
+    }
+    case C::Inputs: g_lbr.toggle_inputs(); break;
+    case C::Hud: g_lbr.cycle_hud_mode(); break;
+    case C::Restart:
+        if (resume_replay_cue_point()) { g_paused = false; replay_flash("WATCH AGAIN"); break; }   // instant: from the cue-point snapshot
+        if (!restart_replay_machine()) { end_leaderboard_replay(); replay_note("REPLAY COULD NOT RESTART"); return; }
+        // Cue again unseen (the last frame stays up): the board is not reopened for a restart.
+        g_lbr_bookmarks.clear();
+        g_lbr_chapters_marked = 0;
+        g_lbr_launch = true;
+        g_paused = false;
+        break;
+    case C::Exit: end_leaderboard_replay(); return;
+    case C::None: break;
+    }
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+void replay_toggle_pause() {
+    if (!g_lbr.active() || g_lbr.finished() || g_lbr.menu_open()) return;
+    g_paused = !g_paused;
+    g_lbr_step_one = false;
+    if (g_paused) (void)g_audio.discard_pending();
+    replay_flash(g_paused ? "PAUSED" : "PLAY");
+}
+void replay_step_speed(int delta) {
+    if (!g_lbr.active() || g_lbr.finished()) return;
+    if (g_lbr.step_speed(delta)) {
+        std::string tag = g_lbr.speed_tag();
+        if (g_lbr.slow_motion()) tag += " SLOW-MO";
+        replay_flash(std::move(tag));
+    }
+}
+void replay_cycle_hud() {
+    if (!g_lbr.active()) return;
+    g_lbr.cycle_hud_mode();
+    using H = stv::host::ReplayPlayback::HudMode;
+    replay_flash(g_lbr.hud_mode() == H::Full ? "HUD FULL" : g_lbr.hud_mode() == H::Minimal ? "HUD MINIMAL" : "HUD HIDDEN");
+}
+void replay_toggle_inputs() {
+    if (!g_lbr.active()) return;
+    g_lbr.toggle_inputs();
+    replay_flash(g_lbr.show_inputs() ? "INPUTS ON" : "INPUTS OFF");
+}
+void replay_start_pressed() {
+    if (g_lbr.menu_open()) { g_lbr.close_menu(); g_paused = g_lbr.menu_open(); }
+    else { g_lbr.open_menu(); g_paused = true; (void)g_audio.discard_pending(); }
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+void replay_menu_move(int delta) {
+    if (!g_lbr.menu_open()) return;
+    g_lbr.move(delta);
+    if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+}
+
+// Broadcast VCR overlay: top status pill + progress/bookmarks, live twin-stick input display,
+// action flash callout, bottom control strip, and the START menu card.
+void draw_replay_overlay(HDC dc, int cw, int ch) {
+    const auto& info = g_lbr.info();
+    using HudMode = stv::host::ReplayPlayback::HudMode;
+    auto fill = [&](int l, int t, int r, int b, COLORREF c) {
+        if (r <= l || b <= t) return;
+        RECT box{l, t, r, b};
+        SetDCBrushColor(dc, c);
+        FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    };
+    auto text = [&](RECT r, const std::string& line, bool large, COLORREF ink, COLORREF paper, UINT align) {
+        if (line.empty() || r.right <= r.left || r.bottom <= r.top) return;
+        if (g_menu_font_ready) { g_menu_font.draw(dc, r, line, large, ink, paper, align); return; }
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, ink);
+        DrawTextA(dc, line.c_str(), int(line.size()), &r, align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    };
+    const COLORREF red = RGB(127, 26, 28), gold = RGB(255, 212, 78), ink = RGB(4, 8, 12), white = RGB(236, 240, 232);
+    const COLORREF hot = RGB(255, 64, 52), dark = RGB(9, 21, 30), steel = RGB(84, 159, 158), dim = RGB(150, 160, 166);
+    const COLORREF cyan = RGB(106, 204, 221), green = RGB(96, 208, 128), amber = RGB(255, 178, 56);
+    const COLORREF magenta = RGB(236, 112, 232), slate = RGB(18, 34, 46), silver = RGB(205, 214, 222);
+    const COLORREF bronze = RGB(214, 140, 76);
+    const ULONGLONG ms = GetTickCount64();
+    const HudMode hud = g_lbr.hud_mode();
+    const std::string elapsed = stv::host::ReplayPlayback::format_time(g_lbr.elapsed_frames());
+    const std::string total = stv::host::ReplayPlayback::format_time(g_lbr.shown_frames());
+    const COLORREF status_dot = g_paused ? amber : g_lbr.slow_motion() ? magenta : g_lbr.speed() > 1 ? cyan : hot;
+
+    if (hud == HudMode::Minimal && !g_lbr.menu_open()) {
+        const int bh = std::clamp(ch / 30, 14, 30), u = std::max(1, bh / 12);
+        const int bw = std::clamp(cw * 24 / 100, 170, std::max(170, cw / 2));
+        const int x0 = cw - bw - std::max(6, cw / 80), y0 = std::max(4, ch / 80);
+        fill(x0 + u, y0 + u, x0 + bw + u, y0 + bh + 3 * u, ink);
+        fill(x0, y0, x0 + bw, y0 + bh, dark);
+        fill(x0, y0, x0 + bw, y0 + u, steel);
+        const int dot = std::max(4, bh / 3);
+        if (g_paused || ((ms / 500) & 1))
+            fill(x0 + bh / 3, y0 + (bh - dot) / 2, x0 + bh / 3 + dot, y0 + (bh + dot) / 2, status_dot);
+        std::string pill = std::string(g_paused ? "PAUSED" : "REPLAY") + " " + g_lbr.speed_tag() + "  " + elapsed + "/" + total;
+        text({x0 + bh, y0 + bh / 6, x0 + bw - bh / 4, y0 + bh - bh / 6}, pill, false, gold, dark, DT_RIGHT);
+        fill(x0, y0 + bh, x0 + bw, y0 + bh + 2 * u, ink);
+        fill(x0, y0 + bh, x0 + int(bw * std::clamp(g_lbr.progress(), 0.0, 1.0)), y0 + bh + 2 * u, gold);
+    } else if (hud == HudMode::Full) {
+        const int bh = std::clamp(ch / 24, 16, 40), u = std::max(1, bh / 14);
+        const int bw = std::clamp(cw * 64 / 100, 260, std::max(260, cw - 16));
+        const int x0 = (cw - bw) / 2, y0 = std::max(2, ch / 100);
+        fill(x0 + u, y0 + u, x0 + bw + u, y0 + bh + 4 * u, ink);
+        fill(x0, y0, x0 + bw, y0 + bh, red);
+        fill(x0, y0, x0 + bw, y0 + u, gold);
+        const int dot = bh / 3;
+        if (g_paused) {   // twin pause bars
+            const int pl = x0 + bh / 3, pt = y0 + (bh - dot) / 2, pw = std::max(2, dot / 3);
+            fill(pl, pt, pl + pw, pt + dot, amber);
+            fill(pl + pw * 2, pt, pl + pw * 3, pt + dot, amber);
+        } else if (((ms / 450) & 1) || g_lbr.menu_open()) {
+            fill(x0 + bh / 3, y0 + (bh - dot) / 2, x0 + bh / 3 + dot, y0 + (bh + dot) / 2, status_dot);
+        }
+        const COLORREF rank_ink = info.rank == 1 ? gold : info.rank == 2 ? silver : info.rank == 3 ? bronze : white;
+        std::string line = (g_paused ? "PAUSED  #" : "REPLAY  #") + std::to_string(info.rank) + "  " + info.name + "  " +
+                           stv::host::leaderboard_score_text(info.score);
+        if (info.kills >= 0) line += "  " + stv::host::leaderboard_score_text(std::uint64_t(info.kills)) + "K";
+        if (info.verified) line += "  [V]";
+        if (g_lbr.has_companions()) line += "  +AI";
+        if (g_lbr.speed_index() != stv::host::ReplayPlayback::kNormalSpeed) line += std::string("  ") + g_lbr.speed_tag();
+        const std::string room = g_lbr.chapter_label();
+        text({x0 + bh, y0 + bh / 5, x0 + bw * 56 / 100, y0 + bh - bh / 5}, line, false, rank_ink, red, DT_LEFT);
+        text({x0 + bw * 56 / 100, y0 + bh / 5, x0 + bw - bh / 3, y0 + bh - bh / 5},
+             (room.empty() ? std::string() : room + "   ") + elapsed + " / " + total, false, white, red, DT_RIGHT);
+        // Progress track with a mark where each room begins, and the playhead.
+        const int pt = y0 + bh, pb = y0 + bh + 3 * u;
+        fill(x0, pt, x0 + bw, pb, dark);
+        const int filled = int(bw * std::clamp(g_lbr.progress(), 0.0, 1.0));
+        fill(x0, pt, x0 + filled, pb, g_lbr.slow_motion() ? magenta : g_lbr.speed() > 1 ? cyan : gold);
+        const u64 shown = g_lbr.shown_frames();
+        if (shown > 0) {
+            for (const auto& c : g_lbr.chapters()) {
+                if (c.frame < g_lbr.cue()) continue;
+                const int bx = x0 + int(double(bw) * double(c.frame - g_lbr.cue()) / double(shown));
+                fill(bx, pt, std::min(x0 + bw, bx + std::max(1, u)), pb + u, c.wave <= 1 ? white : steel);
+            }
+        }
+        fill(std::max(x0, x0 + filled - u), pt, std::min(x0 + bw, x0 + filled + u), pb, white);
+
+        // Sleek bottom broadcast control strip (hidden while START menu is open).
+        if (!g_lbr.menu_open()) {
+            const int fh = std::clamp(ch / 34, 12, 24);
+            const int fw = std::clamp(cw * 78 / 100, 260, std::max(260, cw - 16));
+            const int fx0 = (cw - fw) / 2, fy0 = ch - fh - std::max(3, ch / 120);
+            fill(fx0, fy0, fx0 + fw, fy0 + fh, dark);
+            fill(fx0, fy0, fx0 + fw, fy0 + std::max(1, u), steel);
+            const std::string hint = g_paused
+                ? "{X:SPACE} RESUME   {LB:,}{RB:.} STEP -1F/+1F   {LR:PGUP/PGDN} ROOM   {LT:BKSP}{RT:TAB} -10S/+10S   {START} MENU"
+                : "{LB:[}{RB:]} SPEED   {LR:PGUP/PGDN} ROOM   {LT:BKSP}{RT:TAB} -10S/+10S   {X:SPACE} PAUSE   {Y:H} HUD   {START} MENU";
+            text({fx0 + fh / 2, fy0 + fh / 6, fx0 + fw - fh / 2, fy0 + fh - fh / 6}, hint, false, dim, dark, DT_CENTER);
+        }
+    }
+
+    // Live twin-stick arcade input overlay (bottom-left, hidden when HUD is OFF).
+    if (hud != HudMode::Hidden && g_lbr.show_inputs() && !g_lbr.menu_open()) {
+        const auto& seg = g_lbr.last_input();
+        const int players = g_lbr.p2_active_seen() ? 2 : 1;
+        const int well = std::clamp(ch / 18, 22, 52);
+        const int u = std::max(1, well / 14);
+        const int pad = well / 4;
+        const int panel_w = well * 2 + pad * 3 + well / 2;
+        const int panel_h = well + pad * 2 + well / 3;
+        const int base_x = std::max(8, cw / 60);
+        const int base_y = ch - std::max(28, ch / 24) - players * (panel_h + pad);
+        for (int p = 0; p < players; ++p) {
+            const u32 bits = p == 0 ? seg.p1 : seg.p2;
+            const int px = base_x, py = base_y + p * (panel_h + pad);
+            fill(px + u, py + u, px + panel_w + u, py + panel_h + u, ink);
+            fill(px, py, px + panel_w, py + panel_h, dark);
+            fill(px, py, px + panel_w, py + u, p == 0 ? cyan : gold);
+            const int cap_h = well / 3;
+            text({px + pad, py + u, px + panel_w - pad, py + cap_h}, p == 0 ? "P1 INPUT" : "P2 INPUT",
+                 false, p == 0 ? cyan : gold, dark, DT_LEFT);
+            auto draw_stick = [&](int sx, int sy, int dx, int dy, COLORREF active_col) {
+                fill(sx, sy, sx + well, sy + well, slate);
+                fill(sx + well / 2 - u, sy + u, sx + well / 2 + u, sy + well - u, ink);
+                fill(sx + u, sy + well / 2 - u, sx + well - u, sy + well / 2 + u, ink);
+                const int knob = std::max(6, well * 38 / 100);
+                const int travel = (well - knob) / 2 - u;
+                const int kx = sx + (well - knob) / 2 + (dx * travel) / 127;
+                const int ky = sy + (well - knob) / 2 + (dy * travel) / 127;
+                const bool moved = dx != 0 || dy != 0;
+                fill(kx, ky, kx + knob, ky + knob, moved ? active_col : dim);
+            };
+            // Decode move stick (analog bytes 16..31 if present, else digital bits 0..3: U/D/L/R).
+            int mx = int(std::int8_t((bits >> 16) & 0xff)), my = int(std::int8_t((bits >> 24) & 0xff));
+            if (mx == 0 && my == 0) {
+                if (bits & 1u) my -= 127;
+                if (bits & 2u) my += 127;
+                if (bits & 4u) mx -= 127;
+                if (bits & 8u) mx += 127;
+            }
+            int fx = 0, fy = 0;
+            if (bits & 16u) fy -= 127;
+            if (bits & 32u) fy += 127;
+            if (bits & 64u) fx -= 127;
+            if (bits & 128u) fx += 127;
+            const int sy = py + cap_h + pad / 2;
+            draw_stick(px + pad, sy, std::clamp(mx, -127, 127), std::clamp(my, -127, 127), p == 0 ? cyan : gold);
+            draw_stick(px + pad * 2 + well, sy, fx, fy, hot);
+            // START & COIN mini-LEDs
+            const int lx = px + pad * 3 + well * 2, lw = std::max(6, well / 3);
+            fill(lx, sy + well / 6, lx + lw, sy + well / 6 + lw, (bits & 0x200u) ? green : slate);
+            fill(lx, sy + well * 2 / 3, lx + lw, sy + well * 2 / 3 + lw, (bits & 0x100u) ? gold : slate);
+        }
+    }
+
+    // Brief broadcast action callout ("4X", "0.5X SLOW-MO", "-10S", "+10S", "PAUSED").
+    const bool seeking = g_lbr.seeking();
+    if ((seeking || (!g_lbr_flash.empty() && ms < g_lbr_flash_until)) && !g_lbr.menu_open()) {
+        const int fh = std::clamp(ch / 20, 18, 44), u = std::max(1, fh / 12);
+        const int fw = std::clamp(cw * 22 / 100, 140, std::max(140, cw / 2));
+        const int fx0 = (cw - fw) / 2, fy0 = std::clamp(ch / 12, 34, 96);
+        fill(fx0 + 2 * u, fy0 + 2 * u, fx0 + fw + 2 * u, fy0 + fh + 2 * u, ink);
+        fill(fx0, fy0, fx0 + fw, fy0 + fh, dark);
+        fill(fx0, fy0, fx0 + fw, fy0 + u, gold);
+        fill(fx0, fy0 + fh - u, fx0 + fw, fy0 + fh, gold);
+        text({fx0 + u * 4, fy0 + fh / 6, fx0 + fw - u * 4, fy0 + fh - fh / 6}, g_lbr_flash.empty() ? std::string("SEEKING") : g_lbr_flash,
+             true, gold, dark, DT_CENTER);
+        if (seeking)   // how far the seek has come
+            fill(fx0, fy0 + fh - u, fx0 + int(fw * std::clamp(g_lbr.seek_progress(g_lbr_seek_from), 0.0, 1.0)), fy0 + fh, white);
+    }
+
+    if (!g_lbr.menu_open()) return;
+    // START menu card.
+    const int rows = g_lbr.menu_rows();
+    const bool done = g_lbr.finished();
+    const int rh = std::clamp(ch / (done ? 15 : 22), 14, 48);
+    const int mw = std::clamp(cw * 38 / 100, 240, std::max(240, cw - 32));
+    const int extra_summary = done ? rh : 0;
+    const int mh = rh * (rows + 2) + extra_summary + rh / 2;
+    const int mx = (cw - mw) / 2, my = (ch - mh) / 2, mu = std::max(1, rh / 14);
+    fill(mx + 3 * mu, my + 3 * mu, mx + mw + 3 * mu, my + mh + 3 * mu, ink);
+    fill(mx, my, mx + mw, my + mh, steel);
+    fill(mx + mu, my + mu, mx + mw - mu, my + mh - mu, dark);
+    fill(mx + mu, my + mu, mx + mw - mu, my + rh, red);
+    fill(mx + mu, my + rh, mx + mw - mu, my + rh + mu, gold);
+    text({mx + rh / 3, my + rh / 5, mx + mw - rh / 3, my + rh - rh / 5}, done ? "REPLAY COMPLETE" : "REPLAY MENU",
+         true, gold, red, DT_CENTER);
+    int row_y0 = my + rh + mu + rh / 4;
+    if (done) {
+        std::string sum = "#" + std::to_string(info.rank) + " " + info.name + "  -  " +
+                          stv::host::leaderboard_score_text(info.score) + "  -  " + total;
+        text({mx + rh / 3, row_y0, mx + mw - rh / 3, row_y0 + rh - rh / 4}, sum, false, cyan, dark, DT_CENTER);
+        row_y0 += rh;
+    }
+    for (int i = 0; i < rows; ++i) {
+        const int t = row_y0 + i * rh, b = t + rh - rh / 6;
+        const bool on = i == g_lbr.menu_selected();
+        const COLORREF plate = on ? (((ms / 450) & 1) ? RGB(170, 36, 34) : red) : dark;
+        fill(mx + rh / 3, t, mx + mw - rh / 3, b, plate);
+        if (on) { fill(mx + rh / 3, t, mx + mw - rh / 3, t + mu, gold); fill(mx + rh / 3, b - mu, mx + mw - rh / 3, b, gold); }
+        text({mx + rh / 2, t + rh / 6, mx + mw - rh / 2, b - rh / 6}, g_lbr.menu_label(i), true, on ? gold : white, plate, DT_CENTER);
+    }
+    text({mx + rh / 3, my + mh - rh, mx + mw - rh / 3, my + mh - rh / 4}, "{UD} MOVE   {LR} ADJUST   {A} SELECT", false, dim, dark, DT_CENTER);
+}
+
 void service_leaderboard() {
     if (!g_lb_client.started()) return;
     for (const auto& result : g_lb_client.take_submitted()) {
         if (!result.fresh || result.rank <= 0) continue;
+        int board = stv::host::kBoardArcade;
+        for (int b = 0; b < stv::host::kLeaderboardBoardCount; ++b)
+            if (result.board == stv::host::kLeaderboardBoards[b]) board = b;
         write_player_log("Leaderboard: " + result.name + " " + std::to_string(result.score) + " ranked #" +
                          std::to_string(result.rank) + " on " + result.board);
-        g_lb_toasts.push(result.name, result.score, result.rank, result.board == stv::host::kLeaderboardBoards[1]);
+        g_lb_feed.note_local(board, result.name, result.score);
+        g_lb_toasts.push(result.name, result.score, result.rank, board);
+    }
+    const auto now = GetTickCount64();
+    if (g_lb_client.configured() && !scripted_run()) {
+        // Light ETag-revalidated poll (client throttles to min_refresh_seconds)
+        // so all players receive live global leaderboard notifications.
+        if (now >= g_lb_feed_poll_at) {
+            g_lb_feed_poll_at = now + 15000;
+            for (const char* board : stv::host::kLeaderboardBoards) g_lb_client.request(board, "all", 0);
+        }
+        const auto feed_rev = g_lb_client.revision();
+        if (feed_rev != g_lb_feed_revision) {
+            g_lb_feed_revision = feed_rev;
+            for (int b = 0; b < stv::host::kLeaderboardBoardCount; ++b) {
+                rl::lb::Page page;
+                if (!g_lb_client.page(stv::host::kLeaderboardBoards[b], "all", 0, page)) continue;
+                for (const auto& entry : g_lb_feed.ingest(b, page)) {
+                    write_player_log("Leaderboard feed: " + entry.name + " " + std::to_string(entry.score) +
+                                     " ranked #" + std::to_string(entry.rank) + " on " + stv::host::kLeaderboardBoards[b]);
+                    g_lb_toasts.push(entry.name, entry.score, entry.rank, entry.board);
+                }
+            }
+        }
     }
     if (!g_global_lb.is_open()) return;
     g_global_lb.sync(g_lb_client, lb_now());
     const auto revision = g_lb_client.revision();
-    const auto now = GetTickCount64();
     if (revision != g_lb_revision || now >= g_lb_repaint_at) {
         g_lb_revision = revision;
         g_lb_repaint_at = now + 1000;   // keeps "UPDATED 12S AGO" current
         if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
     }
+    service_leaderboard_replay();
 }
 
 void save_cmos() {
-    if (scripted_run()) return;
+    if (scripted_run() || g_lbr.active()) return;   // a replay's CMOS is someone else's run
     const std::vector<u16>* local = &g_m.cmos;
     if (g_net.on && !g_net.host) {
         if (!g_net.local_cmos) return; // never persist an unowned/host image
@@ -3047,6 +4780,8 @@ void toggle_fullscreen(bool persist = true) {
         SetWindowPos(g_wnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
         g_fullscreen = false;
     }
+    g_refresh_dirty = true;
+    g_vrr_pacer.reset();
     if (persist) save_preferences();
 }
 
@@ -3093,6 +4828,9 @@ const char* pad_button_name(std::uint32_t b) {
 // process startup. No main-only snapshot is ever installed in the audio owner.
 bool reset_coupled_game(bool keep_cmos) {
     auto fresh = std::make_unique<Machine>();
+    fresh->bonus_skip_enabled = true;
+    g_bonus_skip.reset();
+    g_bonus_screen_age = 0;
     std::string error;
     if (!stv::gsp::load_imported_roms(*fresh, g_rom_path, error)) {
         g_menu_status = "Restart failed: " + error; return false;
@@ -3150,7 +4888,8 @@ bool reset_coupled_game(bool keep_cmos) {
     if (!g_mode_menu) g_resident_ready = false;
     g_keyboard_blocked = true;
     g_pad_router.suppress_until_neutral();
-    g_proof.begin(g_enhanced, g_m.cmos);   // a fresh machine starts a new provable run
+    g_proof.begin(g_enhanced, g_m.cmos); g_service_changed = false; g_boot_adjustments_valid = false;   // a fresh machine starts a new provable run
+    g_companion_run = {};
     g_variant_toasts.clear();
     return true;
 }
@@ -3242,6 +4981,10 @@ void start_lobby_host(bool online, bool epic) {
     }
     if (g_record_local) {
         g_host_solo = true; g_record_local = false;
+    }
+    if (g_service_changed || (stv::host::service::ready(g_m.cmos) && !stv::host::non_default_adjustments(g_m.cmos).empty())) {
+        g_toast = "Unranked room: Service settings differ from factory defaults.";
+        g_toast_until = GetTickCount64() + 5000;
     }
     g_room_view = true;
     service_lobby();
@@ -3633,7 +5376,7 @@ bool service_frontend_requests() {
         }
         if (continue_host) {
             // The departed contestant's character dies, as if hit on their last life.
-            if (stv::host::drop_player(g_m, 1)) frontend_event("player_dropped", 2, departed);
+            if (stv::host::drop_player(g_m, 1)) { g_proof.taint(); frontend_event("player_dropped", 2, departed); }
             g_host_solo = true;
             g_room_password = password;
             start_lobby_host(was_online_room,was_epic_room);
@@ -3727,6 +5470,16 @@ StartContext start_context(int player) {
     return StartContext::Other;
 }
 
+BonusScreenContext bonus_screen_context() {
+    const Machine& owner = g_net.on && g_net.mr ? *g_net.mr : g_m;
+    BonusScreenContext ctx;
+    ctx.online = g_net.on && bool(g_net.mr);
+    ctx.host = g_net.host;
+    ctx.active = owner.bonus_skip_enabled && stv::gsp::in_bonus_results_screen(owner);
+    ctx.status = owner.ram[(0x010ee600u - 0x01000000u) >> 4];
+    return ctx;
+}
+
 // Pickup card possession (host presentation): 1 while `player` still holds the item
 // a card names, 0 once it is gone, -1 when possession is not observable (fixed hold).
 // Weapons: the torso process WPN_TYP (PDATA+152; 1 spray, 2 pod, 3 lobber, 4 rockets).
@@ -3769,6 +5522,7 @@ int pickup_held(int player, std::uint16_t id) {
     case Fm::Shield: return pl.ring == id ? 1 : 0;
     case Fm::Boots: return pl.shoe == id ? 1 : 0;
     case Fm::Helper: return pl.aura[std::size_t(g::AuraSlot::Helper)].var == id ? 1 : 0;
+    case Fm::Turret: return g::turrets_has_active(g_m, id) ? 1 : 0;
     case Fm::ExtraMan: return pl.last_stand || pl.aura[std::size_t(g::AuraSlot::Extra)].var == id || pl.clone ? 1 : 0;
     default: return -1;   // blades, smart bombs: no observable end
     }
@@ -3803,7 +5557,7 @@ std::string menu_value(stv::host::PcMenuItem item) {
     using I = stv::host::PcMenuItem;
     switch (item) {
     case I::Glow: case I::Sharpen: case I::Curvature:
-    case I::Atmosphere: case I::SpriteRim: case I::ContactShadows: case I::WetMaterials:
+    case I::Atmosphere: case I::ContactShadows: case I::WetMaterials:
     case I::HeatDistortion: case I::EmissiveSpill: case I::CinematicGrade: case I::RtBounce: case I::VolumetricLight: {
         const char* levels[]={"off","low","medium","high"};
         if(item==I::VolumetricLight) return levels[g_settings.vol_light];
@@ -3812,13 +5566,13 @@ std::string menu_value(stv::host::PcMenuItem item) {
         if(item==I::Sharpen) return levels[g_settings.sharpen];
         if(item==I::Curvature) return levels[g_settings.curvature];
         if(item==I::Atmosphere) return levels[g_settings.atmosphere];
-        if(item==I::SpriteRim) return levels[g_settings.sprite_rim];
         if(item==I::ContactShadows) return levels[g_settings.contact_shadows];
         if(item==I::WetMaterials) return levels[g_settings.wet_materials];
         if(item==I::HeatDistortion) return levels[g_settings.heat_distortion];
         if(item==I::EmissiveSpill) return levels[g_settings.emissive_spill];
         return levels[g_settings.cinematic_grade];
     }
+    case I::SpriteRim: return g_settings.sprite_rim ? "on" : "off";
     case I::EnhanceAll: return g_settings.enhance ? "on" : "off";
     case I::RoomCinema: return stv::host::room_cinema_quality_name(unsigned(g_settings.room_cinema));
     case I::Particles: return g_settings.particles ? "on" : "off";
@@ -3851,18 +5605,31 @@ std::string menu_value(stv::host::PcMenuItem item) {
             g_settings.weapon_signatures;
         return levels[value];
     }
+    case I::PostPrismaticWaves: return g_settings.post_prismatic_waves ? "on" : "off";
+    case I::PostHeatHaze: case I::PostRadialBlur:
+    case I::PostBroadcastGlitch: case I::PostHalationGrain: case I::PostRoomGrade: {
+        const char* levels[]={"off","low","medium","high"};
+        const int value =
+            item==I::PostHeatHaze?g_settings.post_heat_haze:
+            item==I::PostRadialBlur?g_settings.post_radial_blur:
+            item==I::PostBroadcastGlitch?g_settings.post_broadcast_glitch:
+            item==I::PostHalationGrain?g_settings.post_halation_grain:
+            g_settings.post_room_grade;
+        return levels[std::clamp(value, 0, 3)];
+    }
     case I::ReduceShake: return g_settings.reduce_shake ? "on" : "off";
     case I::ReduceFlashing: return g_settings.reduce_flashing ? "on" : "off";
     case I::ReduceMotion: return g_settings.reduce_motion ? "on" : "off";
     case I::WindowScale: return g_settings.window_scale ? std::to_string(g_settings.window_scale) + "x" : "automatic";
     case I::Fullscreen: return g_fullscreen ? "on" : "off";
     case I::FullscreenMode: return g_settings.exclusive_fullscreen ? "EXCLUSIVE" : "BORDERLESS";
+    case I::MenuBackground: return g_settings.menu_3d ? "3D STUDIO" : "POSTER";
     case I::Scaling: return scale_name();
     case I::PixelFilter: return stv::host::video_filter_name(static_cast<stv::host::VideoFilterMode>(g_settings.filter));
     case I::RunAhead: return g_settings.run_ahead ? std::to_string(g_settings.run_ahead) + (g_settings.run_ahead == 1 ? " frame" : " frames") : "Off";
-    case I::FrameRate: return g_settings.unlocked_fps ? "UNLOCKED" : "display sync";
+    case I::FrameRate: return g_settings.unlocked_fps ? "UNLOCKED" : "ARCADE (54.7 FPS)";
     case I::Vsync: if (g_settings.unlocked_fps) return g_settings.vsync ? "on (display refresh)" : "off (tearing)";
-                   return g_settings.vsync ? "on (desktop sync)" : "off";
+                   return g_settings.vsync ? "on (display sync)" : "off";
     case I::ShowFps: return g_settings.show_fps ? "on" : "off";
     case I::VariantNotify: return g_settings.variant_notify ? "on" : "off";
     case I::UpdateCheck: return g_settings.update_check ? "on" : "off";
@@ -3894,7 +5661,13 @@ std::string menu_value(stv::host::PcMenuItem item) {
     case I::StickDeadzone: return std::to_string((g_deadzone * 100 + 16383) / 32767) + "%";
     case I::Crosshair: return stv::host::crosshair::style_name(g_crosshair_style);
     case I::PlayerName: return g_settings.player_name;
-    default: return "";
+    case I::ServiceFactoryReset:
+        return (!g_service_changed && stv::host::non_default_adjustments(g_m.cmos).empty()) ? "RANKED" : "UNRANKED";
+    default:
+        if (item >= I::ServicePricing && item <= I::ServiceMaxCredits)
+            return stv::host::service::value_text(g_m.cmos,
+                stv::host::service::kAdjusts[std::size_t(item) - std::size_t(I::ServicePricing)]);
+        return "";
     }
 }
 
@@ -3926,13 +5699,19 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::RtBounce: return "RADIANCE CASCADES / LIGHT BOUNCES OFF FLOORS, WALLS AND BLASTS";
     case I::VolumetricLight: return "RAY-TRACED BEAMS IN HAZE AND SMOKE / ACTORS CUT SHADOW SHAFTS";
     case I::Atmosphere: return "SUBTLE ROOM HAZE / LIGHT CONES / DRIFTING DUST";
-    case I::SpriteRim: return "PIXEL-EDGE RIM LIGHT / ORIGINAL SPRITE ART PRESERVED";
+    case I::SpriteRim: return "HUMAN PLAYER-ONLY RIM LIGHTING / STAND OUT IN ARENA CHAOS";
     case I::ContactShadows: return "CHEAP 2.5D GROUND CONTACT / HUD EXCLUDED";
     case I::WetMaterials: return "BLOOD / OIL SHEENS / RIPPLES AT SMOKE EDGES";
     case I::HeatDistortion: return "SHORT LOCAL WARP AROUND FIRE / NO FULL-SCREEN REFRACTION";
     case I::EmissiveSpill: return "DIRECTIONAL COLOR LEAK FROM BRIGHT SPRITES AND LAMPS";
     case I::CinematicGrade: return "SUBTLE PER-ROOM LUT-LIKE COLOR GRADE / HUD UNCHANGED";
     case I::RoomCinema: return "OFF / LOW / MEDIUM / HIGH / BOSS + AUDIO ROOM PRESENTATION";
+    case I::PostPrismaticWaves: return "4K CHROMATIC R/B SPLIT ALONG BLAST SHOCKWAVE RINGS / HUD EXEMPT";
+    case I::PostHeatHaze: return "4K RISING THERMAL REFRACTION OVER FIRE AND BURNING WRECKS";
+    case I::PostRadialBlur: return "BRIEF BLAST-CENTERED RADIAL ZOOM STREAK ON HEAVY EXPLOSIONS";
+    case I::PostBroadcastGlitch: return "BRIEF 1990S LIVE TV CAMERA SYNC TEAR AND RF STATIC ON BIG HITS";
+    case I::PostHalationGrain: return "WARM RED-ORANGE FILMIC HALATION, ANALOG GRAIN AND BLUE-NOISE DITHER";
+    case I::PostRoomGrade: return "PER-ARENA 1990S BROADCAST SPLIT-TONE COLOR GRADE / HUD EXEMPT";
     case I::ExplosiveDebris: return "BLASTS THROW FLESH AND STEEL / PERSISTENT GORE KEEPS THE MARKS";
     case I::MuzzleFlash: return "DIRECTIONAL FLASH AT WEAPON DISCHARGE";
     case I::Brass: return "SPINNING CASINGS BOUNCE AND SETTLE";
@@ -3974,19 +5753,34 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::OperatorMenu: case I::SoundTest: return "OPENS THE ORIGINAL ARCADE OPERATOR MENU";
     case I::Quit: return "LEAVE THE SHOW / CONFIRMATION REQUIRED";
     case I::RunAhead: return "PREDICT LOCAL VIDEO / HIGHER VALUES USE MORE CPU";
-    case I::FrameRate: return "UNLOCKED: BORDERLESS FULLSCREEN, NO FPS CAP / GAME SPEED STAYS EXACT";
-    case I::Vsync: return "DISPLAY SYNC ONLY / GAME SPEED STAYS EXACT";
+    case I::FrameRate: return "ARCADE: CAPPED AT THE BOARD'S EXACT 54.7 FPS, ONE PICTURE PER GAME FRAME / UNLOCKED: NO FPS CAP, SMOOTH IN-BETWEEN FRAMES / USE VSYNC FOR DISPLAY SYNC / GAME SPEED STAYS EXACT";
+    case I::Vsync: return "ON: PICTURES WAIT FOR THE DISPLAY REFRESH (DISPLAY SYNC, NO TEARING) / OFF: SHOWN AT ONCE, MAY TEAR / GAME SPEED STAYS EXACT";
     case I::PixelFilter: return "GUEST: ARCADE / ROYALE: FINE MASK / LOTTES: FAST";
     case I::Glow: return "BRIGHT-PIXEL LIGHT SPILL / NOT OBJECT LIGHTING";
     case I::Sharpen: return "CONTRAST-ADAPTIVE DETAIL / ZERO CHANGES NO PIXELS";
     case I::Curvature: return "OPTIONAL TUBE SHAPE / OFF KEEPS STRAIGHT EDGES";
     case I::Scaling: return "CHOOSE HOW THE PICTURE FITS YOUR SCREEN";
     case I::FullscreenMode: return "BORDERLESS KEEPS ALT-TAB INSTANT / EXCLUSIVE CAN RAISE THE DISPLAY RATE";
+    case I::MenuBackground: return "POSTER SKIPS THE 3D STUDIO / FOR SLOWER PCS";
     case I::StickDeadzone: return "RAISE TO STOP DRIFT / LOWER FOR SENSITIVITY";
     case I::Crosshair: return "WIDESCREEN RIGHT STICK AIM / CIRCLES EACH PLAYER";
     case I::ResetControls: return "RESTORE KEYBOARD AND CONTROLLER DEFAULTS";
     case I::ButtonPrompts: return "AUTO SHOWS THE KEYBOARD OR PAD YOU LAST USED (XBOX UNTIL A PAD IS KNOWN)";
-    default: return "{LR} ADJUSTS / SETTINGS SAVE AUTOMATICALLY";
+    case I::Service: return "THE ARCADE'S OPERATOR SETTINGS / ARCADE AND WIDESCREEN / NON-FACTORY SCORES ARE UNRANKED";
+    case I::ServiceFactoryReset:
+        return "{A} EVERY SETTING BACK TO THE RETAIL FACTORY VALUE / ARCADE AND WIDESCREEN / ONLY FACTORY SETTINGS COUNT ON THE GLOBAL LEADERBOARD";
+    default:
+        if (item >= I::ServicePricing && item <= I::ServiceMaxCredits) {
+            static const auto kHelp = [] {
+                std::array<std::string, stv::host::service::kAdjusts.size()> h;
+                for (std::size_t i = 0; i < h.size(); ++i)
+                    h[i] = std::string("{LR} ") + stv::host::service::kAdjusts[i].help +
+                           " / ARCADE AND WIDESCREEN";
+                return h;
+            }();
+            return kHelp[std::size_t(item) - std::size_t(I::ServicePricing)].c_str();
+        }
+        return "{LR} ADJUSTS / SETTINGS SAVE AUTOMATICALLY";
     }
 }
 
@@ -4045,7 +5839,8 @@ stv::host::BoardIcon menu_icon(stv::host::PcMenuItem item) {
     case I::Controls: return B::Pad;          case I::Game: return B::Joystick;      case I::Enhance: return B::Spark;
     case I::Multiplayer: case I::LocalCoop: return B::People;                        case I::Character: return B::Head;
     case I::Resume: return B::Play;           case I::MainMenu: return B::House;     case I::Quit: return B::Door;
-    case I::RestartGame: return B::Restart;   case I::OperatorMenu: case I::SoundTest: return B::Wrench;
+    case I::RestartGame: return B::Restart;   case I::OperatorMenu: case I::SoundTest: case I::Service: return B::Wrench;
+    case I::ServiceFactoryReset: return B::Restart;
     case I::Connections: case I::HostGame: case I::DirectHost: case I::FindRooms: case I::DirectJoin:
     case I::PublicHost: case I::PublicBrowser: return B::Antenna;
     case I::UpdateCheck: return B::Download;  case I::RoomScores: return B::Trophy;  case I::Back: return B::Back;
@@ -4064,14 +5859,28 @@ bool build_board_view(stv::host::BoardView& v) {
     static constexpr stv::host::BoardIcon kPageIcon[] = {
         stv::host::BoardIcon::Play, stv::host::BoardIcon::Monitor, stv::host::BoardIcon::Speaker, stv::host::BoardIcon::Pad,
         stv::host::BoardIcon::People, stv::host::BoardIcon::Spark, stv::host::BoardIcon::Gear, stv::host::BoardIcon::Antenna,
-        stv::host::BoardIcon::Joystick};
+        stv::host::BoardIcon::Joystick, stv::host::BoardIcon::Wrench};
     v.icon = kPageIcon[std::min<std::size_t>(std::size_t(page), std::size(kPageIcon) - 1)];
+    static bool was_service = false;   // each entry into Service may warn once more
+    if (page == P::Service && !was_service) { g_service_warned = false; g_service_warning_open = false; }
+    if (page != P::Service) g_service_warning_open = false;
+    was_service = page == P::Service;
+    if (page == P::Service && g_service_warning_open)
+        v.warning = "THESE SETTINGS DIFFER FROM THE FACTORY DEFAULTS./SCORES WILL NO LONGER COUNT ON THE GLOBAL LEADERBOARD./"
+                    "USE RESTORE FACTORY SETTINGS TO RANK AGAIN.";
     for (const auto& row : g_pc_menu.rows(menu_context())) {
+
         if (page == P::Main) {
             auto section = [&](const char* s) { stv::host::BoardRow r; r.label = s; r.kind = K::Section; v.rows.push_back(r); };
             if (row.item == I::Resume) section("BACK TO THE SHOW");
             if (row.item == I::Video) section("MAKE IT YOURS");
             if (row.item == I::RestartGame || (!g_started && row.item == I::OperatorMenu)) section("ARCADE & SESSION");
+        }
+        if (page == P::Service) {   // the original service menu's own page names
+            auto section = [&](const char* s) { stv::host::BoardRow r; r.label = s; r.kind = K::Section; v.rows.push_back(r); };
+            if (row.item == I::ServicePricing) section("GAME ADJUSTMENT");
+            if (row.item == I::ServiceChute1) section("CUSTOM PRICING");
+            if (row.item == I::OperatorMenu) section("AUDITS, TESTS & UTILITIES");
         }
         stv::host::BoardRow r;
         r.label = row.label;
@@ -4082,23 +5891,42 @@ bool build_board_view(stv::host::BoardView& v) {
                : row.kind == stv::host::PcMenuRowKind::Back ? K::Back : K::Command;
         r.value = menu_value(row.item);
         r.icon = menu_icon(row.item);
+        if (row.item == I::ServiceFactoryReset) { r.hero = true; r.good = r.value == "RANKED"; }
         r.tag = r.label;
         for (char& c : r.tag) if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
         v.rows.push_back(std::move(r));
     }
     v.help = menu_help(g_pc_menu.selected_item());
-    v.footer = page == P::Main ? "{UD} MOVE   {A} SELECT   {B} BACK TO THE SHOW" : "{UD} MOVE   {LR} CHANGE   {A} SELECT   {B} BACK";
+    v.footer = !v.warning.empty() ? "{A} / {B} CONTINUE"
+             : page == P::Main ? "{UD} MOVE   {A} SELECT   {B} BACK TO THE SHOW" : "{UD} MOVE   {LR} CHANGE   {A} SELECT   {B} BACK";
     return !v.rows.empty();
 }
 
-void paint(HWND wnd) {
+bool finish_deferred_present(HWND wnd) {
+    if (!g_deferred_present_ready) return false;
+    g_deferred_present_ready = false;
+    const bool flushed = g_resident_effects.present();
+    g_last_paint_ok = flushed;
+    if (g_frame_ready && !g_menu && !g_paused && !g_connecting && IsWindowVisible(wnd) && !IsIconic(wnd)) {
+        if (g_last_paint_ok) {
+            g_present.record();
+        } else if (!g_resident_effects.error().empty()) {
+            ++g_present.failures;
+        }
+    }
+    return g_last_paint_ok;
+}
+
+void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
     sync_prompts();
-    PAINTSTRUCT ps;
-    HDC dc = BeginPaint(wnd, &ps);
+    g_deferred_present_ready = false;
     RECT rc;
     GetClientRect(wnd, &rc);
     const int cw = rc.right, ch = rc.bottom;
-    if (cw <= 0 || ch <= 0) { EndPaint(wnd, &ps); return; }
+    if (cw <= 0 || ch <= 0) {
+        if (from_wm_paint) ValidateRect(wnd, nullptr);
+        return;
+    }
     // Choose scale from the full enhanced canvas. A native scene keeps exactly
     // that pixel scale, crops to 410 source columns, and is centered as a unit.
     // The odd 137-column extension must not become a rounded 68-column shift.
@@ -4122,10 +5950,6 @@ void paint(HWND wnd) {
     const float zoom=overall*levels[std::clamp(g_settings.zoom_punch,0,3)]*raw_zoom*
         (g_settings.reduce_motion||g_menu||g_paused||g_connecting||g_big_replay.active()?0.f:1.f);
     const int baseW=w,baseH=h;
-    if(zoom>0){
-        const int zoomW=std::max(w,int(w*(1.f+zoom))),zoomH=std::max(h,int(h*(1.f+zoom)));
-        x0-=(zoomW-w)/2;y0-=(zoomH-h)/2;w=zoomW;h=zoomH;
-    }
     BITMAPINFO bi{};
     bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
     bi.bmiHeader.biWidth = g_frame_width;
@@ -4141,7 +5965,8 @@ void paint(HWND wnd) {
         g_variant_toast_last=tick;
         g_variant_toasts.advance(g_menu?0.0:dt,pickup_held);
         g_ach_toasts.advance(g_menu||!g_show_live||!g_ach_room_over?0.0:dt);
-        if(g_lb_toasts.advance(g_menu||g_connecting?0.0:dt,g_lb_window)) g_lb_jingle.trigger(5);
+        const bool lb_open = lb_toast_open();
+        if(g_lb_toasts.advance(g_menu||g_connecting?0.0:dt,lb_open)) g_lb_jingle.trigger(5);
         // Debug: STV_VARIANT_TOAST_DEMO=1 keeps two sample toasts on screen (screenshots).
         static const bool demo=GetEnvironmentVariableW(L"STV_VARIANT_TOAST_DEMO",nullptr,0)!=0;
         if(demo&&!g_menu&&!g_variant_toasts.active()){
@@ -4149,10 +5974,12 @@ void paint(HWND wnd) {
             g_variant_toasts.push(1,std::uint8_t(stv::gsp::Variant::TwinSeekers));
         }
     }
-    // Rebuild the crosshair every paint from the current aim and presented torso pivot.
+    // Rebuild the crosshair every paint from the current aim and presented torso pivot,
+    // matching the exact continuous sub-pixel formula (err - step * lag) of the sprite layer.
     namespace chx = stv::host::crosshair;
     static std::array<std::vector<chx::Pixel>, 2> cross_px;
     std::array<double, 2> cross_dx{}, cross_dy{};
+    stv::host::ResidentEffects::CrosshairGpu gpu_cross[2]{};
     bool cross_any = false;
     for (int p = 0; p < 2; ++p) {
         cross_px[p].clear();
@@ -4162,33 +5989,42 @@ void paint(HWND wnd) {
         double angle = 0;
         if (!crosshair_angle(p, t, angle)) continue;
         const auto& mv = g_crosshair_motion[p];
+        const auto& me = g_crosshair_motion_ext[p];
         const float sprite_lag = (smooth_motion() && !g_menu && !g_paused && !g_connecting)
                                      ? std::clamp(1.0f - (mv[3] + phase) / std::max(mv[2], 1.0f), 0.0f, 1.0f)
                                      : 0.0f;
         const double kick = t.prev_kick + (t.kick - t.prev_kick) * double(phase);
         const auto o = chx::orbit(angle, chx::kRadius + kick);
-        const double fx = double(pv.x) - double(mv[0]) * double(sprite_lag) + o.x;
-        const double fy = double(pv.y) - double(mv[1]) * double(sprite_lag) + o.y;
-        const int ix = int(std::floor(fx)), iy = int(std::floor(fy));
-        cross_dx[p] = fx - ix; cross_dy[p] = fy - iy;
-        chx::rasterise(g_crosshair_style, p, ix, iy, false, t.flash > 0, cross_px[p]);
-        cross_any |= !cross_px[p].empty();
+        const double fx = double(pv.x) + double(me[0]) - double(mv[0]) * double(sprite_lag) + o.x;
+        const double fy = double(pv.y) + double(me[1]) - double(mv[1]) * double(sprite_lag) + o.y;
+        gpu_cross[p] = {float(fx), float(fy), uint8_t(g_crosshair_style), t.flash > 0, true};
+        if (!g_resident_ready) {
+            const int ix = int(std::floor(fx)), iy = int(std::floor(fy));
+            cross_dx[p] = fx - ix; cross_dy[p] = fy - iy;
+            chx::rasterise(g_crosshair_style, p, ix, iy, false, t.flash > 0, cross_px[p]);
+            cross_any |= !cross_px[p].empty();
+        } else {
+            cross_any = true;
+        }
     }
     const bool toast_visible=g_variant_toasts.active()&&!g_menu&&!g_connecting;
     const bool ach_visible=g_ach_toasts.active()&&g_show_live&&g_ach_room_over&&!g_menu&&!g_connecting;
-    const bool lb_visible=g_lb_toasts.visible()&&g_lb_window&&!g_menu&&!g_connecting;
+    const bool lb_visible=g_lb_toasts.visible()&&lb_toast_open()&&!g_menu&&!g_connecting;
     const bool show_visible=g_show_dc&&g_show_canvas.any()&&!g_menu&&!g_connecting&&g_frame_ready;
     const bool crosshair_visible=show_visible||cross_any;
-    bool overlay=g_menu||g_paused||g_m.stop||g_connecting||!g_status.empty()||(!g_toast.empty()&&GetTickCount64()<g_toast_until)||g_settings.show_fps||toast_visible||ach_visible||lb_visible||crosshair_visible;
+    // Main menu: the presenter draws the live procedural arena behind the menu.
+    // Title menu and the Options/Multiplayer pages opened from it share the booth.
+    const bool menu_scene=(g_resident_ready||g_resident_prepared)&&(g_mode_menu||g_title_submenu)&&!g_connecting;
+    const bool want_direct = g_resident_ready || menu_scene;
+    // On the D3D11 path, game-show canvas & aim crosshairs render natively on GPU
+    // (showOverlayPS), keeping the 4K GDI overlay completely off during live play.
+    bool overlay=g_menu||g_paused||g_m.stop||g_connecting||!g_status.empty()||(!g_toast.empty()&&GetTickCount64()<g_toast_until)||g_settings.show_fps||toast_visible||ach_visible||lb_visible||(!want_direct && crosshair_visible)||(g_lbr.active()&&!g_lbr_launch);
     // Exclusive fullscreen avoids the desktop compositor copy and can raise the
     // display rate on high-refresh / variable-refresh monitors; borderless keeps
     // Alt-Tab instant. Applies only while the fullscreen window is focused.
     const bool want_exclusive = g_settings.exclusive_fullscreen && g_fullscreen &&
         GetForegroundWindow()==wnd && !IsIconic(wnd);
     if(g_resident_ready)g_resident_effects.set_exclusive_fullscreen(want_exclusive);
-    // Main menu: the presenter draws the live procedural arena behind the menu.
-    // Title menu and the Options/Multiplayer pages opened from it share the booth.
-    const bool menu_scene=(g_resident_ready||g_resident_prepared)&&(g_mode_menu||g_title_submenu)&&!g_connecting;
     static LARGE_INTEGER scene_start{};
     LARGE_INTEGER qpc{},qpf{};QueryPerformanceCounter(&qpc);QueryPerformanceFrequency(&qpf);
     if(!menu_scene||!scene_start.QuadPart)scene_start=qpc;
@@ -4260,7 +6096,7 @@ void paint(HWND wnd) {
     if(!magazine_folder_set){magazine_folder_set=true;g_resident_effects.set_menu_magazine_folder(g_data_dir.c_str());}
     if(g_resident_ready||g_resident_prepared)g_resident_effects.set_menu_scene(menu_scene,
         float(std::fmod(double(qpc.QuadPart-scene_start.QuadPart)/double(qpf.QuadPart)+4.0,3600.0)),
-        g_menu_scene_scale,g_settings.reduce_motion||g_settings.reduce_flashing);
+        g_menu_scene_scale,g_settings.reduce_motion||g_settings.reduce_flashing,!g_settings.menu_3d);
     // Boot: the first main menu fades up from black instead of popping on.
     static LARGE_INTEGER boot_fade_start{};
     if(menu_scene&&!boot_fade_start.QuadPart)boot_fade_start=qpc;
@@ -4273,8 +6109,8 @@ void paint(HWND wnd) {
         if(g_mode_menu&&!was_main_menu)g_menu_input_tick=tick;
         was_main_menu=g_mode_menu;
         // Only the top main menu fades; pages opened from it stay solid and hold the idle clock.
-        if(g_char_select.is_open()||g_ach_browser.is_open()||g_compendium.is_open()||g_global_lb.is_open()||
-           g_confirm!=ConfirmAction::None||!g_menu_status.empty())g_menu_input_tick=tick;
+        if(g_char_select.is_open()||g_companions_select.is_open()||g_ach_browser.is_open()||g_compendium.is_open()||g_ency.is_open()||g_global_lb.is_open()||
+           g_confirm!=ConfirmAction::None||g_service_warning_open||!g_menu_status.empty())g_menu_input_tick=tick;
         const float hud=menu_hud_alpha(tick);
         g_resident_effects.set_overlay_alpha(hud*hud*(3-2*hud));
     }
@@ -4288,23 +6124,59 @@ void paint(HWND wnd) {
         rv.x=x0+int(std::floor((v.win.x-px)*w/fw));rv.y=y0+int(std::floor((v.win.y-py)*h/VIS_H));
         rv.w=v.win.w*w/fw;rv.h=v.win.h*h/VIS_H;
         rv.open=v.open;rv.dim=1;rv.slow=v.slow;rv.seconds=float(v.ms/1000.0);rv.calm=g_settings.reduce_flashing;
-        rv.clip=v.clip;rv.flash=v.flash;rv.chroma=v.chroma;
+        rv.clip=v.clip;rv.flash=v.flash;rv.chroma=v.chroma;rv.burst=v.burst;rv.pulse=v.pulse;
         g_resident_effects.replay_view(rv);
     }else g_resident_effects.replay_view({});
     // Paused, menus and lobbies show the newest picture exactly (-1 = no glide).
     g_resident_effects.set_motion_lag(smooth_motion() && !g_menu && !g_paused && !g_connecting ? 1.f-phase : -1.f);
-    bool direct=(g_resident_ready||menu_scene)&&g_resident_effects.draw(wnd,cw,ch,x0,y0,w,h,g_settings,overlay,one_shot,
-        g_camera.offset(g_camera.dx,phase)+traumaX,g_camera.offset(g_camera.dy,phase)+traumaY,baseW,baseH);
-    static MenuPaintSurface menu_surface;
-    const HDC window_dc = dc;
-    HDC buffered = nullptr;
-    if (!direct && (g_menu || (g_connecting && g_lobby))) {
-        buffered = menu_surface.acquire(window_dc,cw,ch);
-        if (buffered) dc = buffered;
+    if (want_direct) {
+        if (show_visible && g_show_canvas.px && g_show_canvas.w > 0 && g_show_canvas.h > 0)
+            g_resident_effects.set_show_layer(
+                std::span<const uint32_t>(g_show_canvas.px, std::size_t(g_show_canvas.w) * std::size_t(g_show_canvas.h)),
+                g_show_canvas.w, g_show_canvas.h, g_show_canvas_serial);
+        else
+            g_resident_effects.set_show_layer({}, 0, 0, 0);
+        g_resident_effects.set_crosshairs(gpu_cross);
     }
-    bool drew_image=direct;
-    if(direct&&overlay)dc=static_cast<HDC>(g_resident_effects.overlay_dc());
-    if(!direct){
+    const bool pan_active = smooth_motion() && !g_menu && !g_paused && !g_connecting && g_camera.panning();
+    bool direct = want_direct && g_resident_effects.draw(wnd,cw,ch,x0,y0,w,h,g_settings,overlay,one_shot,
+        g_camera.offset(g_camera.dx,phase)+traumaX,g_camera.offset(g_camera.dy,phase)+traumaY,baseW,baseH,zoom,pan_active);
+    // Validate the window without touching its GDI DC when D3D11 is active:
+    // BeginPaint/EndPaint invalidates the DWM GDI redirection surface and
+    // disqualifies Windows 11 Hardware Independent Flip / VRR!
+    PAINTSTRUCT ps{};
+    bool used_begin_paint = false;
+    HDC window_dc = nullptr;
+    HDC dc = nullptr;
+    static MenuPaintSurface menu_surface;
+    HDC buffered = nullptr;
+    bool drew_image = direct;
+    if (direct) {
+        if (from_wm_paint) ValidateRect(wnd, nullptr);
+        if (overlay) dc = static_cast<HDC>(g_resident_effects.overlay_dc());
+    } else {
+        // Software GDI fallback (GPU unavailable/lost): acquire window DC here only.
+        if (from_wm_paint) { window_dc = BeginPaint(wnd, &ps); used_begin_paint = true; }
+        else window_dc = GetDC(wnd);
+        dc = window_dc;
+        if (!dc) return;
+        if (zoom > 0) {
+            const int zoomW = std::max(w, int(w * (1.f + zoom))), zoomH = std::max(h, int(h * (1.f + zoom)));
+            x0 -= (zoomW - w) / 2; y0 -= (zoomH - h) / 2; w = zoomW; h = zoomH;
+        }
+        if (g_menu || (g_connecting && g_lobby)) {
+            buffered = menu_surface.acquire(window_dc,cw,ch);
+            if (buffered) dc = buffered;
+        }
+        // Populate software crosshair pixels if GPU draw just failed mid-frame.
+        if (cross_any && cross_px[0].empty() && cross_px[1].empty()) {
+            for (int p = 0; p < 2; ++p) {
+                if (!gpu_cross[p].active) continue;
+                const int ix = int(std::floor(gpu_cross[p].cx)), iy = int(std::floor(gpu_cross[p].cy));
+                cross_dx[p] = double(gpu_cross[p].cx) - ix; cross_dy[p] = double(gpu_cross[p].cy) - iy;
+                chx::rasterise(chx::Style(gpu_cross[p].style), p, ix, iy, false, gpu_cross[p].flash, cross_px[p]);
+            }
+        }
         HBRUSH black = HBRUSH(GetStockObject(BLACK_BRUSH));
         RECT bars[4] = {{0, 0, cw, y0}, {0, y0 + h, cw, ch}, {0, y0, x0, y0 + h}, {x0 + w, y0, cw, y0 + h}};
         for (auto& b : bars) FillRect(dc, &b, black);
@@ -4320,6 +6192,8 @@ void paint(HWND wnd) {
     }
     g_present.destination = {x0, y0, x0 + w, y0 + h};
     g_present.client_width = cw; g_present.client_height = ch;
+    g_outfit_preview = -1;
+    if (dc) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(255, 255, 255));
     if (g_menu || (g_connecting && g_lobby)) {
@@ -4361,6 +6235,19 @@ void paint(HWND wnd) {
         int footer_lines = 0;
         if (g_connecting) {
             lines={"SMASH T.V.", "[ CONNECTING CONTESTANTS ]", g_status, "{B} CANCEL"};
+        } else if (g_confirm == ConfirmAction::Unranked) {   // START with non-factory Service settings
+            const auto changed = stv::host::non_default_adjustments(g_m.cmos);
+            lines.push_back("! UNRANKED GAME !");
+            if (g_service_changed || !changed.empty()) {
+                lines.push_back(changed.empty() ? "Service settings were changed since power-on."
+                                                : "Service settings are not the factory defaults:");
+                if (!changed.empty()) lines.push_back(stv::host::adjustment_list(changed));
+                lines.push_back("Scores will not count on the global leaderboard.");
+            }
+            lines.push_back("");
+            lines.push_back(g_confirm_yes ? "  Back" : "> Back");
+            lines.push_back(g_confirm_yes ? "> OK - play unranked" : "  OK - play unranked");
+            lines.push_back("{UD} CHOOSE   {A} SELECT   {B} BACK");
         } else if (g_confirm != ConfirmAction::None) {
             const bool close_room = g_confirm == ConfirmAction::Disconnect && g_epic_room && (g_host_solo || g_net.host);
             const char* action = g_confirm == ConfirmAction::Quit ? "Quit to desktop" :
@@ -4377,8 +6264,12 @@ void paint(HWND wnd) {
         } else if (g_mode_menu) {
             lines = {"SMASH T.V.", "[ MAIN MENU ]", ""};
             const std::string rows[] = {std::string("GAME  - < ") + stv::host::game_mode_label(g_enhanced) + " >",
-                                        "START", "CHARACTER", "MULTIPLAYER", quick_join_ready() ? "QUICK JOIN" : "QUICK JOIN (NO OPEN GAMES)",
-                                        "OPTIONS", "GLOBAL LEADERBOARDS", "ACHIEVEMENTS", "COMPENDIUM", "EXIT"};
+                                        "START", "CHARACTER",
+                                        g_settings.active_companion_count() > 0
+                                            ? ("COMPANIONS (" + std::to_string(g_settings.active_companion_count()) + "/2)")
+                                            : "COMPANIONS",
+                                        "MULTIPLAYER", quick_join_ready() ? "QUICK JOIN" : "QUICK JOIN (NO OPEN GAMES)",
+                                        "OPTIONS", "GLOBAL LEADERBOARDS", "ACHIEVEMENTS", "COMPENDIUM", "ENCYCLOPEDIA", "EXIT"};
             for (int i = 0; i <= stv::host::kMainMenuRows; ++i) lines.push_back(std::string(i == g_mode_selection ? "> " : "  ") + rows[i]);
             lines.push_back("");
             lines.push_back("{UD} MOVE   {A} SELECT");
@@ -4468,30 +6359,40 @@ void paint(HWND wnd) {
         }
         if (g_char_select.is_open() && g_confirm == ConfirmAction::None) {
             g_char_select.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_net.on && g_net.mr ? *g_net.mr : g_m,
-                               g_settings.character, g_settings.outfit, GetTickCount64());
+                               g_settings.character, g_settings.outfit, GetTickCount64(), &g_settings.character_kills);
+        } else if (g_companions_select.is_open() && g_confirm == ConfirmAction::None) {
+            g_companions_select.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_net.on && g_net.mr ? *g_net.mr : g_m,
+                                     g_settings.companions, g_settings.character, g_enhanced, GetTickCount64());
         } else if (g_ach_browser.is_open() && g_confirm == ConfirmAction::None) {
             g_ach_browser.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_achievements.profile(), GetTickCount64());
         } else if (g_compendium.is_open() && g_confirm == ConfirmAction::None) {
-            g_compendium.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_achievements.profile(), GetTickCount64());
+            g_compendium.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_achievements.profile(), GetTickCount64(),
+                             g_m.gfx.empty() ? nullptr : (g_net.on && g_net.mr ? g_net.mr.get() : &g_m), g_settings.character[0], g_settings.outfit[0]);
+        } else if (g_ency.is_open() && g_confirm == ConfirmAction::None) {
+            g_ency.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_net.on && g_net.mr ? *g_net.mr : g_m, GetTickCount64());
         } else if (g_global_lb.is_open() && g_confirm == ConfirmAction::None) {
             g_global_lb.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_lb_client, lb_now());
         } else if(g_mode_menu && g_confirm == ConfirmAction::None && g_menu_status.empty()) {
             const auto layout=stv::host::arcade_title_layout(cw,ch);
             if(g_menu_font_ready&&live_scene)
             {
-                stv::host::arcade_scene_controls(dc,cw,ch,g_menu_font,g_mode_selection,g_enhanced,GetTickCount64(),quick_join_ready());
-                stv::host::arcade_online_badge(dc,cw,ch,g_menu_font,online_census(),GetTickCount64());
+                stv::host::arcade_scene_controls(dc,cw,ch,g_menu_font,g_mode_selection,g_enhanced,GetTickCount64(),quick_join_ready(),g_settings.active_companion_count());
+                stv::host::arcade_online_badge(dc,cw,ch,g_menu_font,online_census(),GetTickCount64(),g_settings.reduce_flashing);
             }
             else if(g_menu_font_ready)
-                stv::host::arcade_title_controls(dc,cw,ch,g_menu_font,g_mode_selection,g_enhanced,GetTickCount64(),quick_join_ready());
+                stv::host::arcade_title_controls(dc,cw,ch,g_menu_font,g_mode_selection,g_enhanced,GetTickCount64(),quick_join_ready(),g_settings.active_companion_count());
             else
                 stv::host::draw_pc_menu(dc,cw,ch,std::move(lines),nullptr,&layout.controls);
             if(g_menu_font_ready&&g_settings.update_check&&g_update_check.available()) {
                 // Banner sitting directly above the main menu card, same width,
                 // shown only after a newer release was found.
                 const RECT menu=live_scene?stv::host::arcade_scene_panel(cw,ch):layout.controls;
-                const int bh=std::max(16,ch/26),gap=std::max(4,ch/120),unit=std::max(1,bh/14);
-                const int top=std::max(0,int(menu.top)-gap-bh);
+                // Scaled from the client height and kept inside the space above the
+                // (now taller) card so it never clips off the top of the window.
+                const int room=int(menu.top);
+                const int gap=std::max(4,ch/90);
+                const int bh=std::clamp(ch*55/1000,16,std::max(16,room-2*gap)),unit=std::max(1,bh/14);
+                const int top=std::max(0,room-gap-bh);
                 const COLORREF paper=RGB(127,26,28),gold=RGB(255,212,78);
                 auto fill=[&](int l,int t,int r,int b,COLORREF c){
                     RECT r_{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&r_,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
@@ -4513,7 +6414,7 @@ void paint(HWND wnd) {
             else stv::host::draw_pc_menu(dc,cw,ch,std::move(lines),g_menu_font_ready?&g_menu_font:nullptr,
                                          nullptr,footer_lines,draw_crosshair_preview);
         }
-    } else if (g_paused || g_m.stop || !g_status.empty()) {
+    } else if (!g_lbr.active() && (g_paused || g_m.stop || !g_status.empty())) {
         static std::string paused;
         paused = stv::host::prompts::plain(!g_status.empty() ? g_status : "PAUSED (P)   {START} PAUSE MENU");
         const char* msg = paused.c_str();
@@ -4527,7 +6428,7 @@ void paint(HWND wnd) {
         if(g_menu_font_ready) g_menu_font.draw(dc,banner,g_toast,false,RGB(255,212,78),RGB(127,26,28),DT_CENTER);
         else TextOutA(dc,banner.left,banner.top,g_toast.c_str(),int(g_toast.size()));
     }
-    if (crosshair_visible) {
+    if (!direct && crosshair_visible) {
         // Game pixels mapped exactly like the image: same destination rect and,
         // on the GPU path, the same source-pixel camera pan the presenter used.
         const float pan_x = direct ? g_camera.offset(g_camera.dx, phase) + traumaX : 0.f;
@@ -4636,18 +6537,19 @@ void paint(HWND wnd) {
         blit_card(cx, cy, pixels, layout.width, layout.height, stv::host::AchievementToastQueue::shown(*card));
     }
     if (lb_visible) {
-        // Top wall, P2 side (the P1 side holds pickup/achievement cards): above the
-        // score panel, never over the arena, and only between rounds.
+        // Centered lower-third broadcast chyron: appears right after the slo-mo
+        // replay ends (or as soon as the round ends if replay is disabled).
         const auto& card = *g_lb_toasts.front();
         const int unit = stv::host::toast_unit(w, h);
-        const bool wide_hud = g_frame_width > VIS_W;
-        const auto room = stv::host::toast_place(1, wide_hud, g_frame_width, VIS_H, x0, y0, w, h, unit, 0);
+        const auto room = stv::host::leaderboard_place(x0, y0, w, h, unit, 0, 0, 1.f);
         const auto layout = stv::host::leaderboard_layout(card, unit, room.max_width);
         static std::vector<std::uint32_t> pixels;
         stv::host::render_leaderboard(card, layout, direct, pixels);
-        const auto at = stv::host::toast_place(1, wide_hud, g_frame_width, VIS_H, x0, y0, w, h, layout.unit, layout.width);
-        blit_card(at.x, at.y, pixels, layout.width, layout.height, stv::host::LeaderboardToastQueue::shown(card));
+        const float shown = stv::host::LeaderboardToastQueue::shown(card);
+        const auto at = stv::host::leaderboard_place(x0, y0, w, h, layout.unit, layout.width, layout.height, shown);
+        blit_card(at.x, at.y, pixels, layout.width, layout.height, shown);
     }
+    if (g_lbr.active() && !g_lbr_launch && !g_menu) draw_replay_overlay(dc, cw, ch);
     if (g_settings.show_fps && !g_menu) {
         char text[96];
         std::snprintf(text, sizeof(text), "Render %.1f FPS  |  Game %.2f Hz",
@@ -4660,22 +6562,42 @@ void paint(HWND wnd) {
         GetTextExtentPoint32A(dc, text, int(std::strlen(text)), &extent);
         TextOutA(dc, std::max(8, cw - int(extent.cx) - 8), 8, text, int(std::strlen(text)));
     }
+    } // if (dc)
+    if (direct && defer_present) {
+        // Submit all GPU rendering work immediately so the GPU finishes well
+        // ahead of our precision VRR flip timestamp.
+        g_resident_effects.flush();
+        g_deferred_present_ready = true;
+        return;
+    }
     if (buffered) drew_image = BitBlt(window_dc,0,0,cw,ch,buffered,0,0,SRCCOPY) != FALSE;
     const bool flushed = direct ? g_resident_effects.present() : GdiFlush() != FALSE;
-    EndPaint(wnd, &ps);
+    if (used_begin_paint) EndPaint(wnd, &ps);
+    else if (window_dc) ReleaseDC(wnd, window_dc);
     g_last_paint_ok = drew_image && flushed;
     if (g_frame_ready && !g_menu && !g_paused && !g_connecting && IsWindowVisible(wnd) && !IsIconic(wnd)) {
         if (g_last_paint_ok) {
             g_present.record();
             // Only the wait runs elsewhere. The completed GDI draw and every
             // game/audio action retain their original single-thread ownership.
-            if (g_settings.sync_presentation() && !g_compositor_failed) (void)g_compositor.request();
+            if (use_compositor_sync()) (void)g_compositor.request();
         } else {
             if(!direct || !g_resident_effects.error().empty())++g_present.failures;
         }
     }
 }
 
+// Main menu START: leave the title flow and play.
+void start_from_title() {
+    g_record_local = true;
+    if (!g_preboot_frames) {   // otherwise kept from power-on by the menu pre-boot
+        g_room_boot_cmos = g_m.cmos;
+        g_room_history.clear(); g_room_frames = 0;
+    }
+    frontend_event("title_start", g_enhanced);
+    g_mode_menu = g_menu = g_paused = false;
+    sync_menu_input();
+}
 void handle_menu_key(HWND wnd, WPARAM wp) {
     {
         const ULONGLONG now = GetTickCount64();
@@ -4684,11 +6606,26 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         if (hidden) { InvalidateRect(wnd, nullptr, FALSE); return; }   // the first press only wakes the menu
         using S = stv::host::MenuSound;
         switch (wp) {
-        case VK_UP: case VK_DOWN: g_menu_sfx.trigger(S::Move); break;
-        case VK_LEFT: case VK_RIGHT: g_menu_sfx.trigger(S::Adjust); break;
+        case VK_UP: case VK_DOWN: if (!g_service_warning_open) g_menu_sfx.trigger(S::Move); break;
+        case VK_LEFT: case VK_RIGHT: if (!g_service_warning_open) g_menu_sfx.trigger(S::Adjust); break;
         case VK_RETURN: g_menu_sfx.trigger(S::Select); break;
         case VK_ESCAPE: g_menu_sfx.trigger(S::Back); break;
-        default: break;
+        default:
+            if (g_service_warning_open && (wp == VK_SPACE || wp == VK_BACK))
+                g_menu_sfx.trigger(wp == VK_SPACE ? S::Select : S::Back);
+            break;
+        }
+    }
+    if (g_menu && g_service_warning_open) {
+        if (g_pc_menu.page() != stv::host::PcMenuPage::Service) {
+            g_service_warning_open = false;
+        } else {
+            if (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_SPACE || wp == VK_BACK) {
+                g_service_warning_open = false;
+                g_pad_router.suppress_until_neutral();
+            }
+            InvalidateRect(wnd, nullptr, FALSE);
+            return;
         }
     }
     if (g_menu && g_confirm != ConfirmAction::None) {
@@ -4704,6 +6641,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                     g_mode_selection = 1; g_pc_menu.close();
                 }
                 if (selected == ConfirmAction::Restart) g_restart_requested = true;
+                if (selected == ConfirmAction::Unranked) start_from_title();
                 if (selected == ConfirmAction::Disconnect) { g_close_room_requested=true; g_disconnect_requested=true; }
             }
         }
@@ -4711,11 +6649,57 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         return;
     }
     if (g_char_select.is_open()) {
+        using A = stv::host::CharacterSelect::Action;
         using S = stv::host::MenuSound;
-        if (wp == 'Q' || wp == 'E' || wp == VK_TAB) g_menu_sfx.trigger(S::Move);
-        else if (wp == VK_PRIOR || wp == VK_NEXT || wp == 'R' || wp == 'Y' || wp == VK_HOME || wp == VK_END) g_menu_sfx.trigger(S::Adjust);
-        else if (wp == 'X' || wp == 'D') g_menu_sfx.trigger(S::Select);
-        if (g_char_select.key(wp, g_settings.character, g_settings.outfit, GetTickCount64())) save_preferences();
+        auto dispatch = [&](int player, A act, S sfx) {
+            g_menu_sfx.trigger(sfx);
+            if (g_char_select.input(player, act, g_settings.character, g_settings.outfit, GetTickCount64())) {
+                apply_characters(g_net.on && g_net.mr ? *g_net.mr : g_m);
+                save_preferences();
+            }
+        };
+        if (wp == VK_ESCAPE || wp == VK_BACK) dispatch(0, A::Back, S::Back);
+        else if (wp == UINT(g_keys[P2_LEFT])  || wp == UINT(g_keys[P2_FLEFT]))  dispatch(1, A::Left, S::Move);
+        else if (wp == UINT(g_keys[P2_RIGHT]) || wp == UINT(g_keys[P2_FRIGHT])) dispatch(1, A::Right, S::Move);
+        else if (wp == UINT(g_keys[P2_UP])    || wp == UINT(g_keys[P2_FUP]))    dispatch(1, A::Up, S::Move);
+        else if (wp == UINT(g_keys[P2_DOWN])  || wp == UINT(g_keys[P2_FDOWN]))  dispatch(1, A::Down, S::Move);
+        else if (wp == UINT(g_keys[START2])   || wp == 'O' || wp == VK_NUMPAD0) dispatch(1, A::Confirm, S::Select);
+        else if (wp == 'U' || wp == VK_NUMPAD7) dispatch(1, A::Random, S::Adjust);
+        else if (wp == 'P' || wp == VK_NUMPAD9) dispatch(1, A::Style, S::Adjust);
+        else if (wp == VK_LEFT)  dispatch(0, A::Left, S::Move);
+        else if (wp == VK_RIGHT) dispatch(0, A::Right, S::Move);
+        else if (wp == VK_UP)    dispatch(0, A::Up, S::Move);
+        else if (wp == VK_DOWN)  dispatch(0, A::Down, S::Move);
+        else if (wp == VK_HOME)  dispatch(0, A::Home, S::Adjust);
+        else if (wp == VK_END)   dispatch(0, A::End, S::Adjust);
+        else if (wp == 'R' || wp == 'Y') dispatch(0, A::Random, S::Adjust);
+        else if (wp == 'S' || wp == 'F') dispatch(0, A::Style, S::Adjust);
+        else if (wp == VK_RETURN || wp == VK_SPACE) dispatch(0, A::Confirm, S::Select);
+        else if (wp == 'X' || wp == 'D') dispatch(0, A::Done, S::Select);
+        InvalidateRect(wnd, nullptr, FALSE);
+        return;
+    }
+    if (g_companions_select.is_open()) {
+        using A = stv::host::CompanionsSelect::Action;
+        using S = stv::host::MenuSound;
+        auto dispatch = [&](A act, S sfx) {
+            g_menu_sfx.trigger(sfx);
+            if (g_companions_select.input(act, g_settings.companions, GetTickCount64())) {
+                apply_companions(g_m);
+                save_preferences();
+            }
+        };
+        if (wp == VK_ESCAPE || wp == VK_BACK) dispatch(A::Back, S::Back);
+        else if (wp == VK_TAB || wp == 'Q' || wp == 'E') dispatch(A::SwitchSlot, S::Move);
+        else if (wp == VK_LEFT)  dispatch(A::Left, S::Move);
+        else if (wp == VK_RIGHT) dispatch(A::Right, S::Move);
+        else if (wp == VK_UP)    dispatch(A::Up, S::Move);
+        else if (wp == VK_DOWN)  dispatch(A::Down, S::Move);
+        else if (wp == VK_HOME)  dispatch(A::Home, S::Adjust);
+        else if (wp == VK_END)   dispatch(A::End, S::Adjust);
+        else if (wp == 'R' || wp == 'Y') dispatch(A::Random, S::Adjust);
+        else if (wp == VK_RETURN || wp == VK_SPACE) dispatch(A::Confirm, S::Select);
+        else if (wp == 'X' || wp == VK_DELETE) dispatch(A::Remove, S::Adjust);
         InvalidateRect(wnd, nullptr, FALSE);
         return;
     }
@@ -4730,11 +6714,39 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         InvalidateRect(wnd, nullptr, FALSE);
         return;
     }
+    if (g_ency.is_open()) {
+        using S = stv::host::MenuSound;
+        if (wp == VK_UP || wp == VK_DOWN || wp == 'Q' || wp == 'E' || wp == VK_PRIOR || wp == VK_NEXT || wp == VK_HOME || wp == VK_END) g_menu_sfx.trigger(S::Move);
+        else if (wp == VK_LEFT || wp == VK_RIGHT || wp == VK_RETURN || wp == VK_SPACE) g_menu_sfx.trigger(S::Adjust);
+        g_ency.key(wp, GetTickCount64());
+        InvalidateRect(wnd, nullptr, FALSE);
+        return;
+    }
     if (g_global_lb.is_open()) {
-        stv::host::LeaderboardInput input{};
+        using L = stv::host::LeaderboardInput;
+        using S = stv::host::MenuSound;
+        L input{};
+        if (g_lbr.active()) {   // cueing behind the board: only back cancels it
+            if (wp == VK_ESCAPE || wp == VK_BACK) { g_menu_sfx.trigger(S::Back); end_leaderboard_replay(); }
+            InvalidateRect(wnd, nullptr, FALSE);
+            return;
+        }
+        if (g_lbr_wanted) {   // downloading a replay: back cancels it cleanly without closing the board
+            if (wp == VK_ESCAPE || wp == VK_BACK) { g_menu_sfx.trigger(S::Back); cancel_leaderboard_replay_download(); }
+            InvalidateRect(wnd, nullptr, FALSE);
+            return;
+        }
         if (stv::host::leaderboard_key(wp, input)) {
+            const S sfx = (input == L::Back) ? S::Back
+                : (input == L::Replay) ? S::Select
+                : (input == L::Left || input == L::Right || input == L::PrevPeriod || input == L::NextPeriod ||
+                   input == L::Arcade || input == L::Widescreen || input == L::Companions || input == L::Refresh) ? S::Adjust
+                : S::Move;
+            g_menu_sfx.trigger(sfx);
             g_global_lb.input(input);
             g_global_lb.sync(g_lb_client, lb_now());
+            rl::lb::Row row;
+            if (g_global_lb.take_replay_request(g_lb_client, row)) request_leaderboard_replay(row);
         }
         InvalidateRect(wnd, nullptr, FALSE);
         return;
@@ -4758,25 +6770,28 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowCompendium) {
             g_compendium.open(g_achievements.profile());
             g_achievements.mark_viewed(g_compendium.selected());
+        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowEncyclopedia) {
+            g_ency.open(GetTickCount64());
         } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowAchievements) {
             g_ach_browser.open();
         } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowCharacter) {
+            if (g_char_kills_dirty) { g_char_kills_dirty = false; save_preferences(); }
             g_char_select.open();
+        } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowCompanions) {
+            g_companions_select.open(g_settings.companions);
         } else if (wp == VK_RETURN && g_mode_selection == stv::host::kQuickJoinRow) {
             start_quick_join();
         } else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowLeaderboards) {
-            g_global_lb.open(g_enhanced ? 1 : 0);
+            g_global_lb.open(stv::host::leaderboard_board_for(g_enhanced, g_settings.active_companion_count() > 0));
             g_global_lb.sync(g_lb_client, lb_now());
         }
         else if (wp == VK_RETURN && g_mode_selection == stv::host::kRowStart) {
-            g_record_local = true;
-            if (!g_preboot_frames) {   // otherwise kept from power-on by the menu pre-boot
-                g_room_boot_cmos = g_m.cmos;
-                g_room_history.clear(); g_room_frames = 0;
+            // Non-factory Service settings: warn that the game is unranked (OK or Back).
+            if (g_service_changed || (stv::host::service::ready(g_m.cmos) && !stv::host::non_default_adjustments(g_m.cmos).empty())) {
+                g_confirm = ConfirmAction::Unranked; g_confirm_yes = false;
+            } else {
+                start_from_title();
             }
-            frontend_event("title_start", g_enhanced);
-            g_mode_menu = g_menu = g_paused = false;
-            sync_menu_input();
         } else if (wp == VK_RETURN && (g_mode_selection == stv::host::kRowMultiplayer || g_mode_selection == stv::host::kRowOptions)) {
             g_mode_menu = false;
             g_title_submenu = true;
@@ -4924,7 +6939,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 g_toast_until = GetTickCount64() + 5000;
                 break;
             case I::MainMenu: g_confirm = ConfirmAction::MainMenu; break;
-            case I::Character: g_char_select.open(); break;
+            case I::Character: if (g_char_kills_dirty) { g_char_kills_dirty = false; save_preferences(); } g_char_select.open(); break;
             case I::RestartGame: g_confirm = ConfirmAction::Restart; break;
             case I::Quit: g_confirm = ConfirmAction::Quit; break;
             case I::Disconnect: g_confirm = ConfirmAction::Disconnect; break;
@@ -4950,6 +6965,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 g_scale_mode = static_cast<stv::host::ScaleMode>((int(g_scale_mode) + event.delta + 3) % 3); break;
             case I::Fullscreen: toggle_fullscreen(); break;
             case I::FullscreenMode: g_settings.exclusive_fullscreen = !g_settings.exclusive_fullscreen; break;
+            case I::MenuBackground: g_settings.menu_3d = !g_settings.menu_3d; break;
             case I::PixelFilter: g_settings.filter = (g_settings.filter + event.delta + 8) % 8; g_menu_status.clear(); break;
             case I::Glow: g_settings.glow = (g_settings.glow + event.delta + 4) % 4; break;
             case I::Sharpen: g_settings.sharpen = (g_settings.sharpen + event.delta + 4) % 4; break;
@@ -4963,9 +6979,6 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 }
                 save = true; break;
             }
-            case I::EnableAllEffects:
-                stv::host::enable_all_visual_effects(g_settings);
-                save = true; break;
             case I::EnhanceAll: g_settings.enhance = !g_settings.enhance; break;
             case I::Particles: g_settings.particles = !g_settings.particles; break;
             case I::Blood: g_settings.blood = !g_settings.blood; break;
@@ -4987,7 +7000,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::Brass: g_settings.brass = !g_settings.brass; break;
             case I::Voxels: g_settings.voxels = !g_settings.voxels; break;
             case I::Atmosphere: g_settings.atmosphere = (g_settings.atmosphere + event.delta + 4) % 4; break;
-            case I::SpriteRim: g_settings.sprite_rim = (g_settings.sprite_rim + event.delta + 4) % 4; break;
+            case I::SpriteRim: g_settings.sprite_rim = g_settings.sprite_rim ? 0 : 3; break;
             case I::RtBounce: g_settings.rt_bounce = (g_settings.rt_bounce + event.delta + 4) % 4; break;
             case I::VolumetricLight: g_settings.vol_light = (g_settings.vol_light + event.delta + 4) % 4; break;
             case I::ContactShadows: g_settings.contact_shadows = (g_settings.contact_shadows + event.delta + 4) % 4; break;
@@ -4999,6 +7012,12 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 g_settings.room_cinema = (g_settings.room_cinema + event.delta + 4) % 4;
                 if (!g_settings.room_cinema) g_audio_peaks.reset();
                 break;
+            case I::PostPrismaticWaves: g_settings.post_prismatic_waves = !g_settings.post_prismatic_waves; break;
+            case I::PostHeatHaze: g_settings.post_heat_haze = (g_settings.post_heat_haze + event.delta + 4) % 4; break;
+            case I::PostRadialBlur: g_settings.post_radial_blur = (g_settings.post_radial_blur + event.delta + 4) % 4; break;
+            case I::PostBroadcastGlitch: g_settings.post_broadcast_glitch = (g_settings.post_broadcast_glitch + event.delta + 4) % 4; break;
+            case I::PostHalationGrain: g_settings.post_halation_grain = (g_settings.post_halation_grain + event.delta + 4) % 4; break;
+            case I::PostRoomGrade: g_settings.post_room_grade = (g_settings.post_room_grade + event.delta + 4) % 4; break;
             case I::CombatFeedback: g_settings.combat_feedback=(g_settings.combat_feedback+event.delta+4)%4;break;
             case I::CameraShake: g_settings.camera_shake=(g_settings.camera_shake+event.delta+4)%4;break;
             case I::ZoomPunch: g_settings.zoom_punch=(g_settings.zoom_punch+event.delta+4)%4;break;
@@ -5046,6 +7065,14 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::DirectHost: start_lobby_host(true); break;
             case I::FindRooms: start_lobby_search(); break;
             case I::DirectJoin: g_join_edit = true; g_join_addr = last_join_addr(); break;
+            case I::ServicePricing: case I::ServiceCounter: case I::ServiceDifficulty: case I::ServiceLives:
+            case I::ServiceAttractSound: case I::ServiceHighScoreReset: case I::ServiceViolence: case I::ServiceChute1:
+            case I::ServiceChute2: case I::ServiceChute3: case I::ServiceChute4: case I::ServiceUnitsCredit:
+            case I::ServiceUnitsBonus: case I::ServiceMinUnits: case I::ServiceStartCredits: case I::ServiceContinueCredits:
+            case I::ServiceCoinPageHelp: case I::ServiceCreditFractions: case I::ServiceCoinsPerDollar:
+            case I::ServiceFreePlay: case I::ServiceMaxCredits:
+                apply_service_adjust(event.item, event.delta); save = false; break;
+            case I::ServiceFactoryReset: apply_service_factory_reset(); save = false; break;
             case I::OperatorMenu: case I::SoundTest:
                 g_test_frames = 30; g_title_submenu = false; g_menu = false; g_paused = false; break;
 #if !defined(STV_PLAYER_RELEASE) || !STV_PLAYER_RELEASE
@@ -5056,6 +7083,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             if (((event.item >= I::EnhanceAll && event.item <= I::ExplosiveDebris) ||
                  event.item==I::RoomCinema || event.item==I::HardwareRT || event.item==I::RtBounce || event.item==I::VolumetricLight ||
                  (event.item >= I::Atmosphere && event.item <= I::CinematicGrade) ||
+                 (event.item >= I::PostPrismaticWaves && event.item <= I::PostRoomGrade) ||
                  (event.item>=I::CombatFeedback && event.item<=I::ReduceMotion)) &&
                 g_frame_ready && g_resident_ready) {
                 g_resident_ready = g_resident_effects.recompose(g_enhance_effects.packet(), g_settings);
@@ -5088,15 +7116,17 @@ void poll_pad_controls() {
     previous_tick = now;
     sync_menu_input();
     stv::host::PadEvent event = stv::host::PadEvent::None;
-    int event_slot = 0;   // pad that produced the menu event
+    std::array<stv::host::PadEvent, 2> slot_events{stv::host::PadEvent::None, stv::host::PadEvent::None};
     static std::array<bool,2> was_connected{};
     std::array<bool,2> now_connected{};
     std::array<std::string,2> pad_names;
+    bool sdl_ready = false;
     bool sdl_active = false;
 #ifdef STV_SDL_PADS
     if (g_sdl_pads && g_sdl_pads->ready()) {
-        sdl_active = true;
+        sdl_ready = true;
         g_sdl_pads->refresh();
+        sdl_active = g_sdl_pads->connected(0) || g_sdl_pads->connected(1);
         for (const auto& n : g_sdl_pads->take_notices()) {
             if (n.kind == stv::host::PadNotice::Kind::Connected) pad_names[n.slot] = n.name;
             if (n.kind == stv::host::PadNotice::Kind::BatteryLow) {
@@ -5106,8 +7136,8 @@ void poll_pad_controls() {
         }
     }
 #endif
-    // XInput fallback reads all four user indices once per poll and maps the first
-    // two connected ones to the pad slots.
+    // XInput fallback reads all four user indices whenever SDL3 is unavailable or
+    // reports no connected pads, mapping the first two connected ones to pad slots.
     static stv::host::PadSlotMap xinput_map;
     std::array<XINPUT_STATE,XUSER_MAX_COUNT> xstates{};
     if (!sdl_active) {
@@ -5120,7 +7150,7 @@ void poll_pad_controls() {
         XINPUT_STATE x{};
         stv::host::PadSnapshot state{};
 #ifdef STV_SDL_PADS
-        if (g_sdl_pads && g_sdl_pads->ready()) {
+        if (sdl_active && g_sdl_pads && g_sdl_pads->ready()) {
             const auto sample = g_sdl_pads->read(slot);
             state = sample.state;
             x.Gamepad.sThumbLX = SHORT(sample.lx);
@@ -5133,6 +7163,7 @@ void poll_pad_controls() {
             state.connected = true;
             x = xstates[xinput_map.physical(slot)];
         }
+        (void)sdl_ready;
         if (!sdl_active && state.connected) {
             state.buttons = x.Gamepad.wButtons;
             if (x.Gamepad.bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) state.buttons |= stv::host::PadLT;
@@ -5193,7 +7224,8 @@ void poll_pad_controls() {
             note_prompt_device(ps ? stv::host::prompts::Device::PlayStation : stv::host::prompts::Device::Xbox);
         }
         const auto next = g_pad_router.update(slot, state, GetForegroundWindow() == g_wnd, now);
-        if (event == stv::host::PadEvent::None || next == stv::host::PadEvent::Open) { event = next; event_slot = slot; }
+        slot_events[std::size_t(slot)] = next;
+        if (event == stv::host::PadEvent::None || next == stv::host::PadEvent::Open) { event = next; }
     }
     // Hotplug notices by player. A pad lost while its player is in a local game
     // pauses into the PC menu, so the run is not lost to an empty battery.
@@ -5203,7 +7235,8 @@ void poll_pad_controls() {
         const int player = g_swap_pads ? 1 - slot : slot;
         std::string text = "PLAYER " + std::to_string(player + 1) + " PAD " + (now_connected[slot] ? "CONNECTED" : "DISCONNECTED");
         if (now_connected[slot] && !pad_names[slot].empty()) text += ": " + pad_names[slot];
-        if (!now_connected[slot] && !g_menu && !g_paused && !g_net.on && !scripted_run() &&
+        write_player_log("Pad (" + std::string(sdl_active ? "SDL3" : "XInput") + "): " + text);
+        if (!now_connected[slot] && !g_menu && !g_paused && !g_net.on && !scripted_run() && !g_lbr.active() &&
             stv::host::player_active(g_m, player)) {
             g_menu = true;
             sync_menu_input();
@@ -5214,11 +7247,57 @@ void poll_pad_controls() {
         g_toast = text;
         g_toast_until = GetTickCount64() + 4000;
     }
+    // Leaderboard replay playback: START opens its menu; VCR hotkeys control speed/seek/pause/HUD.
+    if (g_lbr.active() && !g_lbr_launch) {
+        if (g_lbr.menu_open()) {
+            if (event == stv::host::PadEvent::Up) replay_menu_move(-1);
+            else if (event == stv::host::PadEvent::Down) replay_menu_move(1);
+            else if (event == stv::host::PadEvent::Left) replay_menu_adjust(-1);
+            else if (event == stv::host::PadEvent::Right) replay_menu_adjust(1);
+            else if (event == stv::host::PadEvent::Confirm) replay_menu_choice();
+            else if (event == stv::host::PadEvent::Open || event == stv::host::PadEvent::Back) replay_start_pressed();
+        } else if (event == stv::host::PadEvent::Open) {
+            replay_start_pressed();
+        } else {
+            const std::uint32_t fresh = g_pad_router.fresh(0) | g_pad_router.fresh(1);
+            if (fresh & stv::host::PadX) replay_toggle_pause();
+            else if (event == stv::host::PadEvent::Left) replay_previous_room();
+            else if (event == stv::host::PadEvent::Right) replay_next_room();
+            else if (fresh & stv::host::PadRB) {
+                if (g_paused) { g_lbr_step_one = true; replay_flash("FRAME +1"); }
+                else replay_step_speed(1);
+            } else if (fresh & stv::host::PadLB) {
+                if (g_paused) step_replay_back();
+                else replay_step_speed(-1);
+            }
+            else if (fresh & stv::host::PadLT) jump_replay_back();
+            else if (fresh & stv::host::PadRT) jump_replay_forward(stv::host::ReplayPlayback::kBookmarkInterval);
+            else if (fresh & stv::host::PadY) replay_cycle_hud();
+            else if (fresh & stv::host::PadBack) replay_toggle_inputs();
+        }
+        if (event != stv::host::PadEvent::None) g_pad_router.suppress_until_neutral();
+        return;
+    }
+    if (g_lbr.active() && !g_mode_menu) {   // a restart cueing unseen (the last frame stays up)
+        if (event == stv::host::PadEvent::Back) end_leaderboard_replay();
+        return;
+    }
     // A on either pad skips the room-clear replay.
     if (g_big_replay.active() && !g_menu) {
         bool skip = event == stv::host::PadEvent::Confirm;
         for (int slot = 0; slot < 2; ++slot) skip |= (g_pad_router.fresh(slot) & stv::host::PadA) != 0;
         if (skip) g_big_replay.skip();
+    }
+    // A on an active player's pad skips the end-of-circuit bonus results screen.
+    if (!g_menu && !g_paused && !g_connecting && !g_mode_menu && !g_big_replay.active()) {
+        const auto bonus = bonus_screen_context();
+        if (bonus.active) {
+            for (int slot = 0; slot < 2; ++slot) {
+                if ((g_pad_router.fresh(slot) & stv::host::PadA) == 0) continue;
+                const int ctrl_slot = g_swap_pads ? 1 - slot : slot;
+                if (!bonus.online || ctrl_slot == 0) g_bonus_skip.note_key_press(ctrl_slot);
+            }
+        }
     }
     // START (or the legacy stick chord) backs out of a child or toggles pause.
     if (g_connecting) {
@@ -5262,37 +7341,95 @@ void poll_pad_controls() {
         return;
     }
     if (!g_menu) return;
-    if (g_global_lb.is_open()) {
+    if (g_global_lb.is_open() && !g_lbr.active()) {   // not while a replay cues behind it
+        using L = stv::host::LeaderboardInput;
+        using S = stv::host::MenuSound;
         // Shoulders/triggers/Y are not menu events; read them as fresh presses.
         for (int slot = 0; slot < 2; ++slot) {
-            stv::host::LeaderboardInput inputs[5];
+            L inputs[5];
             const int count = stv::host::leaderboard_pad(g_pad_router.fresh(slot), inputs);
-            for (int i = 0; i < count && g_global_lb.is_open(); ++i) g_global_lb.input(inputs[i]);
+            for (int i = 0; i < count && g_global_lb.is_open(); ++i) {
+                g_menu_sfx.trigger((inputs[i] == L::PrevPeriod || inputs[i] == L::NextPeriod) ? S::Adjust : S::Move);
+                g_global_lb.input(inputs[i]);
+            }
             if (count) InvalidateRect(g_wnd, nullptr, FALSE);
         }
         if (event == stv::host::PadEvent::Reset) {
-            g_global_lb.input(stv::host::LeaderboardInput::Refresh);
+            g_menu_sfx.trigger(S::Adjust);
+            g_global_lb.input(L::Refresh);
             InvalidateRect(g_wnd, nullptr, FALSE);
         }
     }
     if (g_char_select.is_open()) {
-        // Shoulders, triggers and X are not menu events; read them as fresh presses from either pad.
-        // With two pads connected each drives its own player's cursor (SF2 style); a lone pad
-        // edits whichever player LB/RB selected.
-        const bool two_pads = now_connected[0] && now_connected[1];
-        auto own = [&](int slot) { if (two_pads) g_char_select.focus(g_swap_pads ? 1 - slot : slot); };
+        using A = stv::host::CharacterSelect::Action;
+        using S = stv::host::MenuSound;
+        bool redraw = false;
+        auto dispatch = [&](int player, A act, S sfx) {
+            g_menu_sfx.trigger(sfx);
+            if (g_char_select.input(player, act, g_settings.character, g_settings.outfit, GetTickCount64())) {
+                apply_characters(g_net.on && g_net.mr ? *g_net.mr : g_m);
+                save_preferences();
+            }
+            redraw = true;
+        };
         for (int slot = 0; slot < 2 && g_char_select.is_open(); ++slot) {
+            const int player = g_swap_pads ? 1 - slot : slot;
             const auto fresh = g_pad_router.fresh(slot);
-            if (fresh & (stv::host::PadLT | stv::host::PadRT | stv::host::PadY)) own(slot);
-            if (fresh & stv::host::PadY) handle_menu_key(g_wnd, 'R');
+            if (fresh & stv::host::PadY) dispatch(player, A::Random, S::Adjust);
+            if (fresh & stv::host::PadX) dispatch(player, A::Done, S::Select);
+            if (!g_char_select.is_open()) break;
+            switch (slot_events[std::size_t(slot)]) {
+            case stv::host::PadEvent::Up:      dispatch(player, A::Up, S::Move); break;
+            case stv::host::PadEvent::Down:    dispatch(player, A::Down, S::Move); break;
+            case stv::host::PadEvent::Left:    dispatch(player, A::Left, S::Move); break;
+            case stv::host::PadEvent::Right:   dispatch(player, A::Right, S::Move); break;
+            case stv::host::PadEvent::Confirm: dispatch(player, A::Confirm, S::Select); break;
+            case stv::host::PadEvent::Back:    dispatch(player, A::Back, S::Back); break;
+            default: break;
+            }
+        }
+        if (redraw) InvalidateRect(g_wnd, nullptr, FALSE);
+        sync_menu_input();
+        return;
+    }
+    if (g_companions_select.is_open()) {
+        using A = stv::host::CompanionsSelect::Action;
+        using S = stv::host::MenuSound;
+        bool redraw = false;
+        auto dispatch = [&](A act, S sfx) {
+            g_menu_sfx.trigger(sfx);
+            if (g_companions_select.input(act, g_settings.companions, GetTickCount64())) {
+                apply_companions(g_m);
+                save_preferences();
+            }
+            redraw = true;
+        };
+        const int p1_slot = g_swap_pads ? 1 : 0;
+        const auto fresh = g_pad_router.fresh(p1_slot);
+        if (fresh & (stv::host::PadLB | stv::host::PadRB)) dispatch(A::SwitchSlot, S::Move);
+        if (fresh & stv::host::PadX) dispatch(A::Remove, S::Adjust);
+        if (fresh & stv::host::PadY) dispatch(A::Random, S::Adjust);
+        if (g_companions_select.is_open()) {
+            switch (slot_events[std::size_t(p1_slot)]) {
+            case stv::host::PadEvent::Up:      dispatch(A::Up, S::Move); break;
+            case stv::host::PadEvent::Down:    dispatch(A::Down, S::Move); break;
+            case stv::host::PadEvent::Left:    dispatch(A::Left, S::Move); break;
+            case stv::host::PadEvent::Right:   dispatch(A::Right, S::Move); break;
+            case stv::host::PadEvent::Confirm: dispatch(A::Confirm, S::Select); break;
+            case stv::host::PadEvent::Back:    dispatch(A::Back, S::Back); break;
+            default: break;
+            }
+        }
+        if (redraw) InvalidateRect(g_wnd, nullptr, FALSE);
+        sync_menu_input();
+        return;
+    }
+    if (g_ency.is_open()) {   // shoulders jump between enemy classes
+        for (int slot = 0; slot < 2 && g_ency.is_open(); ++slot) {
+            const auto fresh = g_pad_router.fresh(slot);
             if (fresh & stv::host::PadLB) handle_menu_key(g_wnd, 'Q');
             if (fresh & stv::host::PadRB) handle_menu_key(g_wnd, 'E');
-            if (fresh & stv::host::PadLT) handle_menu_key(g_wnd, VK_PRIOR);
-            if (fresh & stv::host::PadRT) handle_menu_key(g_wnd, VK_NEXT);
-            if (fresh & stv::host::PadX) handle_menu_key(g_wnd, 'X');
         }
-        if (event == stv::host::PadEvent::Reset) event = stv::host::PadEvent::None;   // X is DONE here
-        if (event != stv::host::PadEvent::None && event != stv::host::PadEvent::Back && g_char_select.is_open()) own(event_slot);
     }
     switch (event) {
     case stv::host::PadEvent::Up: handle_menu_key(g_wnd, VK_UP); break;
@@ -5345,8 +7482,14 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         break;
     case WM_APP + 12: InvalidateRect(wnd, nullptr, FALSE); return 0;
-    case WM_PAINT: paint(wnd); return 0;
+    case WM_PAINT: render_frame(wnd, true, false); return 0;
     case WM_ERASEBKGND: return 1;
+    case WM_DISPLAYCHANGE:
+    case WM_MOVE:
+    case WM_SIZE:
+        g_refresh_dirty = true;
+        g_vrr_pacer.reset();
+        break;
     case WM_KILLFOCUS:
         window_left();
         return 0;
@@ -5399,8 +7542,54 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp == VK_ESCAPE) g_cancel_connect = true;
             return 0;
         }
+        if (g_lbr.active() && !g_lbr_launch) {
+            // Playback: START (or Esc/F1) opens the replay menu; VCR hotkeys control speed/seek/pause/HUD.
+            if (lp & (LPARAM(1) << 30)) return 0;
+            const bool start = wp == UINT(g_keys[START1]) || wp == UINT(g_keys[START2]) || wp == VK_ESCAPE || wp == VK_F1;
+            if (g_lbr.menu_open()) {
+                if (wp == VK_UP || wp == 'W') replay_menu_move(-1);
+                else if (wp == VK_DOWN || wp == 'S') replay_menu_move(1);
+                else if (wp == VK_LEFT || wp == 'A') replay_menu_adjust(-1);
+                else if (wp == VK_RIGHT || wp == 'D') replay_menu_adjust(1);
+                else if (wp == VK_RETURN || wp == VK_SPACE) replay_menu_choice();
+                else if (start || wp == VK_BACK) replay_start_pressed();
+            } else if (start) {
+                replay_start_pressed();
+            } else if (wp == VK_SPACE || wp == 'P') {
+                replay_toggle_pause();
+            } else if (wp == VK_OEM_PERIOD || (g_paused && wp == VK_RIGHT)) {
+                if (g_paused) { g_lbr_step_one = true; replay_flash("FRAME +1"); }
+            } else if (wp == VK_OEM_COMMA || (g_paused && wp == VK_LEFT)) {
+                if (g_paused) step_replay_back();
+            } else if (wp == VK_PRIOR) {
+                replay_previous_room();
+            } else if (wp == VK_NEXT) {
+                replay_next_room();
+            } else if (wp == VK_OEM_4 || wp == VK_OEM_MINUS || (!g_paused && wp == VK_LEFT)) {
+                replay_step_speed(-1);
+            } else if (wp == VK_OEM_6 || wp == VK_OEM_PLUS || (!g_paused && wp == VK_RIGHT)) {
+                replay_step_speed(1);
+            } else if (wp == VK_BACK) {
+                jump_replay_back();
+            } else if (wp == VK_TAB) {
+                jump_replay_forward(stv::host::ReplayPlayback::kBookmarkInterval);
+            } else if (wp == 'H') {
+                replay_cycle_hud();
+            } else if (wp == 'I') {
+                replay_toggle_inputs();
+            } else if (wp == 'R') {
+                if (resume_replay_cue_point()) { g_paused = false; replay_flash("WATCH AGAIN"); }
+            } else if (wp == VK_F11) {
+                toggle_fullscreen();
+            }
+            return 0;
+        }
+        if (g_lbr.active() && !g_mode_menu) {   // a restart cueing unseen (the last frame stays up)
+            if (!(lp & (LPARAM(1) << 30)) && (wp == VK_ESCAPE || wp == VK_BACK)) end_leaderboard_replay();
+            return 0;
+        }
         if (g_mode_menu) {
-            if ((lp & (LPARAM(1) << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE)) return 0;
+            if ((lp & (LPARAM(1) << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_SPACE || wp == VK_BACK)) return 0;
             handle_menu_key(wnd, wp); return 0;
         }
         if (g_big_replay.active() && !g_menu && (wp == VK_RETURN || wp == VK_SPACE || wp == VK_ESCAPE)) {
@@ -5415,10 +7604,18 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             sync_menu_input(); InvalidateRect(wnd, nullptr, FALSE); return 0;
         }
         if (g_menu) {
-            if ((lp & (LPARAM(1) << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_BACK)) return 0;
+            if ((lp & (LPARAM(1) << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_SPACE || wp == VK_BACK)) return 0;
             handle_menu_key(wnd, wp);
             sync_menu_input();
             return 0;
+        }
+        if (!g_paused && !(lp & (LPARAM(1) << 30))) {
+            const auto bonus = bonus_screen_context();
+            if (bonus.active) {
+                if (wp == VK_RETURN || wp == VK_SPACE) g_bonus_skip.note_key_press(-1);
+                else if (wp == UINT(g_keys[START1])) g_bonus_skip.note_key_press(0);
+                else if (wp == UINT(g_keys[START2])) g_bonus_skip.note_key_press(1);
+            }
         }
         if (wp == VK_F11) { toggle_fullscreen(); return 0; }
         if (wp == 'P') { g_paused = !g_paused; InvalidateRect(wnd, nullptr, FALSE); return 0; }
@@ -5616,6 +7813,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     capture_menu_title(g_rom_path);
     g_menu_font_ready = g_menu_font.bind(g_m,[](u32 addr){return stv::gsp::rlong(g_m,addr);});
     g_enhanced = load_profile();
+    g_m.bonus_skip_enabled = true;
     if (g_enhanced) {
         g_m.enhanced = true;
         g_m.set_wide(1024, 137);
@@ -5628,7 +7826,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     load_cmos();
     load_keys();
     g_pc = g_m.reset_vector();
-    g_proof.begin(g_enhanced, g_m.cmos);
+    g_proof.begin(g_enhanced, g_m.cmos); g_service_changed = false; g_boot_adjustments_valid = false;
     log_startup_stage("ROM data and profile ready");
     if (!g_snd.load_roms(g_m.snd_u4, g_m.snd_u19, g_m.snd_u20, err)) {
         MessageBoxA(nullptr, ("The sound ROMs could not be imported:\n" + err).c_str(), "Smash T.V.", MB_ICONERROR);
@@ -5681,8 +7879,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         else g_menu_status="Hardware ray tracing: "+g_resident_effects.dxr_error();
     }
     log_startup_stage("ray tracing prepared");
-    if (HMODULE x = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
-        g_xinput = reinterpret_cast<XInputGetStateFn>(reinterpret_cast<void*>(GetProcAddress(x, "XInputGetState")));
+    HMODULE x = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!x) x = LoadLibraryExW(L"xinput9_1_0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (x) g_xinput = reinterpret_cast<XInputGetStateFn>(reinterpret_cast<void*>(GetProcAddress(x, "XInputGetState")));
 
     if (HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
         g_dwm_flush = reinterpret_cast<DwmFlushFn>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmFlush")));
@@ -5715,10 +7914,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     // a variable-refresh display follows automatically. Must precede the first
     // window paint, which creates the swap chain. STV_PRESENT_PACING=1 measures
     // the paced path in a smoke run.
-    g_resident_effects.set_present_pacing(
+    g_present_pacing_enabled =
         GetEnvironmentVariableW(L"STV_PRESENT_PACING", nullptr, 0) != 0 ||
-        (!scripted_run() && GetEnvironmentVariableW(L"STV_HOST_FRAMES", nullptr, 0) == 0));
+        (!scripted_run() && GetEnvironmentVariableW(L"STV_HOST_FRAMES", nullptr, 0) == 0);
+    g_resident_effects.set_present_pacing(g_present_pacing_enabled);
+    {
+        wchar_t vrr_env[16]{};
+        if (GetEnvironmentVariableW(L"STV_VRR", vrr_env, DWORD(std::size(vrr_env)))) {
+            if (_wcsicmp(vrr_env, L"on") == 0 || _wcsicmp(vrr_env, L"1") == 0)
+                g_vrr_pacer.set_override(stv::host::VrrPacer::Override::ForceOn);
+            else if (_wcsicmp(vrr_env, L"off") == 0 || _wcsicmp(vrr_env, L"0") == 0)
+                g_vrr_pacer.set_override(stv::host::VrrPacer::Override::ForceOff);
+        }
+    }
     ShowWindow(g_wnd, show);
+    if (!scripted_run() && GetEnvironmentVariableW(L"STV_HOST_FRAMES", nullptr, 0) == 0) {
+        SetForegroundWindow(g_wnd);
+        SetFocus(g_wnd);
+    }
     if (g_settings.window_scale) resize_pc_window();
     if (g_launcher_big_picture && !g_settings.fullscreen) g_transient_fullscreen = true;
     if (g_settings.fullscreen || g_launcher_big_picture) toggle_fullscreen(false);
@@ -5727,6 +7940,40 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
 
     LARGE_INTEGER freq{}, now{};
     QueryPerformanceFrequency(&freq);
+    // Millisecond waits + MMCSS "Games" scheduling priority so background OS
+    // activity does not preempt the main loop and cause multi-refresh spikes.
+    g_present_raw = GetEnvironmentVariableW(L"STV_PRESENT_RAW", nullptr, 0) != 0;
+    struct SchedulingGuard {
+        bool timer_period = false;
+        HMODULE avrt = nullptr;
+        HANDLE mmcss = nullptr;
+        using RevertFn = BOOL(WINAPI*)(HANDLE);
+        RevertFn revert = nullptr;
+        explicit SchedulingGuard(bool raw) {
+            if (!raw) {
+                timeBeginPeriod(1);
+                timer_period = true;
+                avrt = LoadLibraryW(L"avrt.dll");
+                if (avrt) {
+                    using SetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+                    using PrioFn = BOOL(WINAPI*)(HANDLE, int);
+                    auto set_mm = reinterpret_cast<SetFn>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"));
+                    auto set_prio = reinterpret_cast<PrioFn>(GetProcAddress(avrt, "AvSetMmThreadPriority"));
+                    revert = reinterpret_cast<RevertFn>(GetProcAddress(avrt, "AvRevertMmThreadCharacteristics"));
+                    if (set_mm) {
+                        DWORD task_index = 0;
+                        mmcss = set_mm(L"Games", &task_index);
+                        if (mmcss && set_prio) set_prio(mmcss, 1); // AVRT_PRIORITY_HIGH
+                    }
+                }
+            }
+        }
+        ~SchedulingGuard() {
+            if (mmcss && revert) revert(mmcss);
+            if (avrt) FreeLibrary(avrt);
+            if (timer_period) timeEndPeriod(1);
+        }
+    } scheduling_guard(g_present_raw);
     stv::host::FrameClock simulation_clock;
     g_sim_clock = &simulation_clock;
     if (!simulation_clock.configure(u64(freq.QuadPart))) {
@@ -5853,6 +8100,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                 {   // Test hook: dump the replay proof of this scripted run for the verifier.
                     wchar_t proof_path[MAX_PATH];
                     if (GetEnvironmentVariableW(L"STV_HOST_REPLAY_OUT", proof_path, MAX_PATH)) {
+                        // Stamp the players' characters as a leaderboard submission does.
+                        g_proof.set_players({std::uint8_t(player_character(0)), std::uint8_t(player_character(1))},
+                                            {std::uint8_t(std::clamp(player_outfit(0), 0, 255)),
+                                             std::uint8_t(std::clamp(player_outfit(1), 0, 255))});
                         const auto proof = g_proof.encode(std::size_t(1) << 30);
                         FILE* pf = nullptr;
                         if (!proof.empty() && !_wfopen_s(&pf, proof_path, L"wb") && pf) {
@@ -5862,6 +8113,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                         std::fprintf(f, "\"replay_proof_bytes\": %zu, \"replay_proof_frames\": %llu, ",
                                      proof.size(), (unsigned long long)g_proof.frames());
                     }
+                    if (g_lbr.active())
+                        std::fprintf(f, "\"replay_cue_frames\": %llu, \"replay_cue_ms\": %.1f, \"replay_cue_snapshot_bytes\": %zu, ",
+                                     (unsigned long long)g_lbr.cue(), g_lbr_cue_ms, g_lbr_cue_snapshot.size());
                 }
                 u64 ram_hash = stv::host::ConfirmedAudioAudit::kOffset;
                 u64 frame_hash = stv::host::ConfirmedAudioAudit::kOffset;
@@ -5912,6 +8166,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                              g_m.rw(0x010EB610u), g_m.rw(0x010EB630u), g_m.rw(0x01086360u), g_present.maximum_ms);
                 for (std::size_t i = 0; i < g_present.histogram.size(); ++i)
                     std::fprintf(f, "%s%llu", i ? ", " : "", (unsigned long long)g_present.histogram[i]);
+                std::fprintf(f, "], \"present_clock\": \"%s\", \"present_period_ms\": %.5f, \"present_missed_refreshes\": %llu, "
+                             "\"vrr_status\": \"%s\", \"vrr_target_hz\": %.5f, \"vrr_subframes\": %d, \"vrr_hw_flips\": %llu, \"vrr_hw_mean_ms\": %.4f, \"vrr_hw_jitter_max_ms\": %.4f, "
+                             "\"present_tick_first\": %llu, \"motion_steps\": %llu, \"motion_double_steps\": %llu, "
+                             "\"motion_step_error_max_ms\": %.3f, \"motion_step_error_quarter_ms_hist\": [",
+                             g_present_raw ? "raw" : (g_vrr_pacer.pacing_active() && vrr_pacing_eligible()) ? g_vrr_pacer.status_name() : g_present_clock.locked() ? "display_locked" : "free",
+                             (g_vrr_pacer.pacing_active() && vrr_pacing_eligible()) ? (g_vrr_pacer.plan().target_period_s * 1000.0) : (1000.0 * g_present_clock.period() / double(freq.QuadPart)),
+                             (unsigned long long)g_present_clock.missed(),
+                             g_vrr_pacer.status_name(), g_vrr_pacer.plan().target_hz, g_vrr_pacer.plan().subframes,
+                             (unsigned long long)g_vrr_pacer.hw_flips(), g_vrr_pacer.hw_mean_dt_ms(), g_vrr_pacer.hw_jitter_max_ms(),
+                             (unsigned long long)g_motion.tick_first,
+                             (unsigned long long)g_motion.steps, (unsigned long long)g_motion.double_steps, g_motion.maximum_ms);
+                for (std::size_t i = 0; i < g_motion.histogram.size(); ++i)
+                    std::fprintf(f, "%s%llu", i ? ", " : "", (unsigned long long)g_motion.histogram[i]);
                 std::fputs("], \"host_stage_timing\": {", f);
                 g_time_sim.write(f, "simulation", true);
                 g_time_scene.write(f, "scene_and_effects", true);
@@ -5945,8 +8212,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                        boot_skip_frames >= kBootSkipLimit || g_m.stop || !g_snd.fault.empty();
             if (finished) break;
             g_m.ports[0] = g_m.ports[1] = 0xffff;   // all controls released (active low)
-            if (g_host_solo || g_net.on) g_proof.taint();
-            if (g_host_solo) record_room_frame(0,0,u16(0xffff));
+            if (g_net.on) g_proof.taint();
+            if (g_host_solo) {
+                g_proof.add(0, 0, u16(0xffff));
+                record_room_frame(0, 0, u16(0xffff));
+            }
             else if (preboot) {
                 // Pre-boot under the menu: keep the room history from power-on,
                 // exactly as a boot started by Start would record it.
@@ -5991,6 +8261,38 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         write_player_log(line);
         if (!preboot) log_startup_stage("first frame");
     };
+    {   // Test hook: STV_HOST_REPLAY_PLAY=FILE plays a recorded proof through the leaderboard replay
+        // path (unseen cue, then shown frames). With STV_HOST_FRAMES the run stops exactly at the
+        // recording's last frame, so its report compares with the recording run's report.
+        wchar_t path[MAX_PATH];
+        if (GetEnvironmentVariableW(L"STV_HOST_REPLAY_PLAY", path, MAX_PATH)) {
+            std::vector<std::uint8_t> bytes;
+            FILE* pf = nullptr;
+            if (!_wfopen_s(&pf, path, L"rb") && pf) {
+                std::uint8_t chunk[65536];
+                std::size_t n;
+                while ((n = std::fread(chunk, 1, sizeof chunk, pf)) > 0) bytes.insert(bytes.end(), chunk, chunk + n);
+                std::fclose(pf);
+            }
+            g_lbr_board = g_enhanced ? 1 : 0;
+            g_lbr_row = {};
+            g_lbr_row.name = "TEST";
+            begin_leaderboard_replay(bytes);
+            if (!g_lbr.active()) {
+                MessageBoxA(nullptr, ("STV_HOST_REPLAY_PLAY: " + g_global_lb.replay_note).c_str(), "Smash T.V.", MB_ICONERROR);
+                return 1;
+            }
+            // STV_HOST_REPLAY_SPEED=1|2|4|8 plays faster; STV_HOST_REPLAY_RESTART_AT=N runs WATCH AGAIN
+            // (from the cue-point snapshot) after N shown frames. Both still end on the last frame.
+            wchar_t num[32];
+            if (GetEnvironmentVariableW(L"STV_HOST_REPLAY_SPEED", num, 32))
+                while (g_lbr.speed() < std::clamp(_wtoi(num), 1, 8)) g_lbr.cycle_speed();
+            if (GetEnvironmentVariableW(L"STV_HOST_REPLAY_RESTART_AT", num, 32)) g_lbr_restart_at = u64(std::max(0LL, _wtoi64(num)));
+            const u64 shown = g_lbr.frames() - g_lbr.cue(), k = u64(g_lbr.speed());
+            if (smoke_frames) smoke_frames = (shown + k - 1) / k;
+            if (g_lbr_restart_at >= smoke_frames) g_lbr_restart_at = 0;
+        }
+    }
     MSG msg;
     for (;;) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -6020,6 +8322,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         if (frontend_reset || previous_net_mode != g_net.on) {
             audio = g_audio.ok();
             simulation_clock.reset(u64(now.QuadPart));
+            g_vrr_pacer.reset();
             ++clock_rebases;
             clock_paused = output_was_paused = false;
             previous_net_mode = g_net.on;
@@ -6065,13 +8368,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             bool ran = false;
             int budget = 4;
             // The DMA reads the character art while simulating, as offline (run_one_frame).
-            if (g_net.mr) apply_characters(*g_net.mr);
-            while (budget-- > 0 && simulation_clock.due(u64(now.QuadPart)) && !g_net.ended) {
+            // The room's AI companions (the host's roster) live in both machines; this is their art.
+            if (g_net.mr) {
+                apply_characters(*g_net.mr);
+                install_companion_assets(*g_net.mr);
+            }
+            while (budget-- > 0 && simulation_clock.due(u64(now.QuadPart) + g_tick_lead) && !g_net.ended) {
                 net_tick(audio, output_was_paused);
                 simulation_clock.consume();
+                g_tick_lead = 0;
                 ran = true;
                 QueryPerformanceCounter(&now);
             }
+            g_tick_lead = 0;
 #if STV_HAS_EOS
             if (ran && g_epic_room) g_epic.flush();   // inputs leave now, not on the next loop
 #endif
@@ -6082,12 +8391,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             audio_status();
             if (audio && !paused) { g_audio.pump(); audio_status(); }
             observe_audio_output();
-            if (ran && g_net.mr) { apply_characters(*g_net.mr); present_frame(*g_net.mr); }
+            if (ran && g_net.mr) {
+                apply_characters(*g_net.mr);
+                install_companion_assets(*g_net.mr);
+                present_frame(*g_net.mr);
+            }
             QueryPerformanceCounter(&now);
             if (!g_net.ended && !simulation_clock.due(u64(now.QuadPart))) {
                 g_camera_phase = paused ? 1.0f : float(std::clamp(1.0 - simulation_clock.remaining_seconds(u64(now.QuadPart)) / simulation_clock.kSeconds, 0.0, 1.0));
-                const bool presented = present_current_frame();
-                if (!presented || paused) {
+                const bool presented = present_current_frame(timer);
+                if ((!presented || paused) && !g_tick_lead) {
+                    QueryPerformanceCounter(&now);   // a due game tick must not wait behind a stale deadline
                     const HANDLE ready = presentation_wait_event();
                     const double remaining = simulation_clock.remaining_seconds(u64(now.QuadPart));
                     wait_seconds(timer, ready && !g_settings.sync_presentation() ? remaining
@@ -6108,8 +8422,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             QueryPerformanceCounter(&now);
             if (u64(now.QuadPart) - last_paint >= period - period / 16) {
                 last_paint = u64(now.QuadPart);
-                InvalidateRect(g_wnd, nullptr, FALSE);
-                UpdateWindow(g_wnd);
+                if (g_resident_ready) render_frame(g_wnd, false, false);
+                else { InvalidateRect(g_wnd, nullptr, FALSE); UpdateWindow(g_wnd); }
             }
             QueryPerformanceCounter(&now);
             const u64 since = u64(now.QuadPart) - last_paint;
@@ -6168,7 +8482,30 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             // The unseen power-on boot is deterministic (controls released), so run
             // it behind the top-level main menu in small slices; Start then shows
             // the title immediately instead of waiting for the boot.
-            if (boot_skip && boot_skip_allowed && g_mode_menu && !g_title_submenu && !g_net.on && !g_host_solo &&
+            if (g_lbr.active() && g_lbr_launch && g_mode_menu) {
+                boot_skip = false; boot_pending_present = false;
+                if (cue_leaderboard_replay(10)) show_leaderboard_replay();
+                else if (g_m.stop || !g_snd.fault.empty()) { end_leaderboard_replay(); replay_note("REPLAY STOPPED - MACHINE FAULT"); }
+                continue;
+            }
+            if (g_lbr.active() && !g_lbr_launch && g_lbr.seeking()) {   // a seek in progress, paused or not
+                service_replay_seek(12);
+                continue;
+            }
+            if (g_lbr.active() && !g_lbr_launch && !g_lbr.menu_open() && g_lbr_step_one) {
+                g_lbr_step_one = false;
+                if (!replay_frame(false)) {
+                    g_lbr.finish();
+                    g_paused = true;
+                } else {
+                    record_replay_bookmark();
+                    if (g_frame_done) present_frame(g_m);
+                    g_pcm.clear();
+                }
+                if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
+                continue;
+            }
+            if (boot_skip && boot_skip_allowed && g_mode_menu && !g_title_submenu && !g_net.on && !g_host_solo && !g_lbr.active() &&
                 !g_connecting && !g_m.stop && g_snd.fault.empty()) {
                 if (run_boot_frames(3, true)) { finish_boot(true); boot_pending_present = true; }
                 QueryPerformanceCounter(&now);
@@ -6179,13 +8516,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             double booth_wait = 0.008;
             if (booth) {
                 static u64 last_scene = 0;
-                const double hz = display_refresh_hz(g_wnd);
+                // The static poster needs no display-rate animation; 30 Hz keeps the menu fades smooth.
+                const double hz = g_settings.menu_3d ? display_refresh_hz(g_wnd) : std::min(30.0, display_refresh_hz(g_wnd));
                 const u64 period = u64(double(freq.QuadPart) / hz);
                 g_resident_effects.set_menu_budget(float(std::clamp(550.0 / hz, 2.5, 6.0)));
                 if (u64(now.QuadPart) - last_scene >= period - period / 16) {
                     last_scene = u64(now.QuadPart);
-                    InvalidateRect(g_wnd, nullptr, FALSE);
-                    UpdateWindow(g_wnd);
+                    render_frame(g_wnd, false, false);
                 }
                 QueryPerformanceCounter(&now);
                 const u64 since = u64(now.QuadPart) - last_scene;
@@ -6194,8 +8531,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             wait_seconds(timer, booth ? booth_wait : ((g_mode_menu || g_title_submenu) && g_resident_prepared ? 0.004 : 0.008));
             continue;
         }
+        if (g_lbr.active() && g_lbr_launch) {
+            // WATCH AGAIN: cue the restarted run unseen (black screen), then play on.
+            boot_skip = false; boot_pending_present = false;
+            if (cue_leaderboard_replay(12)) { g_lbr_launch = false; clock_paused = true; }
+            else if (g_m.stop || !g_snd.fault.empty()) { end_leaderboard_replay(); continue; }
+            if (g_lbr_launch) continue;
+        }
         if (clock_paused) {
             simulation_clock.reset(u64(now.QuadPart));
+            g_vrr_pacer.reset();
             ++clock_rebases;
             clock_paused = false;
         }
@@ -6216,6 +8561,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             if (g_frame_done && !boot_last_unseen) present_frame(g_m);
             QueryPerformanceCounter(&now);
             simulation_clock.reset(u64(now.QuadPart));   // pacing starts at the first shown frame
+            g_vrr_pacer.reset();
+            g_vrr_pacer.on_game_frame(simulation_clock.deadline());
             ++clock_rebases;
             output_was_paused = false;
         }
@@ -6234,22 +8581,52 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         // live tick only needs the frame rows (snapshots/fallback) and the motion
         // history. The flag is cleared outside the loop so boot, menus and
         // network paths always render complete presentation rows.
-        const bool live_skip_rows = g_settings.run_ahead != 0;
+        const bool live_skip_rows = g_settings.run_ahead != 0 && !g_lbr.active();
         bool live_rows_skipped = false;
-        while (budget-- > 0 && simulation_clock.due(u64(now.QuadPart))) {
-            simulation_max_late_ms = std::max(simulation_max_late_ms,
-                1000.0 * double(u64(now.QuadPart) - simulation_clock.deadline()) / double(freq.QuadPart));
+        while (budget-- > 0 && u64(now.QuadPart) >= g_tick_hold && simulation_clock.due(u64(now.QuadPart) + g_tick_lead)) {
+            g_tick_lead = 0;
+            if (u64(now.QuadPart) > simulation_clock.deadline())
+                simulation_max_late_ms = std::max(simulation_max_late_ms,
+                    1000.0 * double(u64(now.QuadPart) - simulation_clock.deadline()) / double(freq.QuadPart));
             LARGE_INTEGER sim_start{}, sim_end{};
             QueryPerformanceCounter(&sim_start);
             g_m.skip_presentation_pixels = live_skip_rows;
             live_rows_skipped |= live_skip_rows;
-            if (g_host_solo || g_net.on) g_proof.taint();   // room play is not a plain local run
             if (g_host_solo) {
                 const u32 p1 = local_player_input();
+                g_proof.add(p1, 0, std::nullopt);
                 g_vblank_p1 = p1; g_vblank_p2 = 0; g_vblank_inputs_pending = true;
                 run_one_frame();
                 g_vblank_inputs_pending = false;
                 record_room_frame(p1,0);
+            } else if (g_lbr.active()) {
+                // Leaderboard replay: the recorded controls, no local input or recording. Faster
+                // speeds run the extra frames unseen and show (and sound) the last of each group;
+                // 0.5X slow-motion advances one recorded frame every two arcade ticks.
+                // The recording's last frame is always a shown one.
+                if (g_lbr_restart_at && frames_run == g_lbr_restart_at) {   // automation: WATCH AGAIN mid-run
+                    if (!resume_replay_cue_point()) { write_player_log("Replay: cue-point restart failed."); return 1; }
+                    smoke_frames += g_lbr_restart_at;
+                    g_lbr_restart_at = 0;
+                }
+                if (!g_lbr.should_advance_tick()) {
+                    g_frame_done = false;
+                    g_pcm.clear();
+                } else {
+                    u64 extra = std::min<u64>(u64(g_lbr.speed() - 1), g_lbr.remaining() ? g_lbr.remaining() - 1 : 0);
+                    bool more = true;
+                    while (extra-- > 0 && more) {
+                        more = replay_frame(true);
+                        if (more) record_replay_bookmark();
+                    }
+                    if (!more || !replay_frame(false)) {
+                        g_lbr.finish();
+                        g_paused = true;
+                        InvalidateRect(g_wnd, nullptr, FALSE);
+                        break;
+                    }
+                    record_replay_bookmark();
+                }
             } else {
                 sample_inputs();
                 record_local_frame();
@@ -6259,7 +8636,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             QueryPerformanceCounter(&sim_end);
             if (smoke_frames) g_time_sim.add(sim_start, sim_end, u64(freq.QuadPart));
             if (g_frame_done) { ++frames_run; ++g_simulation_steps; }
-            if (g_frame_done && !g_host_solo) leaderboard_after_frame();
+            if (g_frame_done && !g_lbr.active()) leaderboard_after_frame();
+            if (g_frame_done && !g_lbr.active()) service_after_frame();
             samples_made += g_pcm.size();
             if (smoke_frames) {
                 // Hash original board PCM before gain, drift matching, queuing
@@ -6282,6 +8660,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             QueryPerformanceCounter(&now);
             if (g_m.stop || !g_snd.fault.empty() || (smoke_frames && frames_run >= smoke_frames)) break;
         }
+        g_tick_lead = 0;
         if (audio) { g_audio.pump(); audio_status(); }
         observe_audio_output();
         if (g_m.stop) {
@@ -6295,23 +8674,27 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             // A failed prediction falls back to the live machine, whose
             // presentation rows were skipped this tick: show its frame rows.
             present_frame(shown, &shown != &g_m || !live_rows_skipped);
+            g_vrr_pacer.on_game_frame(simulation_clock.deadline());
             QueryPerformanceCounter(&scene_end);
             if (smoke_frames) g_time_scene.add(scene_start, scene_end, u64(freq.QuadPart));
         }
         QueryPerformanceCounter(&now);
-        if (!simulation_clock.due(u64(now.QuadPart)) || (smoke_frames && frames_run >= smoke_frames)) {
+        if (!simulation_clock.due(u64(now.QuadPart)) || u64(now.QuadPart) < g_tick_hold || (smoke_frames && frames_run >= smoke_frames)) {
             g_camera_phase = float(std::clamp(1.0 - simulation_clock.remaining_seconds(u64(now.QuadPart)) / simulation_clock.kSeconds, 0.0, 1.0));
             LARGE_INTEGER paint_start{}, paint_end{};
             QueryPerformanceCounter(&paint_start);
-            const bool presented = present_current_frame();
+            const bool presented = present_current_frame(timer);
             QueryPerformanceCounter(&paint_end);
             if (smoke_frames && presented) g_time_present.add(paint_start, paint_end, u64(freq.QuadPart));
             if (smoke_frames && frames_run >= smoke_frames) { finish_report(); continue; }
-            if (!presented) {
+            if (!presented && !g_tick_lead) {
+                QueryPerformanceCounter(&now);   // a due game tick must not wait behind a stale deadline
                 const HANDLE ready = presentation_wait_event();
                 const double remaining = simulation_clock.remaining_seconds(u64(now.QuadPart));
-                wait_seconds(timer, ready && !g_settings.sync_presentation() ? remaining
-                                 : std::min(g_settings.sync_presentation()?0.008:0.001, remaining), ready);
+                const double vrr_rem = next_vrr_wake_seconds(u64(now.QuadPart));
+                const double target_wait = std::min(remaining, vrr_rem);
+                wait_seconds(timer, ready && !g_settings.sync_presentation() ? target_wait
+                                 : std::min(g_vrr_pacer.pacing_active() ? target_wait : (g_settings.sync_presentation()?0.008:0.001), target_wait), ready);
             }
         }
         // No unlocked presentation cap or simulation-rate nudge. Under load we

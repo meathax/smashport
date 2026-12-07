@@ -5,8 +5,11 @@
 // (run-length coded, the same tuple the online drop-in history uses) and attaches
 // them to a submitted score. Anyone who owns the retail ROM can re-simulate the
 // run and confirm that the claimed high-score entry appears in the table.
+// A Widescreen run may also carry its AI companion roster (version 3): companions are
+// deterministic machine state, so the roster changes are the only extra input.
 // Platform neutral; the verifier tool and the player share this file.
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -26,10 +29,24 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // 28 November 2026 equal drop rule (every pickup and variant at 1/30); 7 is the
 // 28 November 2026 final pressure pass (188/188/208% budgets); 8 is the
 // 29 November 2026 score rebalance (halved ordinary kill points, scaled
-// continue penalty); 9 spaces weapon/power-up pickups 25% further apart; 10 adds DOUBLE MONEY rooms, a later chaser and encore seasons (29 November 2026); 11 restores the retail extra-man drop chance and every extra-man form grants the life (29 November 2026); 12 re-rolls the DOUBLE MONEY room per floor and per game (30 November 2026); 13 adds the 280 crazy.md catalogue variants with tier-weighted drops (1 December 2026); 14 is the final Widescreen balance pass (2 December 2026: 6-segment GETCNT variant ammo fix, unlocked robot >1023 wave counts, higher concurrent enemy caps and C2/C3 MAXFAT=8, smooth ascending C1-C3 ramp with mega-wave soft caps and specialist boosts, progressive per-boss endurance, tightened par timer, stronger skill bonuses, and calibrated 30%/25% kill awards). Bump it whenever
-// Widescreen gameplay rules change so a verifier only replays proofs recorded
+// continue penalty); 9 spaces weapon/power-up pickups 25% further apart; 10 adds DOUBLE MONEY rooms, a later chaser and encore seasons (29 November 2026); 11 restores the retail extra-man drop chance and every extra-man form grants the life (29 November 2026); 12 re-rolls the DOUBLE MONEY room per floor and per game (30 November 2026); 13 adds the 280 crazy.md catalogue variants with tier-weighted drops (1 December 2026); 14 is the final Widescreen balance pass (2 December 2026: 6-segment GETCNT variant ammo fix, unlocked robot >1023 wave counts, higher concurrent enemy caps and C2/C3 MAXFAT=8, smooth ascending C1-C3 ramp with mega-wave soft caps and specialist boosts, progressive per-boss endurance, tightened par timer, stronger skill bonuses, and calibrated 30%/25% kill awards); 15-17 are the enemy-variant phases 1-3 (newenemies.md; 17, 4 December 2026, puts all 96 live). Bump it whenever
+// Ruleset 19 (6 December 2026: Insane Widescreen rebalance for the 325-item + 25-turret
+// arsenal — folded Robot CIRCL/CIRCL2 wobble freeing 100+ process slots, unlocked
+// SNAKE.ASM:392 0x3FF->0x7FFF wave mask + active-snake pool guard, signed-safe concurrent
+// caps up to 116-120 / MAXFAT 12 / MAXTNK 2-6, 4.33x enemy budgets across all families,
+// trimmed long delays, +18/24/28% DO_DIFF enemy speed, tougher/faster specialists & Orbs,
+// multi-door pincer mega-swarms, 3-phase bonus surges, stiffer 2.0-4.0x boss armor,
+// 22%/18% kill points, and full-stage post-Room-1 DOUBLE MONEY room randomization across
+// every non-first eligible room of each stage).
+// Ruleset 20 (7 December 2026: one team-scaling model for solo, 2P co-op and 1-2 AI
+// companions, measured with tools/lockstep/balance_trial.cpp - each companion is worth +15%
+// enemies and specialist armour (was +30%), every bigger team is fed faster with bigger
+// gangs and mega-swarms, a thin floor refills 25% faster for everyone, and no gang takes the
+// process pool under 20 free; companions are legal online and in replay proofs (format 3)
+// and their runs rank on the COMPANIONS board "compN").
+// Bump whenever Widescreen gameplay rules change so a verifier only replays proofs recorded
 // under its own rules.
-inline constexpr std::uint8_t kWidescreenRuleset = 14;
+inline constexpr std::uint8_t kWidescreenRuleset = 20;
 
 class ReplayProof {
 public:
@@ -45,12 +62,37 @@ public:
                    (!before || switches == o.switches);
         }
     };
+    // Presentation metadata of a version 2 proof (never read by the game, so it cannot
+    // change a verification): the frame the scored game began on, for playback, and each
+    // player's character and outfit style (characters.hpp / outfits.hpp).
+    struct Meta {
+        std::uint64_t game_start = 0;              // frames from power-on; 0 = unknown
+        std::array<std::uint8_t, 2> character{}, outfit{};
+        bool operator==(const Meta& o) const {
+            return game_start == o.game_start && character == o.character && outfit == o.outfit;
+        }
+    };
+    // AI companion roster of a Widescreen run (version 3 proofs): per slot, enabled,
+    // character and outfit. Unlike Meta this IS gameplay: the roster in force before
+    // frame `frame` runs. A proof with no companion events is written as version 2,
+    // so runs without companions keep their previous bytes.
+    using Roster = std::array<std::uint8_t, 6>;
+    struct CompanionEvent {
+        std::uint64_t frame = 0;
+        Roster roster{};
+        bool operator==(const CompanionEvent& o) const { return frame == o.frame && roster == o.roster; }
+    };
+    static constexpr std::size_t kMaxCompanionEvents = 4096;
     struct Decoded {
         bool wide = false;
+        std::uint8_t version = 1;
         std::uint8_t ruleset = 0;                 // profile byte: 0 Classic, else Widescreen ruleset
+        Meta meta;
         std::vector<std::uint16_t> boot_cmos;
         std::vector<Segment> segments;
+        std::vector<CompanionEvent> companions;   // ascending frames (version 3)
         std::uint64_t frames = 0;
+        bool has_companions() const { return !companions.empty(); }
     };
 
     static constexpr std::size_t kMaxSegments = 2'000'000;   // about 32 MB of history
@@ -64,14 +106,35 @@ public:
         segments_.clear();
         segments_.shrink_to_fit();
         frames_ = 0;
+        meta_ = {};
+        companions_.clear();
+        roster_ = {};
         valid_ = true;
     }
+    // The companion roster in force for the frame about to be recorded (call before add()).
+    // Only changes are stored; the roster is all zero at power-on.
+    void companions(const Roster& roster) {
+        if (!valid_ || roster == roster_) return;
+        if (!wide_ || companions_.size() >= kMaxCompanionEvents) { taint(); return; }
+        if (!companions_.empty() && companions_.back().frame == frames_) companions_.pop_back();   // same frame: last one wins
+        if (roster != (companions_.empty() ? Roster{} : companions_.back().roster)) companions_.push_back({frames_, roster});
+        roster_ = roster;
+    }
+    bool has_companions() const { return !companions_.empty(); }
+    // A game began on the frame about to be recorded (playback starts shortly before it).
+    void mark_game_start() { if (valid_) meta_.game_start = frames_ ? frames_ - 1 : 0; }
+    void set_players(std::array<std::uint8_t, 2> character, std::array<std::uint8_t, 2> outfit) {
+        meta_.character = character;
+        meta_.outfit = outfit;
+    }
+    const Meta& meta() const { return meta_; }
     // Anything outside the controls changed the run (network play, snapshots,
     // a machine swap): the history can no longer reproduce it.
     void taint() {
         valid_ = false;
         segments_.clear();
         segments_.shrink_to_fit();
+        companions_.clear();
     }
     void add(std::uint32_t p1, std::uint32_t p2, std::optional<std::uint16_t> switches) {
         if (!valid_) return;
@@ -100,8 +163,10 @@ public:
         if (!valid_ || segments_.empty()) return out;
         const char magic[4] = {'S', 'T', 'V', 'R'};
         out.insert(out.end(), magic, magic + 4);
-        out.push_back(1);                 // version
-        out.push_back(wide_ ? kWidescreenRuleset : 0);   // profile / Widescreen ruleset
+        out.push_back(companions_.empty() ? 2 : 3);   // version (3 = companion roster events follow the controls)
+        out.push_back(wide_ ? kWidescreenRuleset : 0);   // profile / Widescreen ruleset (the server reads byte 5)
+        varint(out, meta_.game_start);
+        for (int p = 0; p < 2; ++p) { out.push_back(meta_.character[std::size_t(p)]); out.push_back(meta_.outfit[std::size_t(p)]); }
         varint(out, frames_);
         varint(out, boot_cmos_.size());
         for (std::size_t i = 0; i < boot_cmos_.size();) {
@@ -132,6 +197,15 @@ public:
             if (s.before) prev_switches = s.switches;
             if (out.size() + 8 > max_bytes) return {};
         }
+        if (!companions_.empty()) {
+            varint(out, companions_.size());
+            std::uint64_t at = 0;
+            for (const auto& e : companions_) {
+                varint(out, e.frame - at);
+                at = e.frame;
+                out.insert(out.end(), e.roster.begin(), e.roster.end());
+            }
+        }
         const std::uint64_t sum = fnv(out.data(), out.size());
         for (int i = 0; i < 8; ++i) out.push_back(std::uint8_t(sum >> (8 * i)));
         if (out.size() > max_bytes) return {};
@@ -139,7 +213,8 @@ public:
     }
 
     static bool decode(const std::uint8_t* data, std::size_t size, Decoded& out) {
-        if (size < 4 + 2 + 8 || data[0] != 'S' || data[1] != 'T' || data[2] != 'V' || data[3] != 'R' || data[4] != 1)
+        if (size < 4 + 2 + 8 || data[0] != 'S' || data[1] != 'T' || data[2] != 'V' || data[3] != 'R' ||
+            (data[4] != 1 && data[4] != 2 && data[4] != 3))
             return false;
         std::uint64_t sum = 0;
         for (int i = 0; i < 8; ++i) sum |= std::uint64_t(data[size - 8 + i]) << (8 * i);
@@ -149,7 +224,13 @@ public:
         Decoded d;
         d.wide = data[5] != 0;
         d.ruleset = data[5];
+        d.version = data[4];
         std::uint64_t value = 0;
+        if (d.version >= 2) {
+            if (!read(p, end, value) || value > kMaxFrames || end - p < 4) return false;
+            d.meta.game_start = value;
+            for (int k = 0; k < 2; ++k) { d.meta.character[std::size_t(k)] = *p++; d.meta.outfit[std::size_t(k)] = *p++; }
+        }
         if (!read(p, end, value) || value > kMaxFrames) return false;
         d.frames = value;
         if (!read(p, end, value) || value > kMaxCmosWords) return false;
@@ -198,7 +279,23 @@ public:
             frames += run;
             d.segments.push_back(s);
         }
-        if (p != end || frames != d.frames) return false;
+        if (d.version >= 3) {
+            if (!d.wide || !read(p, end, value) || !value || value > kMaxCompanionEvents) return false;
+            std::uint64_t at = 0;
+            Roster last{};
+            for (std::uint64_t n = 0; n < value; ++n) {
+                std::uint64_t step = 0;
+                if (!read(p, end, step) || (n && !step) || step > d.frames - at || std::size_t(end - p) < last.size()) return false;
+                at += step;
+                CompanionEvent e;
+                e.frame = at;
+                for (auto& b : e.roster) b = *p++;
+                if (e.roster[0] > 1 || e.roster[3] > 1 || e.roster == last) return false;
+                last = e.roster;
+                d.companions.push_back(e);
+            }
+        }
+        if (p != end || frames != d.frames || d.meta.game_start > d.frames) return false;
         out = std::move(d);
         return true;
     }
@@ -231,6 +328,9 @@ private:
     std::vector<std::uint16_t> boot_cmos_;
     std::vector<Segment> segments_;
     std::uint64_t frames_ = 0;
+    Meta meta_;
+    std::vector<CompanionEvent> companions_;
+    Roster roster_{};
 };
 
 }  // namespace stv::host

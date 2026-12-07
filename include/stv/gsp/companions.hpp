@@ -1,0 +1,219 @@
+#pragma once
+// Widescreen-only AI Companions (up to 2 smart bodyguards; solo 1P, local 2P co-op and online rooms).
+// 100% deterministic POD state serialized via optional trailer "CMP1" in src/gsp/state.cpp, so
+// rollback netplay, drop-in snapshots and leaderboard replays carry them exactly. The roster is
+// part of the run: a room uses its host's roster (fixed for the session) and a replay proof
+// records every roster change (ReplayProof companion events). Excluded from Classic 4:3
+// (reference_l8) and Attract Mode. Uses only imported retail ROM sprites + existing
+// character pack art (zero new player/weapon sprites).
+#include "stv/gsp/core.hpp"
+#include <cstdint>
+
+namespace stv::gsp {
+
+struct Machine;
+
+inline constexpr int kMaxCompanions = 2; // up to 2 AI bodyguards (both deploy in solo 1P or 2P co-op)
+inline constexpr int kCompanionCharacterCount = 100; // 0 = The Contestant, 1..99 = kPack[0..98]
+
+// Palette bank assignments inside Machine::pens (4096 entries = 64 banks of 64 pens).
+// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..56 (one 64-pen bank per player slot) + 59 (FX/rings).
+inline constexpr u16 kCompanionPalBaseBank = 55; // banks 55..56 for P1/P2 companions
+inline constexpr u16 kCompanionFxBank = 59;      // bank 59 for beams, shadows & underfoot rings
+
+// Disjoint variant-id tag range in VariantState/VariantSpawn for companion signature shots
+// (keeps sizeof(VariantState) unchanged and never collides with Variant ids 0..325).
+inline constexpr u16 kCompanionWeaponTagBase = 0x8000u;
+inline constexpr u8 kVarCompanionFlag = 64;      // VariantSpawn/proc_flags bit identifying a companion shot
+
+enum class CompanionStyle : u8 {
+    Balanced = 0,  // Adaptive smart AI: guards humans, hunts elites, flanks & clears crowds
+    Count    = 1
+};
+
+inline constexpr int kCompanionStyleCount = int(CompanionStyle::Count);
+
+inline const char* companion_style_name(u8) {
+    return "BALANCED";
+}
+
+inline const char* companion_style_pitch(u8) {
+    return "SMART ADAPTIVE COMBAT, RESCUE & CROWD CONTROL";
+}
+
+inline constexpr u32 companion_style_color(u8) {
+    return 0x52E870u;
+}
+
+inline constexpr u32 companion_slot_color(int slot) {
+    constexpr u32 kSlotColors[kMaxCompanions] = {
+        0x38E0FFu, // P1 companion: cyan
+        0x5CFF7Au  // P2 companion: lime
+    };
+    return kSlotColors[slot & 1];
+}
+
+enum class CompanionPhase : u8 {
+    Inactive      = 0,
+    DoorWait      = 1,  // Staged behind entry door waiting for staggered spawn tick
+    Entering      = 2,  // Sprinting cleanly through TOP (or matching) doorway onto floor
+    Active        = 3,  // Full combat / dodging / 360-degree analog firing
+    Dying         = 4,  // Playing character's real PDTH1..PDTH24 death animation
+    DeadWait      = 5,  // Time-penalty respawn countdown (~6s) before re-entering via safe door
+    RoomClearExit = 6   // Room cleared: holding center formation while old room scrolls offscreen
+};
+
+enum class CompanionDoor : u8 {
+    Top = 0, Left = 1, Right = 2, Bottom = 3
+};
+
+struct CompanionSlotConfig {
+    u8 enabled{};    // 0 = off, 1 = active
+    u8 char_id{};    // 0..99 (characters.hpp index)
+    u8 outfit{};     // 0..15 (outfits.hpp index when char_id == 0)
+    u8 style{};      // reserved (0 = CompanionStyle::Balanced; kept for CMP1 layout compatibility)
+};
+
+struct CompanionBeam {
+    u8 active{};
+    u8 kind{};       // 1 = laser/rail, 2 = jagged proton/lightning, 3 = sightline, 4 = thick repulsor/solar
+    u8 life{};
+    u8 max_life{};
+    u8 width{};
+    u8 slot{};       // 0..3 companion slot
+    u8 pad[2]{};
+    u32 rgb{};       // tint color
+    s16 x0{}, y0{};  // screen-relative local coords (added to VIS_MINX / VIS_MINY)
+    s16 x1{}, y1{};
+};
+
+struct CompanionLob {
+    u8 active{};
+    u8 kind{};       // 0 = arcing grenade/bomb, 1 = boomerang/thrown blade
+    u8 slot{};       // 0..3 companion slot
+    u8 char_id{};    // 0..99 weapon spec owner
+    u8 owner{};      // 0 = P1, 1 = P2 (for retail WPN3/WPN2 credit)
+    u8 tick{};
+    u8 max_ticks{};
+    u8 hits{};       // blade pierce counter
+    u32 rgb{};
+    s32 sx_q8{}, sy_q8{}; // start world coords Q8.8
+    s32 tx_q8{}, ty_q8{}; // target / apex world coords Q8.8
+    s32 wx_q8{}, wy_q8{}; // current world coords Q8.8
+    u16 last_hit_obj{};   // avoid double-hitting same enemy every frame
+    u16 pad{};
+};
+
+struct CompanionActor {
+    u8 state{};           // CompanionPhase
+    u8 door{};            // CompanionDoor
+    u8 move_dir8{};       // 0=S, 1=SW, 2=W, 3=NW, 4=N, 5=NE, 6=E, 7=SE
+    u8 aim_dir8{};        // quantized 8-way torso sprite facing
+    u8 recoil{};          // >0 during firing recoil cel
+    u8 muzzle_flash{};    // >0 for host GPU muzzle flash light/brass this frame
+    u8 death_mirror{};    // coin-flip mirror for PDTH animation
+    u8 strafe_sign{};     // 0 = CW, 1 = CCW orbit bias
+    u8 burst_rem{};       // remaining rounds in current burst
+    u8 burst_cd{};        // ticks until next round in burst
+    u8 decision_cd{};     // macro-goal re-evaluation cadence
+    u8 aggro_guard{};     // human player slot (0 or 1) assigned to guard
+    u16 state_timer{};    // ticks in current state (DoorWait / Dying / DeadWait)
+    u16 invuln_timer{};   // post-entry / respawn blink invulnerability frames
+    u16 fire_cd{};        // ticks until next volley
+    u16 aim_deg_q4{};     // current 360-degree analog aim in 1/16 deg (0..5759; 0=E, 1440=S)
+    u16 target_deg_q4{};  // desired 360-degree analog aim in 1/16 deg
+    u16 leg_anim_q8{};    // distance-driven run leg phase
+    u16 target_slot{};    // 1 + OBJLST slot of locked target (0 = none)
+    u16 target_hold{};    // sticky hysteresis ticks on current target
+    u16 phase{};          // shots fired counter (alternating barrels, hybrids, deterministic jitter)
+    u16 kills{};          // kills credited to this companion
+    u16 deaths{};         // deaths taken this run
+    u16 entry_target_x{}; // local arena X target after walking through doorway
+    u16 entry_target_y{}; // local arena Y target after walking through doorway
+    s32 wx_q8{}, wy_q8{}; // world pixel coordinates in Q8.8 fixed point
+    s32 vx_q8{}, vy_q8{}; // world velocity in Q8.8 fixed point
+    s16 muzzle_lx{}, muzzle_ly{}; // last muzzle local screen position for host FX
+    s16 aim_dx_q8{}, aim_dy_q8{}; // last firing unit vector Q8 for host directional muzzle light
+    u8 just_died{};       // 1 on the exact frame death occurs (host blood/catchphrase hook)
+    u8 just_entered{};    // 1 on the exact frame companion steps onto the floor (host taunt hook)
+    u8 just_respawned{};  // 1 on the exact frame companion respawns (host comeback hook)
+    u8 tactics_mode{};    // 0=Hold, 1=Kite, 2=Flank, 3=Weave, 4=Breakout, 5=Escort
+    u8 dodge_commit{};    // ticks committed to current weave/breakout arc (prevents saddle flicker)
+    u8 acquire_cd{};      // subtle 2-3 frame human reaction beat on distant target switches
+    u8 idle_glance_cd{};  // calm perimeter-scan gaze shift timer during quiet moments
+    u8 transit_step{};    // DoorWait wait-ticks (0 during RoomClearExit stationary hold)
+    u16 steer_deg_q4{};   // smoothed continuous 360-deg analog movement heading (0..5759)
+    u16 idle_look_q4{};   // calm idle watch angle
+    s16 anchor_x{};       // local arena X of current drifting tactical pocket
+    s16 anchor_y{};       // local arena Y of current drifting tactical pocket
+};
+
+struct CompanionState {
+    static constexpr int kMaxBeams = 16;
+    static constexpr int kMaxLobs = 12;
+
+    CompanionSlotConfig config[kMaxCompanions]{};
+    CompanionActor actors[kMaxCompanions]{};
+    CompanionBeam beams[kMaxBeams]{};
+    CompanionLob lobs[kMaxLobs]{};
+
+    u16 active_circuit{0xffffu};
+    u16 active_wave{0xffffu};
+    u16 last_gamestate{0};
+    u16 door_open_ticks{0};   // visual top-door aperture hold during Room 1 / boss entry
+    s16 prev_world_x{0};
+    s16 prev_world_y{0};
+    u8 room1_entered{0};      // 1 once current circuit's Map 1 door entry has launched
+    u8 had_prev_room{0};
+    u8 trans_door{0};         // latched outgoing exit door during ININTRO (1=L, 2=R, 3=T, 4=B)
+    u8 room_flags{0};         // bits 0..3=active_season, bit4=boss_alive, bit5=boss_celebrated, bit6=bonus_exited
+    u32 rng_state{0x434d5031u};
+    u32 last_sfx_frame{0};
+    u32 last_hurt_sfx_frame{0};
+
+    int enabled_count() const {
+        int n = 0;
+        for (const auto& c : config) if (c.enabled) ++n;
+        return n;
+    }
+
+    int active_count_for_players(u16 status_bits) const {
+        if (status_bits != 0u && (status_bits & 3u) == 0u) return 0;
+        return enabled_count();
+    }
+
+    bool empty() const {
+        if (enabled_count() > 0) return false;
+        for (const auto& a : actors) if (a.state != u8(CompanionPhase::Inactive)) return false;
+        for (const auto& b : beams) if (b.active) return false;
+        for (const auto& l : lobs) if (l.active) return false;
+        return true;
+    }
+};
+
+// Runtime API (src/gsp/companions.cpp)
+void companions_reset(Machine& m, bool keep_config = true);
+void companions_set_config(Machine& m, const CompanionSlotConfig (&cfg)[kMaxCompanions]);
+void companions_clear_config(Machine& m);
+// The one way a roster reaches the machine (local settings, a room's host roster, a replay's
+// recorded roster): all slots off clears every companion, anything else replaces the roster.
+// Idempotent, so applying it every frame equals applying it only when the roster changes.
+void companions_apply_roster(Machine& m, const CompanionSlotConfig (&cfg)[kMaxCompanions]);
+// Companions are fighting in a live game (not attract, title or a fixed page): the run is a
+// COMPANIONS run for scoring from this point on.
+bool companions_in_play(const Machine& m);
+// Whether AI companions fought in the game being played, by the retail game-start rule the
+// kill counter uses: a new game (intro after attract) starts clean, a continue does not. The
+// player and the replay verifier both run this once after every frame, so a score is ranked
+// on the COMPANIONS board by both or by neither.
+struct CompanionRunWatch {
+    bool used = false;     // companions fought since this game began
+    bool active = false;   // a game is in progress
+    void frame(const Machine& m);
+};
+void companions_install_fx_palette(Machine& m);
+void companions_tick(Machine& m);
+void companions_render(Machine& m);
+void companions_note_kill(Machine& m, int slot);
+
+} // namespace stv::gsp

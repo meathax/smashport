@@ -10,7 +10,7 @@ namespace stv::host {
 
 // 9x9 pixel icons: '#' ink, '+' highlight, '.' clear.
 enum class BoardIcon : std::uint8_t { None, Gear, Monitor, Speaker, Pad, Joystick, Spark, People, Head, Play,
-                                      House, Door, Restart, Wrench, Antenna, Download, Trophy, Star, Book, Back };
+                                      House, Door, Restart, Wrench, Antenna, Download, Trophy, Star, Book, Back, Skull, Beast, Encyclopedia, Companions };
 inline const char* const* board_icon_rows(BoardIcon i) {
     static const char* kGear[9] = {"...#.#...", "..#####..", ".##+.+##.", "##+...+##", ".#+.#.+#.", "##+...+##", ".##+.+##.", "..#####..", "...#.#..."};
     static const char* kMonitor[9] = {"#########", "#+++++++#", "#+.....+#", "#+.....+#", "#+.....+#", "#+++++++#", "#########", "...###...", ".#######."};
@@ -30,7 +30,14 @@ inline const char* const* board_icon_rows(BoardIcon i) {
     static const char* kTrophy[9] = {"#########", "##+++++##", "#.#+++#.#", "..#+++#..", "...#+#...", "....#....", "...###...", "..#+++#..", "..#####.."};
     static const char* kStar[9] = {"....#....", "...#+#...", "####+####", ".#+++++#.", "..#+++#..", ".#+#.#+#.", ".##...##.", "#.......#", "........."};
     static const char* kBook[9] = {"#########", "#+++#+++#", "#+..#+..#", "#+++#+++#", "#+..#+..#", "#+++#+++#", "#+..#+..#", "#+++#+++#", "#########"};
+    // Horned, fanged beast head (legacy).
+    static const char* kBeast[9] = {"#.......#", "#+.....+#", ".#+###+#.", ".#+++++#.", "#+.+++.+#", "#+++++++#", ".#+.+.+#.", "..#+.+#..", "...###..."};
+    // Magnifying glass over intel lens: the Encyclopedia.
+    static const char* kEncyclopedia[9] = {"..####...", ".#++++#..", "#+.##.+#.", "#+.++.##.", "#+.##.+#.", ".#++++#..", "..####+#.", "......#+#", ".......##"};
+    static const char* kSkull[9] = {"..#####..", ".#+++++#.", "#+++++++#", "#+..+..+#", "#+..+..+#", "#+++.+++#", ".#++++#..", "..#+#+#..", "..#.#.#.."};
     static const char* kBack[9] = {"...#.....", "..##.....", ".#+######", "#+++++++#", ".#+######", "..##.....", "...#.....", ".........", "........."};
+    // Twin visor helmets / AI squad icon
+    static const char* kCompanions[9] = {".###.###.", "#+++#+++#", "#+#+#+#+#", "#+++#+++#", ".###.###.", "..##.##..", ".#######.", "##+++++##", "#########"};
     switch (i) {
     case BoardIcon::Gear: return kGear; case BoardIcon::Monitor: return kMonitor; case BoardIcon::Speaker: return kSpeaker;
     case BoardIcon::Pad: return kPad; case BoardIcon::Joystick: return kJoystick; case BoardIcon::Spark: return kSpark;
@@ -38,7 +45,8 @@ inline const char* const* board_icon_rows(BoardIcon i) {
     case BoardIcon::House: return kHouse; case BoardIcon::Door: return kDoor; case BoardIcon::Restart: return kRestart;
     case BoardIcon::Wrench: return kWrench; case BoardIcon::Antenna: return kAntenna; case BoardIcon::Download: return kDownload;
     case BoardIcon::Trophy: return kTrophy; case BoardIcon::Star: return kStar; case BoardIcon::Book: return kBook;
-    case BoardIcon::Back: return kBack; default: return nullptr;
+    case BoardIcon::Back: return kBack; case BoardIcon::Skull: return kSkull; case BoardIcon::Beast: return kBeast;
+    case BoardIcon::Encyclopedia: return kEncyclopedia; case BoardIcon::Companions: return kCompanions; default: return nullptr;
     }
 }
 inline void draw_board_icon(HDC dc, BoardIcon icon, int x, int y, int size, COLORREF ink, COLORREF hi) {

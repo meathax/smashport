@@ -13,7 +13,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
-HOST = """base zip gsp/machine gsp/gfx gsp/run gsp/state gsp/variants snd/board snd/audio snd/hifi snd/voices game/cosched
+HOST = """base zip gsp/machine gsp/gfx gsp/run gsp/state gsp/variants gsp/companions gsp/turrets snd/board snd/audio snd/hifi snd/voices game/cosched
 net/rollback net/udp net/lobby host/pc_menu host/pc_settings host/variant_toast host/video_filter
 host/enhance host/gpu_effects host/ray_scene host/room_lighting host/gpu_resident host/dxr_lighting host/gpu_filter
 host/win_main host/wasapi host/update_check host/audio_fx""".split()

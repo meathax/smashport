@@ -2,7 +2,9 @@
 // PC-only preferences inspired by TMNT-port's OPTIONS persistence. They never
 // replace game CMOS or participate in the original machine's state.
 #include <array>
+#include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -26,6 +28,12 @@ struct PcSettings {
     bool explosive_debris = true;
     int atmosphere = 2, sprite_rim = 1, contact_shadows = 2, wet_materials = 2;
     int heat_distortion = 1, emissive_spill = 2, cinematic_grade = 2;
+    // Next-gen SDR post-processing toggles & levels (0 = off, 1 = low, 2 = medium, 3 = high).
+    bool post_prismatic_waves = true;
+    int post_heat_haze = 2, post_radial_blur = 1;
+    int post_broadcast_glitch = 1, post_halation_grain = 2, post_room_grade = 2;
+    // Native-grid pixel-art graphics mode (default on; retired Options toggle).
+    bool test_graphics = true;
     // Cosmetic combat feedback. Levels are 0 = off, 1 = low, 2 = medium, 3 = high.
     int combat_feedback = 1;
     int camera_shake = 1, zoom_punch = 1, hit_flash = 0, edge_effects = 0;
@@ -39,9 +47,13 @@ struct PcSettings {
     // the desktop compositor and can raise the display rate on high-refresh and
     // variable-refresh displays; it changes Alt-Tab behaviour.
     bool exclusive_fullscreen = false;
-    bool vsync = true;     // default: Display sync follows the desktop compositor
-    // Display sync (default): presentation follows the desktop compositor.
-    // Unlocked presents straight to the swap chain: with VSync on, one
+    // Main-menu background: the static menu poster image (default, no scene
+    // rendering) or the live 3D booth.
+    bool menu_3d = false;
+    bool vsync = true;     // default: display sync (presentation follows the desktop compositor)
+    // Frame rate. Arcade (default, false): one picture per game frame, capped at
+    // the board's exact 54.7 Hz; VSync on shows each on the next compositor
+    // refresh. Unlocked presents straight to the swap chain: with VSync on, one
     // interpolated picture per display refresh (no tearing); with VSync off, as
     // fast as the GPU allows (flip-model tearing). The game still advances at
     // the arcade rate either way.
@@ -67,6 +79,24 @@ struct PcSettings {
     bool item_names = true;   // Widescreen: name label for every collected item
     std::array<int, 2> outfit{};   // contestant style per player (outfits.hpp; 0 = classic), all selectable
     std::array<int, 2> character{};   // playable character per player (characters.hpp; 0 = the contestant)
+    struct CompanionSlot {
+        bool enabled = false;
+        int character = 0;   // 0..99 (characters.hpp)
+        int outfit = 0;      // 0..15 (outfits.hpp when character == 0)
+        int style = 0;       // reserved (0 = Balanced; legacy values 0..5 normalized on load)
+        bool operator==(const CompanionSlot&) const = default;
+    };
+    // Widescreen local solo / 2P co-op AI companions: up to 2 bodyguards (off by default).
+    std::array<CompanionSlot, 2> companions{{
+        {false, 11, 1, 0}, // Guard 1 default: Bill Rizer
+        {false,  5, 2, 0}, // Guard 2 default: Ash Williams
+    }};
+    int active_companion_count() const noexcept {
+        int n = 0;
+        for (const auto& c : companions) if (c.enabled) ++n;
+        return n;
+    }
+    std::map<std::string, std::uint64_t> character_kills;   // lifetime enemies killed per character id
     int announcer = 2;             // call-outs: 0 off, 1 rarely, 2 normal, 3 frequent
     bool swap_pads = false;
     int prompt_style = 0;   // button prompts: 0 auto (last device; Xbox until known), 1 Xbox, 2 PlayStation, 3 keyboard
@@ -76,6 +106,7 @@ struct PcSettings {
 
 inline constexpr unsigned HardwareRayTracingEffectMask = 1u << 21;
 inline constexpr unsigned RoomCinemaEffectMask = 1u << 29;
+inline constexpr unsigned TestGraphicsEffectMask = 1u << 30;
 
 inline unsigned environment_levels(const PcSettings& settings) {
     return unsigned(settings.atmosphere) |
@@ -110,6 +141,9 @@ inline void enable_all_visual_effects(PcSettings& settings) {
     settings.cinematic_grade = settings.room_cinema = 3;
     settings.combat_feedback = settings.camera_shake = settings.zoom_punch = 3;
     settings.hit_flash = settings.edge_effects = settings.weapon_signatures = 3;
+    settings.post_prismatic_waves = true;
+    settings.post_heat_haze = settings.post_radial_blur = 3;
+    settings.post_broadcast_glitch = settings.post_halation_grain = settings.post_room_grade = 3;
 }
 
 // Enhancement presets (Options > Enhance > PRESETS): 0 LOW, 1 MEDIUM, 2 HIGH,
@@ -135,6 +169,10 @@ inline void apply_visual_preset(PcSettings& s, int preset) {
     s.sprite_rim = s.wet_materials = s.heat_distortion = preset;
     s.combat_feedback = s.camera_shake = s.weapon_signatures = preset + 1;
     s.zoom_punch = s.hit_flash = s.edge_effects = preset;
+    s.post_prismatic_waves = med;
+    s.post_heat_haze = preset;
+    s.post_radial_blur = s.post_broadcast_glitch = high ? 1 : 0;
+    s.post_halation_grain = s.post_room_grade = high ? 2 : 1;
 }
 // The preset the settings match (hardware RT ignored: it may be unavailable), or -1 = custom.
 inline int detect_visual_preset(const PcSettings& s) {
@@ -142,6 +180,7 @@ inline int detect_visual_preset(const PcSettings& s) {
         PcSettings c = s;
         apply_visual_preset(c, p);
         c.hardware_rt = s.hardware_rt;
+        c.test_graphics = s.test_graphics;
         if (c == s) return p;
     }
     return -1;

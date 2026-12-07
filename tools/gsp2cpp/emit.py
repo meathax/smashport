@@ -59,6 +59,7 @@ class Emitter:
         self.W = W
         self.cm = codemap
         self.src = sources
+        self.exact_cost = set()   # pcs that keep the retail cycle cost in every profile (geometry, data and balance sites)
         self.dec = Decoder()
         self.unsupported = {}
 
@@ -72,12 +73,30 @@ class Emitter:
 
         # These list walks, collision checks and display interrupts scale with
         # the population. Keep timing for individual actors and ROM services.
-        crowd_work = self.src.get(pc, "").startswith(
-            ("NDSP1.ASM:", "MAIN.ASM:", "MPROC.ASM:", "COLL2.ASM:"))
+        note = self.src.get(pc, "")
+        crowd_work = note.startswith(("NDSP1.ASM:", "MAIN.ASM:", "MPROC.ASM:", "COLL2.ASM:"))
+        # A room of 100 grunts and 20 snakes overran the dispatch pass with only the list walks
+        # discounted. While the room holds a crowd (scene.hpp enhanced_crowd), the ordinary enemies,
+        # their shots, the pickups, the special weapons and the helpers they call run at one cycle too (ROBO and WAVES hold the seek and release code 150 droid processes call). Bosses
+        # keep their cost, as do geometry, data and balance sites.
+        crowd_actor = crowd_work or (not note) or note.startswith(
+            ("HULKS.ASM:", "SNAKE.ASM:", "ROBOTS.ASM:", "FATMAN.ASM:", "LZRORB.ASM:", "TANK.ASM:",
+             "WLMAN.ASM:", "GAL.ASM:", "CHASER.ASM:", "MINE.ASM:", "SHOTS.ASM:", "BAKGND.ASM:",
+             "ROBODOOR.ASM:", "PALL.ASM:", "ICONS.ASM:", "POW1.ASM:", "POW2.ASM:",
+             "UTIL.ASM:", "TRIG.ASM:", "ROBO.ASM:", "WAVES.ASM:"))
+
+        crowd_ctrl = m.startswith(("J", "CALL", "RET", "DSJ", "TRAP", "EXGPC")) or m in ("POPST", "PUSHST")
 
         def cy(n):
             if crowd_work and n > 1 and m in ("MOVE", "MOVB", "MMTM", "MMFM"):
-                L.append(f"c.cyc += enhanced_combat(m) ? 1 : {n};")
+                L.append(f"c.cyc += enhanced_crowd(m) ? 0 : (enhanced_combat(m) ? 1 : {n});")
+            elif crowd_actor and pc not in self.exact_cost:
+                if not crowd_ctrl:
+                    L.append(f"c.cyc += enhanced_crowd(m) ? 0 : {n};")
+                elif n > 1:
+                    L.append(f"c.cyc += enhanced_crowd(m) ? 1 : {n};")
+                else:
+                    L.append(f"c.cyc += {n};")
             else:
                 L.append(f"c.cyc += {n};")
 
@@ -709,7 +728,7 @@ def main():
     if len(stages)!=48 or {(s["circuit"],s["wave"]) for s in stages}!=required:
         raise SystemExit("stage balance requires all 48 retail rooms")
     population = ["// Generated from data/enhanced_stage_balance.json; private retail data.",
-                  "struct StagePopulation { u32 address; std::array<u16,6> original; u16 budget; u16 release; u16 onscreen; };",
+                  "struct StagePopulation { u32 address; std::array<u16,6> original; u16 budget; u16 release; u16 onscreen; u16 delay; };",
                   "constexpr StagePopulation stage_population[] = {"]
     for stage in stages:
         for row in stage["rows"]:
@@ -718,15 +737,16 @@ def main():
                 row["original"] = W[start:start + 6]
             if row.get("budget") is None:
                 row["budget"] = row["original"][1]
-            # Optional authored release sleep and wave-start on-screen count
-            # (tools/balance/widescreen_balance_model.py); default to retail.
+            # Optional authored release sleep, wave-start on-screen count, and initial
+            # countdown delay (tools/balance/widescreen_balance_model.py); default to retail.
             release = row.get("release", row["original"][3])
             onscreen = row.get("onscreen", row["original"][4])
-            if len(row["original"])!=6 or any(not 0<=v<=65535 for v in row["original"]+[row["budget"],release,onscreen]):
+            delay = row.get("delay", row["original"][5])
+            if len(row["original"])!=6 or any(not 0<=v<=65535 for v in row["original"]+[row["budget"],release,onscreen,delay]):
                 raise SystemExit("invalid stage balance row")
-            if (release<1 and release!=row["original"][3]) or ("onscreen" in row and onscreen!=row["budget"]):
-                raise SystemExit("invalid stage balance release/on-screen value")
-            population.append("    {%su, {%s}, %d, %d, %d}," % (row["address"], ",".join(map(str,row["original"])),row["budget"],release,onscreen))
+            if (release<1 and release!=row["original"][3]) or ("onscreen" in row and onscreen!=row["budget"]) or (delay<1 and delay!=row["original"][5]):
+                raise SystemExit("invalid stage balance release/on-screen/delay value")
+            population.append("    {%su, {%s}, %d, %d, %d, %d}," % (row["address"], ",".join(map(str,row["original"])),row["budget"],release,onscreen,delay))
     population += ["};", ""]
     # Only locations, widths and strides ship. Read comparison tables from the selected image.
     from retail_tables import table_initializers
@@ -753,6 +773,7 @@ def main():
                 raise SystemExit(f"duplicate enhancement data-root site {pc:08x}")
             data_sites[pc] = dict(site, root_name=root["name"], reference=root["reference"], root_policy=root.get("policy"))
     balance_hooks = {int(p["pc"],16):p for p in json.load(open(os.path.join(ROOT,"data","enhanced_balance.json")))["hooks"]}
+    em.exact_cost = set(patches_pc) | set(data_sites) | set(balance_hooks) | {pc for pc, note in src.items() if note in patches} | {0xffe7dfc0}
     # SHOTS.ASM launch and grenade displacement owners in retail L8.
     aim_sites = {
         0xffe35f40: (1389, "m.bind_shot_compass()"),
@@ -763,6 +784,9 @@ def main():
         0xffe354e0: (1284, "m.aim_grenade_step(false)"),
         0xffe356c0: (1305, "m.aim_grenade_step(true)"),
     }
+    # WAVES.ASM BTOF entry (before its BGND_UD1): the enhanced player frees the plain
+    # transferred room tiles that have scrolled off screen (see enhanced.cpp).
+    btof_sites = {0xffe8e9a0: 3577}
     # SHOTS.ASM reward flights (KOFFC cash/keys/extra life, KOFFC2 floor items,
     # KOFF prizes): the enhanced player drops the flight to the TV monitor. The
     # score is already paid; a nonzero result is the retail continuation.
@@ -772,6 +796,12 @@ def main():
         0xffe2e040: ("MOVI {W1},A0", "SHOTS.ASM:288>SLEEP:258"),        # KOFF SLP
     }
     flight_emitted = set()
+    # WAVES.ASM CTP (MOVB @CANT2,A0): player-initiated skip of the end-of-circuit
+    # bonus results tally. Guarded by m.bonus_skip_enabled (false in reference_l8).
+    bonus_skip_sites = {
+        0xffe7dfc0: ("MOVB @{L1},A0", 0x010eb608),
+    }
+    bonus_skip_emitted = set()
     # SOUNDS.ASM SNDLD observation for the host's extended sound channels: the
     # sound passed suppression (A0 = sound table), was accepted, and the exit.
     # Observe-only; profile independent; nothing in the machine changes.
@@ -935,6 +965,7 @@ def main():
                     body.insert(0, "if (m.on_object) m.on_object(ObjectEvent::Contact, c.a[8], c.a[0]);")
                 if i.pc == 0xffe30980 and note == "SHOTS.ASM:628":
                     body.insert(0, "if (m.on_object) m.on_object(ObjectEvent::SmartBombStart, c.a[9], 0);")
+                    body.insert(0, "if (m.enhanced) enhanced_chaser_smart_bomb(m, (c.a[9] >= 0x010003a0u && m.rw(c.a[9] + 0x150u) == 0x4102u) ? 1u : 0u);")
                 if note in ("SHOTS.ASM:644", "SHOTS.ASM:654", "SHOTS.ASM:664", "SHOTS.ASM:674",
                             "SHOTS.ASM:683", "SHOTS.ASM:693", "SHOTS.ASM:703", "SHOTS.ASM:712", "SHOTS.ASM:722"):
                     body.insert(0, "if (m.on_object) m.on_object(ObjectEvent::SmartBombVictim, c.a[8], c.a[9]);")
@@ -951,10 +982,13 @@ def main():
                     body.insert(0, f"if (m.on_object) m.on_object(ObjectEvent::MachineWound, c.a[{reg}], 0);")
                 if note in ("FATMAN.ASM:261", "FATMAN.ASM:388", "HULKS.ASM:1408"):
                     body.insert(0, "if (m.on_object) m.on_object(ObjectEvent::Blast, c.a[8], 0);")
+                if i.pc == 0xffe0a440:  # PRCDSP after L_TIMER: once per dispatch pass
+                    body.insert(0, "if (enhanced_combat(m)) enhanced_robot_wobble_tick(m);")
                 if i.pc == 0xffe0ac50:  # GETPRC links the child, before its first wake.
                     if note != "MPROC.ASM:219":
                         raise SystemExit("Changed retail process allocation owner")
                     body.insert(0, "if (m.enhanced && c.a[1]==286) m.latch_shot_aim();")
+                    body.insert(0, "if (m.enhanced && c.a[1]==276 && c.a[0]>=0x01086790u && c.a[0]<0x010dad90u) wb(m,c.a[0]+0x208u,0u);")
                 if i.pc == 0xffe1f640:  # UPDATE_PLYRXY TSTDN, after both X-boundary checks
                     if i.text != "BTST 1h,A2":
                         raise SystemExit("Changed retail vertical walk test")
@@ -987,6 +1021,10 @@ def main():
                     if note != f"SHOTS.ASM:{line}":
                         raise SystemExit(f"Changed analog weapon owner at {i.pc:08x}: {note}")
                     body.insert(0, f"if (m.enhanced) {hook};")
+                if i.pc in btof_sites:
+                    if note != f"WAVES.ASM:{btof_sites[i.pc]}":
+                        raise SystemExit(f"Changed BTOF owner at {i.pc:08x}: {note}")
+                    body.insert(0, "if (m.enhanced) enhanced_release_offscreen_tiles(m);")
                 if i.pc in flight_sites:
                     if (i.text, note) != flight_sites[i.pc]:
                         raise SystemExit(f"Changed reward flight owner at {i.pc:08x}: {i.text} [{note}]")
@@ -994,6 +1032,15 @@ def main():
                     body.insert(0, f"if (m.enhanced) {{ if (const u32 fr = enhanced_skip_reward_flight(m, {h(i.pc)})) "
                                 "{ c.cyc += 1; return m.boundary(fr); } }")
                     flight_emitted.add(i.pc)
+                if i.pc in bonus_skip_sites:
+                    exp_text, exp_addr = bonus_skip_sites[i.pc]
+                    if (i.text != exp_text or len(i.ops) != 2 or i.ops[0].kind != "ABS" or
+                            i.ops[0].value != exp_addr or i.ops[1].reg != "A0"):
+                        raise SystemExit(f"Changed bonus results skip owner at {i.pc:08x}: {i.text}")
+                    body = list(body)
+                    body.insert(0, "if (m.bonus_skip_enabled) { if (const u32 sr = enhanced_bonus_results_skip(m)) "
+                                "{ c.cyc += 5; return m.boundary(sr); } }")
+                    bonus_skip_emitted.add(i.pc)
                 if i.pc in variant_sites:
                     site = variant_sites[i.pc]
                     if i.text != site[0] or (site[1] is not None and note != site[1]):
@@ -1005,7 +1052,8 @@ def main():
                             raise SystemExit(f"variant site {i.pc:08x}: expected one '{site[2]}'")
                         body.insert(k[0] + 1, f"if (m.variants_active()) m.variant_hook({h(i.pc)});")
                     else:
-                        hook = (f"if (m.variants_active()) {{ if (const u32 vr = m.variant_hook({h(i.pc)})) "
+                        vcond = "(m.variants_active() || m.enhanced)" if i.pc == 0xffe36510 else "m.variants_active()"
+                        hook = (f"if ({vcond}) {{ if (const u32 vr = m.variant_hook({h(i.pc)})) "
                                 "{ c.cyc += 1; return m.boundary(vr); } }")
                         body.insert(1 if i.pc in variant_after_aim else 0, hook)
                     variant_emitted.add(i.pc)
@@ -1026,6 +1074,19 @@ def main():
                         # rest of it. Expire the timer so the AI picks a new action.
                         if note != "MUTOID.ASM:353": raise SystemExit("Changed Mutoid jerk release")
                         body.insert(0, "if (m.enhanced) m.ww(0x010f2e40u, 1);")
+                    elif rule.get("policy") == "wall_ding_onto_wall":
+                        # REGEXPNO entry: A8 is the stopped projectile, A10 the
+                        # SCRTSTG wall. Presentation only: the object is neutral,
+                        # M_NOCOLL and motionless for the rest of its life.
+                        if note != "SHOTS.ASM:1778": raise SystemExit("Changed wall ding owner")
+                        body.insert(0, "if (enhanced_scene(m) && (c.a[10] == 1u || c.a[10] == 2u)) "
+                                    "m.ww(c.a[8] + 0x70u, u16(m.rw(c.a[8] + 0x70u) + (c.a[10] == 1u ? -10 : 10)));")
+                    elif rule.get("policy") == "grenade_side_wall_detonate":
+                        # Z1: A0 is SCRTSTG wall 1 (left) or 2 (right) and the toss is not
+                        # vertical. Widescreen detonates at the wall face (BLWUP) instead of
+                        # setting SLIDEX, so the blast is not thrown back into the room.
+                        if note != "SHOTS.ASM:1348": raise SystemExit("Changed grenade side-wall owner")
+                        body.insert(0, "if (m.enhanced && enhanced_scene(m)) { c.cyc += 1; return m.boundary(0xffe35bb0u); }")
                     elif rule.get("policy") == "tank_reaction_parent":
                         body.insert(0, "if (m.enhanced && !enhanced_tank_reaction_parent(m)) { c.cyc += 3; return m.boundary(0xffe0a5f0u); }")
                     elif rule.get("policy") == "coop_cobra_threshold":
@@ -1098,6 +1159,65 @@ def main():
                             raise SystemExit(f"Changed KILL_PLYR contact re-test at {i.pc:08x}")
                         body.insert(0, f"if (enhanced_combat(m)) {{ c.cyc += 12; return m.boundary("
                                        f"enhanced_contact_hit(m, {kind}) ? {h(kinds[kind][1])} : {h(kinds[kind][2])}); }}")
+                    elif rule.get("policy") == "swarm_gang_boost":
+                        kind = rule.get("kind")
+                        if kind not in (6, 10, 16) or i.text != "CALLA {L1}" or i.ops[0].value != 0xffe06df0:
+                            raise SystemExit(f"Changed swarm RANGRAND site at {i.pc:08x}")
+                        body.insert(0, f"if (enhanced_combat(m)) enhanced_swarm_boost(m, {kind});")
+                    elif rule.get("policy") == "chaser_rlse_tick":
+                        if i.text != "MOVI {L1},A0" or i.ops[0].value != 0x010ddef0:
+                            raise SystemExit(f"Changed OVERLORD RLSE site at {i.pc:08x}")
+                        body.insert(0, "if (enhanced_combat(m)) enhanced_chaser_rlse_tick(m);")
+                    elif rule.get("policy") == "chaser_door_override":
+                        if note != "CHASER.ASM:146" or i.text != "MOVE A0,A8":
+                            raise SystemExit(f"Changed STRT_CHSR door site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) enhanced_chaser_door_override(m);")
+                    elif rule.get("policy") == "chaser_init_hp":
+                        if note != "CHASER.ASM:164" or i.text != "INC A10":
+                            raise SystemExit(f"Changed STRT_CHSR post-CREATE site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) enhanced_chaser_init_hp(m);")
+                    elif rule.get("policy") == "chaser_hit_damage":
+                        if note != "CHASER.ASM:75" or i.text != "MOVI {L1},A0":
+                            raise SystemExit(f"Changed HIT_CHSR damage site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) { if (const u32 cr = enhanced_chaser_hit(m)) { c.cyc += 2; return m.boundary(cr); } }")
+                    elif rule.get("policy") == "chaser_skip_again":
+                        if note != "CHASER.ASM:111" or i.text != "CLR A1":
+                            raise SystemExit(f"Changed KCHS1 AGAIN site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced && enhanced_chaser_skip_again(m)) { c.cyc += 1; return m.boundary(0xffec1140u); }")
+                    elif rule.get("policy") == "chaser_blocks_clear":
+                        if i.text != "JREQ {REL}":
+                            raise SystemExit(f"Changed ENDWAVE GO1 JREQ site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced && cond(c,10) && enhanced_chaser_blocks_clear(m)) { c.cyc += 2; return m.boundary(0xffec7340u); }")
+                    elif rule.get("policy") == "chaser_disable_post_clear":
+                        if note != "ENDWAVE.ASM:537" or i.text != "MOVE @{L1},A0,0" or i.ops[0].value != 0x010eb610:
+                            raise SystemExit(f"Changed ENDWAVE DOCHS entry site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) { c.cyc += 3; return m.boundary(0xffe0a5f0u); }")
+                    elif rule.get("policy") == "chaser_halt_pause":
+                        if note != "CHASER.ASM:226" or i.text != "JREQ {REL}":
+                            raise SystemExit(f"Changed CHASER LPTP JREQ site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced && cond(c,10) && m.rw(0x010eb7f0u) != 0) { c.cyc += 1; return m.boundary(0xffec19c0u); }")
+                    elif rule.get("policy") == "chaser_post_knockback":
+                        if note != "CHASER.ASM:253" or i.text != "MOVB *A13({W1}),A1":
+                            raise SystemExit(f"Changed CHASER LPO knockback site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) enhanced_chaser_tick(m);")
+                    elif rule.get("policy") == "chaser_tune_vel":
+                        if note != "CHASER.ASM:268" or i.text != "MOVE A5,*A8({W1}),1":
+                            raise SystemExit(f"Changed CHASER PLTLINE velocity site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) enhanced_chaser_tune_vel(m);")
+                    elif rule.get("policy") == "enemy_speed_scale":
+                        if i.text != "MOVE A1,*A13({W1}),1":
+                            raise SystemExit(f"Changed DO_DIFF HSPD store at {i.pc:08x}")
+                        body.insert(0, "if (enhanced_combat(m)) enhanced_enemy_speed(m);")
+                    elif rule.get("policy") == "snake_spawn_cap":
+                        if i.text != "MOVE @{L1},A0,0" or i.ops[0].value != 0x010f4a00:
+                            raise SystemExit(f"Changed SPWN_SNK entry site at {i.pc:08x}")
+                        body.insert(0, "if (enhanced_combat(m) && enhanced_snake_spawn_blocked(m)) { c.cyc += 7; return m.boundary(0xfff45c20u); }")
+                    elif rule.get("policy") == "robot_fold_circl":
+                        period = rule.get("period")
+                        next_pc = int(rule["next_pc"], 16)
+                        if period not in (2, 3) or i.text != "CALLA {L1}" or i.ops[0].value != 0xffe0aba0:
+                            raise SystemExit(f"Changed ROBOTS CREATE CIRCL site at {i.pc:08x}")
+                        body.insert(0, f"if (enhanced_combat(m)) {{ enhanced_robot_fold_circl(m, {period}u); c.cyc += 4; return m.boundary({h(next_pc)}); }}")
                     else:
                         raise SystemExit(f"Unknown enhanced balance policy at {i.pc:08x}: {rule.get('policy')}")
                     balance_patched.add(i.pc)
@@ -1147,6 +1267,8 @@ def main():
         raise SystemExit("unresolved sound loader probe sites")
     if flight_emitted != set(flight_sites):
         raise SystemExit(f"unbound reward flight sites: {sorted(hex(x) for x in set(flight_sites)-flight_emitted)}")
+    if bonus_skip_emitted != set(bonus_skip_sites):
+        raise SystemExit(f"unbound bonus skip sites: {sorted(hex(x) for x in set(bonus_skip_sites)-bonus_skip_emitted)}")
     if variant_emitted != set(variant_sites) or variant_victims != 9:
         missing = sorted(set(variant_sites) - variant_emitted)
         raise SystemExit("unresolved weapon variant sites: " + ", ".join(f"{pc:08x}" for pc in missing) +

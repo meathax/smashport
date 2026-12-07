@@ -106,7 +106,7 @@ inline int base_of_variant(std::uint16_t id) {
     using B = gsp::BasePickup;
     switch (gsp::variant_family(gsp::Variant(id))) {
     case F::Saws: return int(B::Blades);
-    case F::Rifle: case F::Helper: return int(B::OrbitingLaser);
+    case F::Rifle: case F::Helper: case F::Turret: return int(B::OrbitingLaser);
     case F::Spread: case F::Shotgun: return int(B::Spread);
     case F::Pod: return int(B::Pods);
     case F::ExtraMan: return int(B::ExtraMan);

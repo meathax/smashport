@@ -46,8 +46,9 @@ public:
 
     void refresh() {
         if (!ready_) return;
-        SDL_UpdateGamepads();
+        SDL_PumpEvents();
         SDL_UpdateJoysticks();
+        SDL_UpdateGamepads();
         for (int n = 0; n < 2; ++n) {
             auto& device = devices_[n];
             const bool alive = device.pad ? SDL_GamepadConnected(device.pad)

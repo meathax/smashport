@@ -26,7 +26,16 @@ struct Row {
     std::int64_t ts = 0;
     std::string pid;
     bool verified = false;   // a replay of this run was re-simulated and confirmed (server column 6)
+    // ext=2 columns (absent from older servers): the score id of a playable replay
+    // (0 = none), enemies killed and character id (-1 = the run's client did not send them).
+    std::uint64_t replay_id = 0;
+    int kills = -1, character = -1;
+    // ext=3 column (absent from older servers): build/version label the score was made on.
+    std::string version;
 };
+
+// A downloaded replay (GET /v1/replay?id=...).
+enum class ReplayFetch { None, Loading, Ready, Failed };
 
 struct Page {
     std::string board, period;
@@ -87,8 +96,19 @@ public:
     // Queue a score (persisted). Duplicate (board,name,score) in the queue is ignored.
     // `replay` (optional, at most 1 MB) is uploaded after the server accepts the score as
     // new, so the run can be verified by re-simulation. It is kept on disk until sent.
+    // `kills` and `character` (-1 = unknown) are shown next to the score on the boards.
+    // `settings` (optional, [0-9.] only, at most 256 chars) is the game's operator settings
+    // for the run, sent as c=; a Worker with a per-game "factory" rule refuses others.
     void submit(const std::string& board, const std::string& name, std::uint64_t score,
-                const std::vector<std::uint8_t>& replay = {});
+                const std::vector<std::uint8_t>& replay = {}, int kills = -1, int character = -1,
+                const std::string& settings = {});
+    // Download one stored replay by Row::replay_id (the most recent few stay in memory, the last 16 on disk).
+    void request_replay(std::uint64_t replay_id);
+    ReplayFetch replay(std::uint64_t replay_id, std::vector<std::uint8_t>* out = nullptr) const;
+    // Drops a replay from the memory and disk caches (the owner found it unplayable).
+    void forget_replay(std::uint64_t replay_id);
+    // True when this replay is already ready in memory or cached on disk (plays offline / instantly).
+    bool has_cached_replay(std::uint64_t replay_id) const;
     // Fetch a page / the local player's rank unless fresh (force skips the age check).
     void request(const std::string& board, const std::string& period, int offset, bool force = false);
     void request_rank(const std::string& board, const std::string& period, bool force = false);
@@ -107,7 +127,11 @@ public:
 private:
     struct Job { int kind = 0; std::string board, period; int offset = 0; };
     struct Cached { std::string body, etag; std::int64_t fetched = 0; std::int64_t tried = 0; };
-    struct Pending { std::string board, name; std::uint64_t score = 0; std::string replay; bool sent = false; };
+    struct Pending { std::string board, name; std::uint64_t score = 0; std::string replay; bool sent = false;
+                     int kills = -1, character = -1; std::string settings; };
+    struct Download { ReplayFetch state = ReplayFetch::None; std::vector<std::uint8_t> bytes; std::uint64_t used = 0; };
+    std::wstring download_file(std::uint64_t replay_id) const;
+    void prune_download_cache() const;
 
     void run();
     void fetch(const Job& job);
@@ -120,6 +144,7 @@ private:
              const std::string& etag, std::string& out_body, std::string& out_etag,
              const wchar_t* content_type = L"application/x-www-form-urlencoded");
     void upload_replay();
+    void download_replay(std::uint64_t replay_id);
     std::wstring replay_file(const std::string& hash) const;
 
     Config config_;
@@ -131,6 +156,9 @@ private:
     std::map<std::string, Cached> cache_;
     std::map<std::string, bool> inflight_;
     std::vector<Pending> pending_;
+    std::map<std::uint64_t, Download> downloads_;
+    std::deque<std::uint64_t> replay_jobs_;
+    std::uint64_t download_clock_ = 0;
     std::vector<Submitted> submitted_;
     std::string error_;
     std::int64_t retry_at_ = 0;

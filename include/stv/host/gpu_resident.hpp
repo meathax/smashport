@@ -24,21 +24,37 @@ public:
  // Uncapped smooth motion for the next update_arcade: per-pixel object tags
  // (1 + slot, 0 = background) and the page without world sprites, both laid
  // out like its indices, plus 4 floats of motion per tag (Machine::presentation_motion;
- // index 0 unused).
+ // index 0 unused) and optional 4 floats of extended motion per tag
+ // (Machine::presentation_motion_ext: {err_x, err_y, draw_order, flags}).
  // Empty spans turn the layer off.
+ static constexpr size_t kMotionTagCapacity = 436;
  void set_motion_layer(std::span<const uint16_t> tags,std::span<const uint16_t> background,
-                       std::span<const float> motion);
+                       std::span<const float> motion,std::span<const float> motion_ext={});
+ // GPU-native game-show canvas (547x256 or 410x256 colour-keyed B8G8R8A8, uploaded
+ // only when `serial` changes) and sub-pixel aim crosshairs, composited directly
+ // on the GPU without touching the 4K GDI overlay.
+ struct CrosshairGpu {
+  float cx{}, cy{};
+  uint8_t style{};
+  bool flash{};
+  bool active{};
+ };
+ void set_show_layer(std::span<const uint32_t> pixels,int width,int height,uint64_t serial);
+ void set_crosshairs(const CrosshairGpu (&crosshairs)[2]);
  // 1 - phase of the current video frame (0 = its newest picture is due);
  // negative shows the newest picture exactly (paused, menus).
  void set_motion_lag(float lag);
  // base_w/base_h: the unzoomed destination size (zoom punch); 0 uses w/h.
- bool draw(void* window,int cw,int ch,int x,int y,int w,int h,const PcSettings&,bool overlay=false,bool one_shot=false,float camera_dx=0,float camera_dy=0,int base_w=0,int base_h=0);
+ // zoom: smooth sub-pixel shader zoom factor (0 = none), avoids integer viewport snapping.
+ bool draw(void* window,int cw,int ch,int x,int y,int w,int h,const PcSettings&,bool overlay=false,bool one_shot=false,float camera_dx=0,float camera_dy=0,int base_w=0,int base_h=0,float zoom=0.f,bool pan_active=false);
+ void flush(); // submit pending GPU draw work early before a precision VRR present deadline
  bool device_lost() const;
  bool recover(bool dxr);
  void* overlay_dc();
  // Main menu: draw the live procedural arena instead of the game image.
  // scale is the adaptive internal resolution fraction (of <=1080 lines).
- void set_menu_scene(bool on,float seconds,float scale,bool calm);
+ // static_poster: low-end mode, show the menu-poster image instead of the 3D booth.
+ void set_menu_scene(bool on,float seconds,float scale,bool calm,bool static_poster=false);
  // Whole-frame brightness applied after the overlay (1 = unchanged, 0 = black).
  void set_fade(float level);
  // Opacity of the GDI overlay (menus, HUD text, toasts); 1 = as drawn.
@@ -57,7 +73,7 @@ public:
  static constexpr unsigned kReplaySlots=240;
  struct ReplayView{bool on=false;uint64_t a=0,b=0;float mix=0,u0=0,v0=0,u1=1,v1=1;
   int x=0,y=0,w=0,h=0;float open=0,dim=0,slow=0,seconds=0;bool calm=false;bool clip=false;
-  float flash=0,chroma=0;};
+  float flash=0,chroma=0,burst=0,pulse=0;};
  void replay_record(bool on,uint64_t tag); // keep the frame composed for `tag` on the next draw
  uint64_t replay_oldest() const;            // oldest kept tag (0 = none)
  uint64_t replay_newest() const;            // newest kept tag (0 = none)
@@ -79,11 +95,15 @@ public:
  std::string exclusive_json() const; // diagnostic: exclusive fullscreen requests/entries/last error
  uint64_t present_retries() const; // nonblocking Presents refused as still drawing (benchmark diagnostic)
  bool present_tearing() const;
+ bool last_present_occluded() const; // last Present returned DXGI_STATUS_OCCLUDED
+ // Hardware display flip timestamp from IDXGISwapChain::GetFrameStatistics (QPC ticks).
+ bool frame_statistics(uint64_t& sync_refresh_count, uint64_t& sync_qpc_time) const;
  // Frame-latency waitable object: false while the display still owns every
  // queued frame, so the host waits instead of drawing or presenting.
  bool present_ready() const;
  void* present_wait_handle() const;   // null when the swap chain has no waitable object
  bool wait_present(unsigned timeout_ms); // blocking display wait (pacing); true when a frame can be shown
+ bool wait_present_until(void* high_res_timer, double timeout_seconds); // sub-ms display wait bounded by timer & window input
  void set_present_pacing(bool on);    // interactive play; automation presents unthrottled
  std::string present_path_json() const; // tearing / flip / waitable pacing diagnostics
  std::string pass_timing_json() const; // STV_PASS_TIMING only: per-pass compose GPU ms [mean, max, last]

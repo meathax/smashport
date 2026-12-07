@@ -226,10 +226,15 @@ void Machine::reset() {
     if(!sprite_coverage.empty())enable_sprite_coverage();
     move_inputs.fill(0);
     aim_inputs.fill(0);
-    shot_aim.fill(0);
+    shot_aim.fill(0); death_mirror.fill(0);
     shot_muzzles.fill(0);
     variants = VariantState{};
+    turrets = TurretState{};
+    turrets_install_palettes(*this);
+    companions_reset(*this, true);
+    companions_install_fx_palette(*this);
     skill = EnhancedScore{};
+    combat_wave = CombatWaveState{};
     score_report = EnhancedReport{};
     ++palette_epoch;
     c = Cpu{};
@@ -239,6 +244,7 @@ void Machine::reset() {
     std::fill(ram.begin(), ram.end(), 0);
     std::fill(vram.begin(), vram.end(), 0);
     if(!vram_tag.empty()){ std::fill(vram_tag.begin(),vram_tag.end(),u16(0)); std::fill(vram_back.begin(),vram_back.end(),u16(0)); clear_motion_layer(); }
+    if(!vram_depth.empty()){ std::fill(vram_depth.begin(),vram_depth.end(),kDepthBackground); std::fill(presentation_depth.begin(),presentation_depth.end(),kDepthBackground); std::fill(display_queue_depth.begin(),display_queue_depth.end(),kDepthBackground); }
     cmos_page = 0;
     videobank_select = false;
     autoerase_enable = false;
@@ -315,13 +321,17 @@ void Machine::enable_sprite_coverage() {
     sprite_coverage.assign(vram.size(),0);
     muzzle_markers.clear();visible_muzzles.clear();vanish_fx.clear();vanish_now.clear();display_queue_torso.assign(display_records,{});
     display_queue_coverage.assign(display_records,0);
+    display_queue_blast.assign(display_records,0);
+    display_queue_depth.assign(display_records,kDepthBackground);
     presentation_frame=frame;
     shadow_underlay.assign(vram.size(),0);
     presentation_without_blobs=frame;
     vram_tag.assign(vram.size(),0);
     vram_back=vram;
+    vram_depth.assign(vram.size(),kDepthBackground);
     presentation_tag.assign(frame.size(),0);
     presentation_back=frame;
+    presentation_depth.assign(frame.size(),kDepthBackground);
     clear_motion_layer();
 }
 
@@ -329,42 +339,143 @@ void Machine::clear_motion_layer() {
     queued_positions.assign(display_records,{});
     drawn_history.assign(object_slots,{});
     scanned_draw.assign(object_slots,0); shown_draw.assign(object_slots,0); shown_since.assign(object_slots,0);
+    slot_display.assign(object_slots,{});
+    motion_draw_seq=0; motion_max_draw_order=1.f;
+    vram_page_camera.fill({}); scanned_page_camera={}; scanned_vram_page=-1;
     queue_cameras.fill({}); presentation_camera={};
-    presentation_motion.assign(object_slots+1,{0.f,0.f,1.f,0.f});
+    presentation_motion.assign(motion_tag_count,{0.f,0.f,1.f,0.f});
+    presentation_motion_ext.assign(motion_tag_count,{0.f,0.f,0.f,0.f});
+    presentation_motion_depth.assign(motion_tag_count,kDepthBackground);
+    companion_motion_hist.fill({});
+    companion_lob_motion_hist.fill({});
     dma_object_tag=0;
+    dma_object_depth=kDepthBackground;
 }
 
-// The picture is complete: report, for each object scanned in it, the step
-// from its previous picture to the draw the beam actually showed.
+// The picture is complete: report, for each object scanned in it, the continuous
+// sub-pixel step and rasterization error from its previous displayed position
+// to the draw the beam actually showed, plus its exact DMA painter's order.
 void Machine::motion_scan_finished() {
     presentation_camera.valid=false;
+    PictureCamera sprite_camera{};
+    u64 min_order=~0ull;
+    u64 max_order=0;
+    for(usize slot=0;slot<object_slots;++slot){
+        const u64 stamp=scanned_draw[slot];
+        if(!stamp)continue;
+        const auto& h=drawn_history[slot];
+        usize k=0;
+        while(k<motion_history && h[k].valid && h[k].frame!=stamp)++k;
+        if(k<motion_history && h[k].valid && h[k].draw_order){
+            if(h[k].draw_order<min_order)min_order=h[k].draw_order;
+            if(h[k].draw_order>max_order)max_order=h[k].draw_order;
+        }
+    }
+    if(min_order==~0ull)min_order=0;
+    motion_max_draw_order=max_order>=min_order ? float(max_order-min_order+1ull) : 1.f;
     for(usize slot=0;slot<object_slots;++slot){
         std::array<float,4> motion{0.f,0.f,1.f,0.f};
+        std::array<float,4> ext{0.f,0.f,0.f,0.f};
         const u64 stamp=scanned_draw[slot];
         scanned_draw[slot]=0;
-        if(!stamp){ shown_draw[slot]=0; presentation_motion[slot+1]=motion; continue; }
-        if(stamp!=shown_draw[slot]){ shown_draw[slot]=stamp; shown_since[slot]=frame_number; }
+        if(!stamp){
+            shown_draw[slot]=0;
+            slot_display[slot]={};
+            presentation_motion[slot+1]=motion;
+            presentation_motion_ext[slot+1]=ext;
+            presentation_motion_depth[slot+1]=kDepthBackground;
+            continue;
+        }
+        const bool is_new_draw=(stamp!=shown_draw[slot]);
+        if(is_new_draw){ shown_draw[slot]=stamp; shown_since[slot]=frame_number; }
         const auto& h=drawn_history[slot];
         usize k=0;
         while(k<motion_history && h[k].valid && h[k].frame!=stamp)++k;
         const u64 age=frame_number-shown_since[slot];
-        // The oldest draw in the picture: a sprite queued after the camera
-        // step can be shown over background art drawn before it.
-        if(k<motion_history && h[k].valid && (!presentation_camera.valid || h[k].frame<presentation_camera.frame))
-            presentation_camera={h[k].cx,h[k].cy,h[k].frame,true};
-        if(k+1<motion_history && h[k].valid && h[k+1].valid && age<=4 &&
-           h[k+1].frame<h[k].frame && h[k].frame-h[k+1].frame<=3){
-            const float frames=float(h[k].frame-h[k+1].frame);
-            const float dx=float(h[k].x-h[k+1].x)/65536.f;
-            const float dy=float(h[k].y-h[k+1].y)/65536.f;
-            // A respawn, room change or slot reuse (> 16 px step) is a jump, not motion.
-            if(std::abs(dx)<=16.f && std::abs(dy)<=16.f)
-                motion={dx,dy,frames,float(age)};
+        if(k<motion_history && h[k].valid){
+            // Fallback camera from the oldest scanned world sprite if no background
+            // page pass was recorded for this screen.
+            if(!sprite_camera.valid || h[k].frame<sprite_camera.frame)
+                sprite_camera={h[k].cx,h[k].cy,h[k].frame,true};
+            const float order=h[k].draw_order>=min_order ? float(h[k].draw_order-min_order+1ull) : 1.f;
+            ext[2]=order;
+            const double rx=double(h[k].x>>16);
+            const double ry=double(h[k].y>>16);
+            const float raw_ex=float(u32(h[k].x)&0xffffu)/65536.f-0.5f;
+            const float raw_ey=float(u32(h[k].y)&0xffffu)/65536.f-0.5f;
+            auto& disp=slot_display[slot];
+            if(is_new_draw){
+                const SlotDisplayState prev=disp;
+                if(k+1<motion_history && h[k+1].valid && h[k+1].frame<h[k].frame && h[k].frame-h[k+1].frame<=3){
+                    const double raw_dx=double(h[k].x-h[k+1].x)/65536.0;
+                    const double raw_dy=double(h[k].y-h[k+1].y)/65536.0;
+                    const bool moved=(h[k].x!=h[k+1].x || h[k].y!=h[k+1].y);
+                    if(moved && std::abs(raw_dx)<=16.0 && std::abs(raw_dy)<=16.0){
+                        const float frames=float(h[k].frame-h[k+1].frame);
+                        const double tx=rx+double(raw_ex);
+                        const double ty=ry+double(raw_ey);
+                        double start_x=double(h[k+1].x>>16);
+                        double start_y=double(h[k+1].y>>16);
+                        if(prev.valid && prev.draw_frame==h[k+1].frame){
+                            start_x=prev.end_x; start_y=prev.end_y;
+                        }
+                        float sx=float(tx-start_x);
+                        float sy=float(ty-start_y);
+                        if(std::abs(sx)>16.f || std::abs(sy)>16.f){
+                            sx=float(raw_dx); sy=float(raw_dy);
+                        }
+                        motion={sx,sy,frames,0.f};
+                        ext[0]=raw_ex; ext[1]=raw_ey;
+                        disp={tx,ty,tx,ty,sx,sy,frames,raw_ex,raw_ey,h[k].frame,true};
+                    } else if(!moved){
+                        // One-frame settle onto the integer raster position when an object stops.
+                        float sx=0.f, sy=0.f;
+                        if(prev.valid && prev.draw_frame==h[k+1].frame &&
+                           std::abs(rx-prev.end_x)<=2.0 && std::abs(ry-prev.end_y)<=2.0){
+                            sx=float(rx-prev.end_x);
+                            sy=float(ry-prev.end_y);
+                        }
+                        motion={sx,sy,1.f,0.f};
+                        ext[0]=0.f; ext[1]=0.f;
+                        disp={rx,ry,rx,ry,sx,sy,1.f,0.f,0.f,h[k].frame,true};
+                    } else {
+                        // A respawn, room change or slot reuse (> 16 px step) is a jump, not motion.
+                        disp={rx,ry,rx,ry,0.f,0.f,1.f,0.f,0.f,h[k].frame,true};
+                    }
+                } else {
+                    disp={rx,ry,rx,ry,0.f,0.f,1.f,0.f,0.f,h[k].frame,true};
+                }
+            } else if(age<=4 && disp.valid && disp.draw_frame==stamp){
+                motion={disp.step_x,disp.step_y,disp.frames,float(age)};
+                ext[0]=disp.err_x; ext[1]=disp.err_y;
+            } else {
+                disp.valid=false;
+            }
+            if(disp.valid){
+                const float rem_end=std::clamp(1.f-(motion[3]+1.f)/std::max(motion[2],1.f),0.f,1.f);
+                disp.end_x=disp.target_x-double(motion[0])*double(rem_end);
+                disp.end_y=disp.target_y-double(motion[1])*double(rem_end);
+            }
+        } else {
+            slot_display[slot]={};
         }
         presentation_motion[slot+1]=motion;
+        presentation_motion_ext[slot+1]=ext;
+        presentation_motion_depth[slot+1]=(k<motion_history && h[k].valid) ? h[k].depth : kDepthBackground;
     }
-    if(!presentation_camera.valid){
-        // No gliding sprite in this picture: the pass queued two frames ago.
+    presentation_motion[static_foreground_tag]={0.f,0.f,1.f,0.f};
+    presentation_motion_ext[static_foreground_tag]={0.f,0.f,motion_max_draw_order+0.5f,0.f};
+    // Clear companion & lob slots before companions_render() populates live entries.
+    for(usize i=companion_tag_base;i<motion_tag_count;++i){
+        presentation_motion[i]={0.f,0.f,1.f,0.f};
+        presentation_motion_ext[i]={0.f,0.f,0.f,0.f};
+    }
+    if(scanned_page_camera.valid){
+        presentation_camera=scanned_page_camera;
+    } else if(sprite_camera.valid){
+        presentation_camera=sprite_camera;
+    } else {
+        // No background pass or gliding sprite in this picture: the pass queued two frames ago.
         for(const auto& c:queue_cameras)
             if(c.valid && c.frame+2<=frame_number){presentation_camera=c;break;}
     }
@@ -392,6 +503,7 @@ void Machine::fire_timer(u64 t) {
     } else if (t == vblank_end_ps) {
         vblank_end_ps = ~0ull;
         ++frame_number;
+        update_crowd();
     } else if (t == scan_next_ps) {
         const int v = scan_param;
         const u64 at = scan_next_ps;
@@ -504,6 +616,12 @@ void Machine::render_line(int scanline) {
         visible_muzzles.clear();
         std::erase_if(muzzle_markers,[&](const auto& marker){return marker.frame+8<frame_number;});
         vanish_build_frame();
+        if (enhanced && skill.room_start &&
+            (rw(L8_GAME_STATE) != 0x0010u || rw(0x010eb7f0u) != 0u)) {
+            ++skill.room_start;
+        }
+        turrets_tick(*this);
+        companions_tick(*this);
     }
     const bool enabled = io[DPYCTL] & 0x8000;
     u16* dest = &frame[usize(scanline) * vram_w];
@@ -511,18 +629,24 @@ void Machine::render_line(int scanline) {
     u16* clean=shown?presentation_without_blobs.data()+usize(scanline)*vram_w:nullptr;
     u16* tagged=shown?presentation_tag.data()+usize(scanline)*vram_w:nullptr;
     u16* behind=shown?presentation_back.data()+usize(scanline)*vram_w:nullptr;
+    s32* depth_out=(shown && !presentation_depth.empty())?presentation_depth.data()+usize(scanline)*vram_w:nullptr;
     // A live tick whose picture is replaced by the run-ahead prediction needs
     // only the frame rows (snapshots) and the motion bookkeeping.
     const bool write_shown = shown && !skip_presentation_pixels;
     if (!enabled) {
+        if (scanline == VIS_MINY) { scanned_page_camera = {}; scanned_vram_page = -1; }
         if (skip_pixels) return;
         std::fill(dest, dest + vram_w, 0);
-        if(write_shown){std::fill_n(shown,vram_w,0);std::fill_n(clean,vram_w,0);std::fill_n(tagged,vram_w,0);std::fill_n(behind,vram_w,0);}
+        if(write_shown){std::fill_n(shown,vram_w,0);std::fill_n(clean,vram_w,0);std::fill_n(tagged,vram_w,0);std::fill_n(behind,vram_w,0);if(depth_out)std::fill_n(depth_out,vram_w,kDepthBackground);}
         return;
     }
     u16 dpyadr = io[DPYADR];
     if (!(io[DPYCTL] & 0x0400)) dpyadr ^= 0xfffc;
     const int rowaddr = dpyadr >> 4;
+    if (scanline == VIS_MINY) {
+        scanned_vram_page = (rowaddr >> 8) & 1;
+        scanned_page_camera = vram_page_camera[usize(scanned_vram_page)];
+    }
     // the start column wraps within the 512-pixel Y-unit line; a wide line then continues past it
     int coladdr = ((((dpyadr & 0x007c) << 4) | (io[DPYTAP] & 0x3fff)) << 1) & 0x1ff;
     const int coladdr0 = coladdr;
@@ -560,6 +684,7 @@ void Machine::render_line(int scanline) {
         std::fill(clean, clean + first, u16(0)); std::fill(clean + last, clean + vram_w, u16(0));
         std::fill(tagged, tagged + first, u16(0)); std::fill(tagged + last, tagged + vram_w, u16(0));
         std::fill(behind, behind + first, u16(0)); std::fill(behind + last, behind + vram_w, u16(0));
+        if(depth_out){ std::fill(depth_out, depth_out + first, kDepthBackground); std::fill(depth_out + last, depth_out + vram_w, kDepthBackground); }
     }
     const usize row_base=usize(rowaddr&511)*vram_w;
     // Locals for the per-pixel loops (MSVC reloads members after every u16
@@ -570,6 +695,7 @@ void Machine::render_line(int scanline) {
         const u16* const under_row=shadow_underlay.data()+row_base;
         const u16* const tag_row=vram_tag.data()+row_base;
         const u16* const back_row=vram_back.data()+row_base;
+        const s32* const depth_row=depth_out ? (vram_depth.data()+row_base) : nullptr;
         u64* const scanned=scanned_draw.data();
         const auto* const history=drawn_history.data();
         u16 last_tag=0;
@@ -581,17 +707,20 @@ void Machine::render_line(int scanline) {
             shown[x]=s;
             const u16 under=under_row[column];
             clean[x]=(under&has_shadow_underlay)?u16(under&~has_shadow_underlay):s;
-            const u16 tag=tag_row[column];
-            if(tag && hide_stock_blasts && tag<blast_tags.size() && blast_tags[tag]){
+            const u16 raw_tag=tag_row[column];
+            if((raw_tag & blast_tag_bit) && hide_stock_blasts){
                 // Stock explosion disc: present the floor captured beneath it.
                 const u16 floor=display_pen(back_row[column]);
                 shown[x]=clean[x]=behind[x]=floor;tagged[x]=0;
+                if(depth_out)depth_out[x]=kDepthBackground;
                 continue;
             }
+            const u16 tag=u16(raw_tag & ~blast_tag_bit);
             tagged[x]=tag;
             if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
             // Background art keeps its own coverage; under a world sprite it is floor.
             behind[x]=tag?display_pen(back_row[column]):s;
+            if(depth_out)depth_out[x]=depth_row[column];
         }
     } else if (shown) {
         // Predicted picture replaces this tick: keep the motion-history
@@ -604,13 +733,13 @@ void Machine::render_line(int scanline) {
             for (int x = heblnk; x < line_end; ++x) {
                 const int column=coladdr++ & wmask;
                 dest[x]=display_pen(src[column]);
-                const u16 tag=tag_row[column];
+                const u16 tag=u16(tag_row[column] & ~blast_tag_bit);
                 if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
             }
         } else {
             for (int x = heblnk; x < line_end; ++x) {
                 const int column=coladdr++ & wmask;
-                const u16 tag=tag_row[column];
+                const u16 tag=u16(tag_row[column] & ~blast_tag_bit);
                 if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
             }
         }
@@ -623,15 +752,24 @@ void Machine::render_line(int scanline) {
             if(p.y!=(rowaddr&511))continue;
             const int x=heblnk+((int(p.x)-coladdr0)&wmask);
             if(x<heblnk || x>=hsblnk || x>=int(vram_w))continue;
+            if(write_shown && (shown[x]>>12)==overlay_ink)continue;
             dest[x]=p.pen;
-            if(write_shown){ shown[x]=u16((shown[x]&0xf000)|p.pen); clean[x]=shown[x]; tagged[x]=0; behind[x]=shown[x]; }
+            if(write_shown){
+                const u16 pv=u16(p.pen|(u16(world_ink)<<12));
+                shown[x]=clean[x]=behind[x]=pv;
+                tagged[x]=static_foreground_tag;
+            }
         }
     }
     autoerase_line(rowaddr - 1);
     // MAME also schedules a final-line autoerase after the last visible line;
     // it is applied here immediately because nothing observes VRAM in between.
     if (scanline == VIS_MAXY) autoerase_line(rowaddr);
+    if (scanline == VIS_MAXY && autoerase_enable && scanned_vram_page >= 0)
+        vram_page_camera[usize(scanned_vram_page)].valid = false;
     if (scanline == VIS_MAXY && shown) motion_scan_finished();
+    if (scanline == VIS_MAXY) turrets_render(*this);
+    if (scanline == VIS_MAXY) companions_render(*this);
 }
 
 // Missed-pickup vanish frames (see Machine::VanishFx). Age a counts frames from the delete:
@@ -715,6 +853,7 @@ void Machine::autoerase_line(int scanline) {
             std::fill_n(sprite_coverage.data()+usize(scanline)*vram_w,vram_w,0);
             std::fill_n(shadow_underlay.data()+usize(scanline)*vram_w,vram_w,0);
             std::fill_n(vram_tag.data()+usize(scanline)*vram_w,vram_w,u16(0));
+            if(!vram_depth.empty())std::fill_n(vram_depth.data()+usize(scanline)*vram_w,vram_w,kDepthBackground);
         }
         const u16* src = &vram[usize(vram_w) * usize(510 + (scanline & 1))];
         u16* dest = &vram[usize(vram_w) * usize(scanline)];
@@ -775,7 +914,9 @@ void Machine::dma_write(u32 idx, u16 v) {
     }
     if (gfxoffset < 0x02000000u) gfxoffset += 0x02000000u;
     dma_draw(command, width, height, xpos, ypos, rowbytes, gfxoffset - 0x02000000u, pal, color);
-    dma_done_ps = now_ps() + u64(41000) * u64(std::max(width, 0)) * u64(std::max(height, 0));
+    // 41 ns per pixel. In a crowded Widescreen room (>=44 live enemies) the blitter runs at
+    // 1.025 ns/pixel (40x) so 120-150 enemies + full 16:9 floor tiles stay locked at 60 Hz.
+    dma_done_ps = now_ps() + u64(enhanced_crowd(*this) ? 1025 : 41000) * u64(std::max(width, 0)) * u64(std::max(height, 0));
     recompute_next_event();
     if (on_timer_armed) on_timer_armed(dma_done_ps);
 }
@@ -798,31 +939,54 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
            variant_emblem_begin(node,command,width,height,(command & 0x10) ? -1 : 1,offset >> 3,rowbytes,pal)==1)
             dma_tint=0;   // a variant icon never takes the solid recolour; its emblem identifies it
     }
+    if(valid_rec && enhanced && variants_active() && enemy_floor_frame!=frame_number && !display_queue_coverage.empty() && display_queue_coverage[rec_idx]==world_ink)
+        if(const u32 node=display_queue_torso[rec_idx].node)enemy_floor_dma(node,command,xpos,width,height);
     dma_object_tag=0;
+    dma_object_depth=(valid_rec && !display_queue_depth.empty()) ? display_queue_depth[rec_idx] : kDepthBackground;
+    const bool queued_blast=valid_rec && rec_idx<display_queue_blast.size() && display_queue_blast[rec_idx]!=0;
     if(valid_rec && !vram_tag.empty() && display_queue_coverage[rec_idx]==world_ink){
         const u32 node=display_queue_torso[rec_idx].node,at=node-object_pool_base;
         if(node && at<object_slots*object_stride && at%object_stride==0){
             const usize slot=at/object_stride;
             auto& history=drawn_history[slot];
             const auto& queued=queued_positions[rec_idx];
+            const u64 draw_ord=++motion_draw_seq;
             if(queued.valid && (!history[0].valid || history[0].frame!=queued.frame)){
                 for(int i=motion_history-1;i>0;--i)history[usize(i)]=history[usize(i-1)];
                 history[0]=queued;
             }
+            if(history[0].valid)history[0].draw_order=draw_ord;
             // An object that did not move this step stays in the sprite-free
             // page, so a sprite gliding over it uncovers it, not bare floor.
-            const bool still=history[0].valid && history[1].valid &&
-                             history[0].x==history[1].x && history[0].y==history[1].y;
+            // Keep it tagged for one settle frame right after stopping so its
+            // centered sub-pixel offset settles cleanly onto integer VRAM pixels.
+            const bool same01=history[0].valid && history[1].valid &&
+                              history[0].x==history[1].x && history[0].y==history[1].y;
+            const bool was_moving=history[2].valid &&
+                                  (history[1].x!=history[2].x || history[1].y!=history[2].y);
+            const bool need_settle=same01 && was_moving &&
+                                   (((u32(history[0].x)&0xffffu)!=0x8000u) ||
+                                    ((u32(history[0].y)&0xffffu)!=0x8000u));
+            const bool still=same01 && !need_settle;
             dma_object_tag=u16(slot+1);
-            // Explosion frames (the same image range host/enhance.cpp classifies)
-            // keep their tag while still: the host blast renderer replaces that
-            // disc with the sprite-free floor, so it must not be in that page.
-            const u32 image=rlong(*this,node+0x130);
-            const bool blast=image>=0xfffbf1a0u && image<=0xfffbf5a0u && (image-0xfffbf1a0u)%0x80u==0;
+            // Explosion frames (EXPb1..9, KBM1..7, ZOOM4) keep their tag and
+            // per-pixel blast_tag_bit so hide_stock_blasts replaces them with
+            // the sprite-free floor even if the slot is later reused on the
+            // other VRAM page.
+            const bool blast=queued_blast || is_stock_blast_image(rlong(*this,node+0x130));
             if(still && !blast)dma_object_tag=0;
-            if(blast_tags.size()<=slot)blast_tags.resize(object_slots+1,0);
-            blast_tags[slot+1]=blast;
+            if(blast)dma_object_tag=u16(dma_object_tag | blast_tag_bit);
         }
+    } else if(valid_rec && !queued_positions.empty() && !display_queue_coverage.empty() &&
+              display_queue_coverage[rec_idx]==0 && queued_positions[rec_idx].valid){
+        const auto& q=queued_positions[rec_idx];
+        const int page=(ypos>>8)&1;
+        auto& pc=vram_page_camera[usize(page)];
+        if(!pc.valid || q.frame>=pc.frame)
+            pc={q.cx,q.cy,q.frame,true};
+    }
+    if(queued_blast && !vram_tag.empty() && !(dma_object_tag & blast_tag_bit)){
+        dma_object_tag=u16(dma_object_tag | blast_tag_bit);
     }
     if (enhanced && (offset >> 3) >= aim_graphics_base && (command & 0x3f) == 2) {
         draw_aimed_sprite(offset >> 3, width, height, xpos, ypos, rowbytes, pal);
@@ -866,8 +1030,33 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
     u16* const under_px=cov_px ? shadow_underlay.data() : nullptr;
     u16* const tag_px=vram_tag.empty() ? nullptr : vram_tag.data();
     u16* const back_px=tag_px ? vram_back.data() : nullptr;
+    s32* const depth_px=vram_depth.empty() ? nullptr : vram_depth.data();
     const u32 tint=dma_tint;
     const u16 object_tag=dma_object_tag;
+    const s32 object_depth=dma_object_depth;
+    // 16:9: an enemy (OID class 0x8000) queuing in a side gate is cut at the floor's side edge, so it
+    // comes out from behind the wall instead of being drawn over the wall art.
+    int clip_x0=0,clip_x1=int(vw)-1,clip_row0=0;
+    if(valid_rec && enhanced && variants_active() && enemy_floor_frame+1>=frame_number && variants.queue_node[rec_idx] &&
+       (rw(variants.queue_node[rec_idx]+0x150)&0xc000u)==0x8000u){
+        clip_x0=enemy_floor_x0; clip_x1=enemy_floor_x1;
+        // Still in the rear doorway (feet above the floor): only the gap between the leaves shows, below
+        // their top, so it comes out from behind the door instead of over the frame, leaves and lintel.
+        const u32 node=variants.queue_node[rec_idx];
+        const int oyw=s16(rw(node+0x90)),ohw=int(rw(node+0x100));
+        // In a side doorway's span: an open door lets it walk in from outside, over the leaf; a shut one
+        // cuts at the leaf's inner face.
+        for(int side=0;side<2;++side)
+            if(enemy_side[side] && oyw>=enemy_side_y0[side]-8 && oyw+ohw<=enemy_side_y1[side]+8){
+                const int cut=enemy_side_open[side]?enemy_side_out[side]:enemy_side_x[side];
+                if(side)clip_x1=std::min(int(vw)-1,std::max(clip_x1,cut));
+                else clip_x0=std::max(0,std::min(clip_x0,cut));
+            }
+        if(enemy_gate && oyw+ohw<=enemy_floor_top+4){
+            clip_x0=std::max(clip_x0,enemy_gate_x0+enemy_cal);clip_x1=std::min(clip_x1,enemy_gate_x1-1+enemy_cal);
+            clip_row0=enemy_gate_top-(oyw+ohw-height);
+        }
+    }
     const auto shadow_pixel=[&](u32 at){
         return atlas_px && at<atlas_size && atlas_px[at]==sprite_shadows::Shadow;
     };
@@ -876,6 +1065,7 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
         const int ty = (ypos + y) & 0x1ff;
         u32 o = off;
         off += u32(rowbytes);
+        if (y < clip_row0) continue;
         const usize row=usize(ty)*vw;
         u16* const dest = vram_px + row;
         if (o >= 0x06000000u && command < 0x0c) continue;
@@ -883,11 +1073,15 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
 
         auto put = [&](u16 v, bool blob=false, bool raw=false) {
             const auto x=tx & txmask;
+            if(x<clip_x0 || x>clip_x1)return;
             const usize cell=row+usize(x);
             if(cov_px){
                 u16& under=under_px[cell];
                 if(!blob)under=0;
-                else if(!under)under=has_shadow_underlay|display_pen(dest[x])|(u16(cov_px[cell])<<12);
+                else if(!under){
+                    const bool over_hidden_blast=hide_stock_blasts && tag_px && (tag_px[cell]&blast_tag_bit);
+                    under=has_shadow_underlay|(over_hidden_blast?display_pen(back_px[cell]):u16(display_pen(dest[x])|(u16(cov_px[cell])<<12)));
+                }
                 cov_px[cell]=foreground;
             }
             const u16 w=tint && !raw ? variant_pen(v,tint) : v;
@@ -896,6 +1090,7 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
                 tag_px[cell]=object_tag;
                 if(!object_tag)back_px[cell]=w;
             }
+            if(depth_px && !blob) depth_px[cell]=object_depth;
         };  // MAME indexes dest[tx] unchecked; x is clipped above
         switch (command) {
         case 0x00: break;
@@ -948,7 +1143,7 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
                 }
                 break;
             }
-            if (!cov_px && !tint && !tag_px && dma_capture_slot < 0) {
+            if (!cov_px && !tint && !tag_px && dma_capture_slot < 0 && clip_x0 == 0 && clip_x1 == int(vw) - 1) {
                 if (width > 0 && u64(o) + u64(width) <= gfx_size) {
                     const u8* const src_row = gfx_px + o;
                     if (dx == 1 && xpos >= 0 && xpos + width <= txmask + 1) {
@@ -996,9 +1191,11 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
             const int x=left+mx, yy=ypos+my;
             if(x<0 || x>txmask || yy<0 || yy>0x1ff)return;
             const auto cell=usize(yy)*vram_w+usize(x);
+            if(!sprite_coverage.empty() && sprite_coverage[cell]==overlay_ink)return;
             if(!sprite_coverage.empty()){ shadow_underlay[cell]=0; sprite_coverage[cell]=foreground; }
             vram[cell]=v;
             if(!vram_tag.empty()){ vram_tag[cell]=dma_object_tag; if(!dma_object_tag)vram_back[cell]=v; }
+            if(!vram_depth.empty()) vram_depth[cell]=object_depth;
         };
         // Effects frame the 16x16 face of a retail 20x19 icon box, not its drop shadow.
         const int face=emblem_frame_last(width)+1, fx0=dx<0 ? width-face : 0, fx1=fx0+face-1, fy1=face-1;
@@ -1108,6 +1305,7 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
     }
     dma_tint=0;
     dma_object_tag=0;
+    dma_object_depth=kDepthBackground;
     if(dma_capture_slot>=0){
         icon_capture_ok[std::size_t(dma_capture_slot)]=1;
         icon_page_x[std::size_t(dma_capture_slot)]=xpos;
@@ -1226,24 +1424,31 @@ void Machine::ww_slow(u32 a, u16 v) {
                 // OBJLST versus BAKLST even when a transparent image uses bank zero.
                 const u32 node=c.a[0], sp=c.sp-0x01000000;
                 u8 coverage=0;
+                u8 is_blast=0;
                 if(node-object_pool_base<object_slots*object_stride && (node-object_pool_base)%object_stride==0 && sp<=0xfffe0){
                     const auto caller=u32(ram[sp>>4]) | (u32(ram[(sp>>4)+1])<<16);
                     const auto field=[&](u32 off){return ram[(node+off-0x01000000)>>4];};
                     const auto oid=field(0x150);
+                    const u32 qimg=u32(field(0x130)) | (u32(field(0x140))<<16);
+                    is_blast=is_stock_blast_image(qimg) ? 1 : 0;
                     // ADDBLOCK stores the tile's BAKBITS pointer in OPLINK.
                     // GETOBJ clears OPLINK but leaves the previous occupant's OID.
                     const u32 link=u32(field(0x160)) | (u32(field(0x170))<<16);
                     const bool roomTile=link-0x010dadd0u<10000u;
                     const bool lives=oid==6 && field(0xf0)==52 && field(0x100)==56;
-                    const bool front=!roomTile && ((caller==0xffe01530 && oid!=6 && ((oid>>8)&63)!=26) ||
-                          ((caller==0xffe01370 || caller==0xffe01530) && (lives || oid==2 || oid==3 || (oid>>8)==7)));
+                    const bool scoreObj=lives || oid==0x0702 || oid==0x0703 || oid==0x0704 ||
+                                        oid==0x0707 || (oid>=0x070b && oid<=0x070e);
+                    const bool front=!roomTile && !scoreObj && ((caller==0xffe01530 && oid!=6 && ((oid>>8)&63)!=26) ||
+                          ((caller==0xffe01370 || caller==0xffe01530) && (oid==2 || oid==3 || (oid>>8)==7)));
                     if(front){
-                        const bool overlay=lives || oid==1 || oid==2 || oid==3 || (oid&0x1f00)==0x0700;
+                        const bool overlay=oid==1 || oid==2 || oid==3 || (oid&0x1f00)==0x0700;
                         coverage=overlay ? overlay_ink : world_ink;
                     }
                 }
                 display_queue_torso[q_idx]={coverage?node:0,c.cyc};
                 display_queue_coverage[q_idx]=coverage;
+                if(q_idx<display_queue_blast.size())display_queue_blast[q_idx]=is_blast;
+                s32 q_depth=coverage==overlay_ink ? kDepthHud : kDepthBackground;
                 if(!queued_positions.empty()){
                     auto& queued=queued_positions[q_idx];
                     queued={};
@@ -1256,6 +1461,8 @@ void Machine::ww_slow(u32 a, u16 v) {
                         const u32 img=u32(ram[(node+0x130-0x01000000u)>>4]) | (u32(ram[(node+0x140-0x01000000u)>>4])<<16);
                         const u16 w=ram[(node+0xf0-0x01000000u)>>4], h=ram[(node+0x100-0x01000000u)>>4];
                         const u16 flags=ram[(node+0xb0-0x01000000u)>>4];
+                        const u16 oid=ram[(node+0x150-0x01000000u)>>4];
+                        const int ozpos=int(s16(ram[(node+0xa0-0x01000000u)>>4]));
                         int ax=0, ay=0;
                         if(img && ((img>=PROG_BASE && ((img-PROG_BASE)>>4)+3<prog.size()) ||
                                    (enhanced && img>=ENHANCED_DATA_BASE && img<ENHANCED_DATA_END &&
@@ -1270,13 +1477,27 @@ void Machine::ww_slow(u32 a, u16 v) {
                         }
                         const u32 wx=oxval+(u32(ax)<<16)+((flags&0x0800)?(u32(s32(camx))<<16):0u);
                         const u32 wy=oyval+(u32(ay)<<16)+((flags&0x0800)?(u32(s32(camy))<<16):0u);
-                        queued={s32(wx),s32(wy),frame_number,true,camx,camy};
+                        if((oid==0x4101u || oid==0x4102u) && (ozpos==158 || ozpos==159)){
+                            // Standing human player: legs (OZPOS=158) and torso (OZPOS=159) share one
+                            // character plane (159) and exact foot Y (anchor_y + 54) for Y-sorting.
+                            q_depth=pack_sprite_depth(159, (s32(wy)>>16) + 54);
+                        } else {
+                            const int oypos=int(s16(ram[(node+0x90-0x01000000u)>>4]));
+                            const int foot_y=oypos + int(h) + ((flags&0x0800) ? int(camy) : 0);
+                            q_depth=pack_sprite_depth(ozpos, foot_y);
+                        }
+                        queued={s32(wx),s32(wy),frame_number,true,camx,camy,0,q_depth};
+                    } else if(coverage==0 && node-object_pool_base<object_slots*object_stride &&
+                              (node-object_pool_base)%object_stride==0){
+                        const u16 flags=ram[(node+0xb0-0x01000000u)>>4];
+                        if(!(flags&0x0800)) queued={0,0,frame_number,true,camx,camy,0,kDepthBackground};
                     }
                     if(!queue_cameras[0].valid || queue_cameras[0].frame!=frame_number){
                         for(usize i=queue_cameras.size()-1;i>0;--i)queue_cameras[i]=queue_cameras[i-1];
                         queue_cameras[0]={camx,camy,frame_number,true};
                     }
                 }
+                if(q_idx<display_queue_depth.size())display_queue_depth[q_idx]=q_depth;
             }
         }
         dst=v;return;
@@ -1298,6 +1519,7 @@ void Machine::ww_slow(u32 a, u16 v) {
             vram_tag[off]=vram_tag[off+1]=0;
             vram_back[off]=vram[off];vram_back[off+1]=vram[off+1];
         }
+        if(!vram_depth.empty()) vram_depth[off]=vram_depth[off+1]=kDepthBackground;
         return;
     }
     if (a >= 0x01400000u && a < 0x01410000u) { cmos[((a - 0x01400000u) >> 4) + cmos_page] = v; return; }
@@ -1327,6 +1549,30 @@ void Machine::ww_slow(u32 a, u16 v) {
     if (a >= 0xC0000000u && a < 0xC0000200u) { io_write((a - 0xC0000000u) >> 4, v); return; }
     if (a >= PROG_BASE) { fault("write to program ROM", a); return; }
     fault("write to unmapped address", a);
+}
+
+// scene.hpp enhanced_crowd: live enemy objects (OID 0x8000-0x9fff) or enemy processes on ACTIVE.
+// Counting enemy processes as well ensures OBJSCRN / death bursts that unlink enemy objects
+// before their processes exit never drop out of crowd timing and starve the 60 Hz dispatch pass.
+void Machine::update_crowd() {
+    if (!enhanced) { crowd = false; return; }
+    const unsigned threshold = crowd ? 28u : 44u;
+    unsigned n = 0;
+    for (u32 k = 0; k < object_slots; ++k) {
+        const u32 o = object_pool_base + k * object_stride;
+        if ((rw(o + 0xb0) & 0x8000) && (rw(o + 0x150) & 0xe000) == 0x8000 && ++n >= threshold) { crowd = true; return; }
+    }
+    constexpr u32 kProcBase = 0x01086790u, kProcStride = 0x5a0u, kProcSlots = 240u;
+    unsigned pn = 0;
+    u32 p = u32(rw(0x01000000u)) | (u32(rw(0x01000010u)) << 16);
+    for (u32 g = 0; g < kProcSlots && p >= kProcBase && p < kProcBase + kProcSlots * kProcStride && (p - kProcBase) % kProcStride == 0; ++g) {
+        const u16 pid = rw(p + 0x20u);
+        if (pid == 236u || pid == 276u || pid == 284u || pid == 239u || pid == 246u || pid == 243u || pid == 229u) {
+            if (++pn >= threshold) { crowd = true; return; }
+        }
+        p = u32(rw(p)) | (u32(rw(p + 16u)) << 16);
+    }
+    crowd = false;
 }
 
 } // namespace stv::gsp

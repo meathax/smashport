@@ -41,13 +41,13 @@ enum class Variant : std::uint16_t {
     // Extra man (PLAYER)
     Clone, LastStand,
     FirstRecipe,          // 21: first catalogue (recipe-engine) variant
-    Count = 301
+    Count = 326
 };
 inline constexpr std::size_t kVariantCount = std::size_t(Variant::Count);
 inline constexpr std::uint16_t kLegacyVariants = 20;
 
 // crazy.md families (recipe family field).
-enum class VariantFamily : std::uint8_t { Rifle, Spread, Rocket, Pod, Lobber, Boots, Shield, Saws, Helper, ExtraMan, Smart, Shotgun, Count };
+enum class VariantFamily : std::uint8_t { Rifle, Spread, Rocket, Pod, Lobber, Boots, Shield, Saws, Helper, ExtraMan, Smart, Shotgun, Turret, Count };
 
 struct VariantInfo {
     const char* name;     // the item's one name (at most 26 characters): plate, Compendium, toast
@@ -86,6 +86,9 @@ struct VariantRecipe {
     VariantBurst emit;
     // movement, defence, lives, bombs
     std::uint8_t move, ram, reflect, rescue, clone, bombs, gap, gold;
+    // pump action (shotguns): frames between trigger pulls, and the burst off the barrel on every blast
+    std::uint8_t cool;
+    VariantBurst muzzle;
 };
 
 #include "stv/gsp/variant_catalog.inc"

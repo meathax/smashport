@@ -29,6 +29,7 @@ constexpr bool calls_match_packs() {
 }
 static_assert(calls_match_packs(), "character_calls.hpp needs one row per pack, in kPack order");
 inline bool valid(int c) { return c >= 0 && c < kCount; }
+inline const char* id(int c) { return c > 0 && c < kCount ? kPack[c - 1].id : "contestant"; }
 inline const char* name(int c) { return c > 0 && c < kCount ? kPack[c - 1].name : "THE CONTESTANT"; }
 inline const char* tagline(int c) {
     return c > 0 && c < kCount ? kPack[c - 1].tagline : "Total carnage! I love it!";
@@ -69,6 +70,16 @@ inline RomFrame rom_frame(const gsp::Machine& m, int f) {
     return r;
 }
 
+// Pack pens as staged in the player's bank. Player 1's bank (NUP1, bank 0) is shared with
+// world art: the arena floor fill is its pen 61, and the attract/game-over screens draw its
+// pen 59. Rewriting those pens recoloured the whole floor (Richard Simmons' white sneakers on
+// pen 61 turned it white). Packs keep their authored layout; these two pens move to pens 45
+// and 25, which no retail contestant frame, no pack and no world art in either player bank
+// uses (all 61 stage routes plus attract and game over sampled in both banks).
+inline constexpr std::uint8_t stage_pen(std::uint8_t pen) {
+    return pen == 61 ? std::uint8_t(45) : pen == 59 ? std::uint8_t(25) : pen;
+}
+
 // The DMA graphics with character c's frames applied (null for the retail contestant).
 // Cached per character and per ROM data revision.
 inline std::shared_ptr<const std::vector<std::uint8_t>> gfx(const gsp::Machine& m, int c) {
@@ -84,7 +95,7 @@ inline std::shared_ptr<const std::vector<std::uint8_t>> gfx(const gsp::Machine& 
         if (!r.ok) continue;   // not the retail art the edits were made for: keep retail
         for (std::uint32_t k = pk.first[f]; k < pk.first[f + 1]; ++k) {
             const int at = pk.edits[k].at, x = at % r.w, y = at / r.w;
-            (*art)[r.off + std::size_t(y) * std::size_t(r.stride) + std::size_t(x)] = pk.edits[k].pen;
+            (*art)[r.off + std::size_t(y) * std::size_t(r.stride) + std::size_t(x)] = stage_pen(pk.edits[k].pen);
         }
     }
     e = {m.static_revision, m.gfx.size(), std::move(art)};
@@ -96,9 +107,9 @@ inline std::shared_ptr<const std::vector<std::uint8_t>> gfx(const gsp::Machine& 
 inline void apply_palette(std::span<std::uint32_t> pens, int bank, int c, int p = 0) {
     if (c <= 0 || c >= kCount || bank < 0 || std::size_t(bank) + 64 > pens.size()) return;
     const Pack& pk = kPack[c - 1];
-    for (int i = 0; i < pk.pen_count; ++i) pens[std::size_t(bank) + pk.pens[i].pen] = pk.pens[i].rgb;
+    for (int i = 0; i < pk.pen_count; ++i) pens[std::size_t(bank) + stage_pen(pk.pens[i].pen)] = pk.pens[i].rgb;
     if ((p & 1) && pk.pens2)
-        for (int i = 0; i < pk.pen2_count; ++i) pens[std::size_t(bank) + pk.pens2[i].pen] = pk.pens2[i].rgb;
+        for (int i = 0; i < pk.pen2_count; ++i) pens[std::size_t(bank) + stage_pen(pk.pens2[i].pen)] = pk.pens2[i].rgb;
 }
 
 // The 64-colour retail palette of player p (NUP1 / NUP2 in the L8 program) with character c
@@ -129,6 +140,7 @@ inline int find_frame(int kind, int dir, int block, int n = 0) {
     return -1;
 }
 inline int run_steps(int dir) { int n = 0; while (find_frame(0, dir, 0, n) >= 0) ++n; return n; }
+inline int torso_steps(int dir, int block) { int n = 0; while (find_frame(2, dir, block, n) >= 0) ++n; return n; }
 // Pen 1 in a legs frame is the retail drop-shadow dither (the "blob"), not the body; torso
 // frames also use pen 1 for gun bodies, so only legs frames drop it.
 inline bool shadow_pen(int kind, std::uint8_t pen) { return (kind == 0 || kind == 1) && pen == 1; }

@@ -1,8 +1,12 @@
 // D3D12 resource/upload/readback helpers adapted from the private local
 // GDL DECOMP runtime/post/gdl_post_test.cpp snapshot in third_party/graphics.
 // Exact input hashes and upstream notices: third_party/graphics/PROVENANCE.json.
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>

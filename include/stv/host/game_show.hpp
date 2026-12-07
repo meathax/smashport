@@ -146,7 +146,21 @@ constexpr bool replay_boss_room(std::uint32_t room) {
     return room == 0x0000000au || room == 0x00010007u ||
            room == 0x00020007u || room == 0x00020015u;
 }
+constexpr bool replay_first_room(std::uint32_t room) {
+    return (room & 0xffffu) <= 1u;
+}
+constexpr bool replay_excluded_room(std::uint32_t room) {
+    return replay_boss_room(room) || replay_first_room(room);
+}
 struct Prize { float x, y; bool key; const char* name = nullptr; };   // name: what was collected (item-name label)
+struct CompanionTag {
+    int x = 0, y = 0;
+    std::uint32_t edge = 0;
+    const char* name = nullptr;
+    int character = 0;
+    int slot = -1;
+    bool standing = false;
+};
 struct Box { int x = 0, y = 0, w = 0, h = 0; bool valid = false; };
 struct Rect { int x = 0, y = 0, w = 0, h = 0; };
 
@@ -174,6 +188,8 @@ struct Frame {
     bool money = false;
     int season = 0;
     std::array<bool, 2> last_shots{}, brush{}; // last meter segment / enemy within 3 px
+    std::array<CompanionTag, 2> companions{};  // underfoot character name plates (item-name style)
+    int companion_count = 0;
 };
 
 struct Options {
@@ -473,7 +489,7 @@ public:
     // The frequency setting only scales spacing: Rarely 3x the gap and 2x every event's
     // cooldown; Frequent under half the gap and half the cooldowns. All spacing is 5x the
     // original tuning (user request 2026-11-29: call-outs were far too frequent).
-    static constexpr int kCallLife = 80, kCallGap = 1000, kCallWait = 90, kChainGap = 30;
+    static constexpr int kCallLife = 150, kCallGap = 1000, kCallWait = 90, kChainGap = 30;
     static constexpr std::array<int, 4> kGapFor{0, 3000, kCallGap, 450};
     static constexpr std::array<int, 4> kCooldownPct{0, 1000, 500, 250};
     static constexpr std::array<int, 5> kChain{6, 10, 16, 24, 36};   // Multi1..Multi5 chain lengths
@@ -510,10 +526,10 @@ public:
         const bool reported_clear = room_start_ && f.room == room_ && f.report_frame >= room_start_ &&
                                     f.report_frame <= f.frame && f.report_frame != clear_report_;
         clear_report_ = f.report_frame;
-        if (!f.live && !reported_clear) { live_ = false; age(); pending_.ev = -1; pump(f); return false; }
+        if (!f.live && !reported_clear) { live_ = false; age(); pending_.ev = -1; clear_companion_quips(); pump(f); return false; }
         const bool entered = live_ && f.room != room_;
         if (!live_ || f.room != room_) {                 // new room or re-entry: resync quietly
-            if (f.room != room_ || !room_start_) room_cleared_ = false;
+            if (f.room != room_ || !room_start_) { room_cleared_ = false; clear_companion_quips(); }
             room_ = f.room; room_kills_ = 0; room_start_ = f.frame; room_tick_ = tick_; exit_seen_ = f.exit_open;
             quiet_since_ = tick_; exit_tick_ = 0; room_death_ = survivor_said_ = linger_said_ = false;
             if (entered) say(Ev::RoomEntry, -1);
@@ -609,9 +625,15 @@ public:
             if (!room_death_ && room_kills_ >= 40) say(Ev::FlawlessClear, -1, wait);
             if (room_kills_ >= 150) say(Ev::CarnageClear, -1, wait);
             else if (tick_ - room_tick_ < 20 * 60 && room_kills_ >= 20) say(Ev::SpeedClear, -1, wait);
+            // Arm post-room companion catchphrases (waits if slo-mo replay holds the show).
+            comp_post_armed_ = true;
+            comp_stage_ = 0;
+            comp_delay_ = 36;
+            comp_next_slot_ = int(next() & 1u);
         }
         exit_seen_ = f.exit_open;
         age();
+        step_companion_quips(f);
         for (int p = 0; p < 2; ++p) {
             const auto& cb = combo_[std::size_t(p)];
             if (cb.final_age == 0 && cb.final >= 50) say(Ev::StreakEnd, p);
@@ -622,7 +644,15 @@ public:
 
     // Room-clear replay hold: the game is paused, confetti keeps flying on host
     // time (hold_tick at 60 Hz) and the banner/call-outs wait until release.
-    void hold(bool on) { holding_ = on; }
+    void hold(bool on) {
+        if (on) comp_had_hold_ = true;
+        else if (holding_ && comp_post_armed_) {
+            // Replay just finished: let standing companions chime in right away!
+            comp_stage_ = 0;
+            comp_delay_ = 16;
+        }
+        holding_ = on;
+    }
     bool holding() const { return holding_; }
     void hold_tick() { ++tick_; age(); }
 
@@ -631,8 +661,8 @@ public:
         for (const auto& b : bits_) draw_bit(c, b, cx, cy);
         if (holding_) return;
         if (o.popups) for (int p = 0; p < 2; ++p) draw_combo(c, f, p, o);   // no floating score numbers
-        draw_extras(c, f, o);
         draw_call(c, f, o);
+        draw_companion_quips(c, f, o);
         if (o.item_names) draw_names(c, f, o, cx, cy);
         if (banner_ >= 0) draw_banner(c, f, o);
     }
@@ -658,6 +688,17 @@ public:
     // The call-out on screen (nullptr when silent) and the event behind it.
     const char* callout() const { return call_.ev >= 0 ? call_.text : nullptr; }
     int callout_event() const { return call_.ev; }
+    // Active companion post-room catchphrase bubbles (tests / diagnostics).
+    const char* companion_quip(int slot) const {
+        if (slot < 0 || slot >= 2) return nullptr;
+        const auto& q = comp_quips_[std::size_t(slot)];
+        return q.text && q.age < q.life ? q.text : nullptr;
+    }
+    int companion_quips_live() const {
+        int n = 0;
+        for (const auto& q : comp_quips_) if (q.text && q.age < q.life) ++n;
+        return n;
+    }
 
 private:
     struct Combo { int count = 0, since = 1000, tier = -1, pop = 0, final = 0, final_age = 1000; };
@@ -1059,6 +1100,33 @@ private:
             } else text_small(c, s, x + 3 + pad, y + 2 + pad, 1, n.tier >= 4 ? kGold : n.tier == 3 ? (n.color ? n.color : kGold) : kWhite, kInk);
         }
     }
+    // Compact character-name plates under active AI companions (matching pickup-label style).
+    static void draw_companion_tags(Canvas& c, const Frame& f) {
+        const int n = std::clamp(f.companion_count, 0, int(f.companions.size()));
+        if (n <= 0) return;
+        std::array<const CompanionTag*, 2> order{};
+        int count = 0;
+        for (int i = 0; i < n; ++i)
+            if (f.companions[std::size_t(i)].name && *f.companions[std::size_t(i)].name)
+                order[std::size_t(count++)] = &f.companions[std::size_t(i)];
+        std::sort(order.begin(), order.begin() + count,
+                  [](const CompanionTag* a, const CompanionTag* b) { return a->y < b->y; });
+        std::array<Rect, 2> placed{};
+        int placed_n = 0;
+        for (int i = 0; i < count; ++i) {
+            const auto& t = *order[std::size_t(i)];
+            const int w = small_width(t.name, 1) + 6, h = 9;
+            const int x = std::clamp(t.x - w / 2, 2, std::max(2, c.w - w - 2));
+            int y = std::clamp(t.y + 3, 2, std::max(2, c.h - h - 2));
+            for (int j = 0; j < placed_n; ++j) {
+                const auto& r = placed[std::size_t(j)];
+                if (x < r.x + r.w + 1 && x + w + 1 > r.x && y < r.y + r.h + 1 && y + h + 1 > r.y)
+                    y = std::clamp(r.y + r.h + 1, 2, std::max(2, c.h - h - 2));
+            }
+            placed[std::size_t(placed_n++)] = {x, y, w, h};
+            plate(c, t.name, x + w / 2, y, t.edge, 0xeef2fcu);
+        }
+    }
     // Centred boxed plate (item-name style) at frame (cx, top).
     static void plate(Canvas& c, const char* s, int cx, int top, std::uint32_t edge, std::uint32_t ink) {
         const int w = small_width(s, 1) + 6, h = 9;
@@ -1074,9 +1142,9 @@ private:
         return s;
     }
 
-    // ---- chain pop-ups, CLOSE CALL, money/season banners, par plate
-    struct ChainPop { std::string text; int player = 0; int age = 1 << 20; };
-    std::array<ChainPop, 4> chainpops_{};
+    // ---- CLOSE CALL, money/season banners, par plate. No chain/score pop-ups beside
+    // the player (removed 4 Dec 2026 at the user's request); chains still pay and
+    // still count toward the room-clear bonus.
     std::array<std::uint64_t, 2> chain_seen_{}, near_tick_{}, near_ready_{};
     std::array<int, 2> near_lives_{};
     std::uint64_t report_seen_ = 0;
@@ -1084,18 +1152,11 @@ private:
     std::array<int, 3> banner_bonus_{};   // no death, fast, chains (all players)
     int banner_par_ = 0;
     long long split_ = 0; bool split_known_ = false, split_set_ = false;
-    static constexpr int kChainPopLife = 80;
     void step_extras(const Frame& f) {
-        for (auto& c : chainpops_) if (c.age < kChainPopLife) ++c.age;
         for (int p = 0; p < 2; ++p) {   // a paid kill chain
             const std::size_t i = std::size_t(p);
             if (f.chain_frame[i] && f.chain_frame[i] != chain_seen_[i]) {
                 chain_seen_[i] = f.chain_frame[i];
-                if (f.live && f.chain_bonus[i] > 0) {
-                    ChainPop* slot = &chainpops_[0];
-                    for (auto& c : chainpops_) if (c.age > slot->age) slot = &c;
-                    *slot = {"x" + std::to_string(f.chain_kills[i]) + " CHAIN +" + money_text(f.chain_bonus[i]), p, 0};
-                }
             }
         }
         if (!f.live) return;
@@ -1109,35 +1170,15 @@ private:
                 near_tick_[i] = tick_; near_ready_[i] = tick_ + 1200; near_lives_[i] = f.lives[i];
             }
         }
-        // Season and DOUBLE MONEY room banners.
+        // Season and DOUBLE MONEY room banners (never in the first room of a stage).
         if (f.season > season_ && banner_ < 0) { season_ = f.season; banner_ = 0; banner_kind_ = 2; }
-        if (f.money && !money_ && banner_ < 0) { banner_ = 0; banner_kind_ = 1; }
-        money_ = f.money;
+        const bool money = f.money && !replay_first_room(f.room);
+        if (!money) money_ = false;
+        else if (!money_ && (banner_ < 0 || banner_kind_ == 0)) { banner_ = 0; banner_kind_ = 1; money_ = true; }
         if (f.season < season_) season_ = f.season;
     }
-    void draw_extras(Canvas& c, const Frame& f, const Options& o) const {
-        for (const auto& cp : chainpops_) {   // beside the player, so call-outs above stay clear
-            if (cp.age >= kChainPopLife || !f.player[std::size_t(cp.player)]) continue;
-            if (cp.age > kChainPopLife - 16 && (cp.age & 2)) continue;
-            const int x = f.px[std::size_t(cp.player)] + 12, y = f.py[std::size_t(cp.player)] - 6 - cp.age / 6;
-            const std::uint32_t col = cp.age < 4 && !o.reduce_flashing ? kWhite : kPlayerLight[std::size_t(cp.player)];
-            text_small(c, cp.text, std::clamp(x, 2, std::max(2, c.w - small_width(cp.text, 1) - 2)), std::max(2, y), 1, col, kInk);
-        }
-        if (!f.live) return;
-        if (f.par > 0 && !f.exit_open) {   // par clock, bottom-left: gold for the fast bonus, white for par
-            const int fast = f.par * 3 / 4 - f.elapsed, par = f.par - f.elapsed;
-            const int left = fast > 0 ? fast : par;
-            char s[40];
-            const char* season = f.season ? "S" : "";
-            char sn[8] = "";
-            if (f.season) std::snprintf(sn, sizeof sn, "%s%d ", season, f.season + 1);
-            if (left > 0) std::snprintf(s, sizeof s, "%s%s %d:%02d%s", sn, fast > 0 ? "FAST" : "PAR", left / 60 / 60, left / 60 % 60, f.money ? "  2X CASH" : "");
-            else std::snprintf(s, sizeof s, "%sOVER PAR%s", sn, f.money ? "  2X CASH" : "");
-            const std::uint32_t col = left <= 0 ? 0xff6f6fu : fast > 0 ? 0xffe27au : kWhite;
-            const int w = small_width(s, 1) + 6;
-            plate(c, s, 4 + w / 2, f.height - 13, f.money ? 0x3ddc84u : 0x6a5a7au, col);
-        }
-    }
+    // No on-screen par clock (removed 4 Dec 2026 at the user's request); the
+    // fast/par timing still scores the room-clear bonus.
     // Banner box: the clear banner sits above the bottom-centre replay monitor.
     Rect banner_box(const Frame& f) const {
         const int lines = banner_kind_ ? 1 : 2 + (banner_bonus_[0] + banner_bonus_[1] + banner_bonus_[2] > 0) + split_set_;
@@ -1155,7 +1196,8 @@ private:
         const int a = call_.age;
         // Compact 3x5 font for every call-out (8x8 was still too big over play).
         const int scale = 1;
-        const int w = small_width(call_.text, scale), lift = std::min(a, 8) + a / 10;
+        // Rises briefly into place, then holds still so it can be read.
+        const int w = small_width(call_.text, scale), lift = std::min(a, 8);
         int x, y;
         if (call_.player >= 0) { x = int(call_.x) - w / 2; y = int(call_.y) - 28 - lift; }
         else { x = f.width / 2 - w / 2; y = f.height * 3 / 10 - lift / 2; }
@@ -1165,8 +1207,9 @@ private:
         }
         x = std::clamp(x, 4, std::max(4, f.width - w - 4));
         y = std::max(4, y);
-        const std::uint32_t col = (a & 2) && a < 10 && !o.reduce_flashing ? kWhite
-                                  : call_.player >= 0 && a >= 10 && (a / 8) % 4 == 3 ? kPlayerLight[std::size_t(call_.player)] : b.color;
+        // Steady colour on a dark plate: readable over any floor, gore or blast.
+        const std::uint32_t col = (a & 2) && a < 6 && !o.reduce_flashing ? kWhite : b.color;
+        c.fill(x - 3, y - 3, w + 6, 5 * scale + 6, kInk);
         text_small(c, call_.text, x, y, scale, col, kInk);
     }
 
@@ -1231,6 +1274,177 @@ private:
         }
     }
 
+    // ---- Post-room / post-replay companion catchphrase comic speech bubbles ----
+    static constexpr int kCompQuipLife = 180;   // 3.0 s on screen
+    struct CompanionQuip {
+        int slot = -1, character = 0, age = 0, life = kCompQuipLife;
+        int x = 0, y = 0;
+        std::uint32_t edge = 0x38e0ffu;
+        const char* text = nullptr;
+    };
+    void clear_companion_quips() {
+        for (auto& q : comp_quips_) q = {};
+        comp_post_armed_ = false; comp_had_hold_ = false; comp_delay_ = 0; comp_stage_ = 0;
+    }
+    const char* pick_companion_line(int slot, int character, bool money_room) {
+        std::array<const char*, 20> pool{};
+        int count = 0;
+        auto push = [&](const char* s) {
+            if (!s || !*s || count >= int(pool.size())) return;
+            for (int i = 0; i < count; ++i) if (std::strcmp(pool[std::size_t(i)], s) == 0) return;
+            pool[std::size_t(count++)] = s;
+        };
+        if (const auto* cc = character::calls(character)) {
+            // Suitable standing-victory lines: Big (screen-clear signatures), Taunt (swagger/banter),
+            // Kill (victorious one-liners), plus Money on Double Money rooms. Never Hurt/Weapon/Comeback.
+            using K = character::CallKind;
+            const auto add_kind = [&](K k) {
+                const auto& lines = cc->say[std::size_t(k)];
+                const int m = character::call_lines(lines);
+                for (int i = 0; i < m; ++i) push(lines[std::size_t(i)]);
+            };
+            add_kind(K::Big);
+            add_kind(K::Taunt);
+            add_kind(K::Kill);
+            if (money_room) add_kind(K::Money);
+        } else {
+            static constexpr const char* kContestantLines[] = {
+                "BIG MONEY! BIG PRIZES!", "TOTAL CARNAGE! I LOVE IT!",
+                "WHAT A SHOW, FOLKS!", "NOT EVEN A SCRATCH!",
+                "NEXT ROOM, PLEASE!", "RATINGS THROUGH THE ROOF!"
+            };
+            for (const char* s : kContestantLines) push(s);
+        }
+        if (count <= 0) return nullptr;
+        const auto s = std::size_t(slot & 1);
+        if (comp_char_[s] != character) { comp_char_[s] = character; comp_used_[s] = 0u; comp_last_[s] = -1; }
+        const std::uint32_t all = count >= 32 ? ~0u : ((1u << count) - 1u);
+        const bool fresh = (comp_used_[s] & all) == all;
+        if (fresh) comp_used_[s] = 0u;
+        int pick = int(next() % std::uint32_t(count));
+        for (int tries = 0; tries < count; ++tries) {
+            const bool used = (comp_used_[s] & (1u << pick)) != 0u;
+            if (!used && (!fresh || count == 1 || pick != comp_last_[s])) break;
+            pick = (pick + 1) % count;
+        }
+        comp_used_[s] |= (1u << pick);
+        comp_last_[s] = pick;
+        return pool[std::size_t(pick)];
+    }
+    void step_companion_quips(const Frame& f) {
+        // Track live companion positions and expire finished bubbles.
+        const int n = std::clamp(f.companion_count, 0, int(f.companions.size()));
+        const CompanionTag* by_slot[2]{nullptr, nullptr};
+        for (int i = 0; i < n; ++i) {
+            const auto& ct = f.companions[std::size_t(i)];
+            const int sl = ct.slot >= 0 && ct.slot < 2 ? ct.slot : i;
+            if (ct.standing) by_slot[sl] = &ct;
+        }
+        for (int s = 0; s < 2; ++s) {
+            auto& q = comp_quips_[std::size_t(s)];
+            if (!q.text) continue;
+            if (by_slot[s]) { q.x = by_slot[s]->x; q.y = by_slot[s]->y; }
+            if (++q.age >= q.life) q = {};
+        }
+        if (!room_cleared_ || holding_ || !f.live || !comp_post_armed_) return;
+        const int standing_count = (by_slot[0] ? 1 : 0) + (by_slot[1] ? 1 : 0);
+        if (standing_count == 0) return;
+        if (comp_delay_ > 0) { --comp_delay_; return; }
+        auto launch = [&](int sl) {
+            const CompanionTag* ct = by_slot[sl];
+            if (!ct) return false;
+            const char* line = pick_companion_line(sl, ct->character, f.money);
+            if (!line) return false;
+            auto& q = comp_quips_[std::size_t(sl)];
+            q.slot = sl; q.character = ct->character; q.age = 0; q.life = kCompQuipLife;
+            q.x = ct->x; q.y = ct->y;
+            q.edge = ct->edge ? ct->edge : (sl == 0 ? 0x38e0ffu : 0x5cff7au);
+            q.text = line;
+            return true;
+        };
+        if (comp_stage_ == 0) {
+            const int first = by_slot[comp_next_slot_ & 1] ? (comp_next_slot_ & 1) : (by_slot[0] ? 0 : 1);
+            const int other = first ^ 1;
+            launch(first);
+            if (by_slot[other]) {
+                comp_next_slot_ = other;
+                comp_stage_ = 1;
+                comp_delay_ = 48;   // 0.8s later, partner chimes in!
+            } else {
+                comp_stage_ = 2;
+                comp_delay_ = 240;  // 4.0s later, idle linger quip if still standing around
+            }
+        } else if (comp_stage_ == 1) {
+            launch(comp_next_slot_ & 1);
+            comp_next_slot_ ^= 1;
+            comp_stage_ = 2;
+            comp_delay_ = 240;
+        } else {
+            if (companion_quips_live() > 0) return;
+            const int pick = by_slot[comp_next_slot_ & 1] ? (comp_next_slot_ & 1) : (by_slot[0] ? 0 : 1);
+            launch(pick);
+            comp_next_slot_ = pick ^ 1;
+            comp_delay_ = 250;
+        }
+    }
+    static std::uint32_t mix_rgb(std::uint32_t a, std::uint32_t b, int t) {
+        const int r = int((a >> 16) & 255u) + ((int((b >> 16) & 255u) - int((a >> 16) & 255u)) * t) / 255;
+        const int g = int((a >> 8) & 255u) + ((int((b >> 8) & 255u) - int((a >> 8) & 255u)) * t) / 255;
+        const int bl = int(a & 255u) + ((int(b & 255u) - int(a & 255u)) * t) / 255;
+        return (std::uint32_t(r) << 16) | (std::uint32_t(g) << 8) | std::uint32_t(bl);
+    }
+    void draw_companion_quips(Canvas& c, const Frame& f, const Options& o) const {
+        std::array<Rect, 2> placed{};
+        int placed_n = 0;
+        for (int s = 0; s < 2; ++s) {
+            const auto& q = comp_quips_[std::size_t(s)];
+            if (!q.text || q.age >= q.life || !blink(q.age, q.life, 14)) continue;
+            const std::string_view full(q.text);
+            const std::size_t shown_n = std::min<std::size_t>(full.size(), std::size_t(1 + q.age / 2));
+            const std::string_view shown = full.substr(0, shown_n);
+            const int bw = small_width(full, 1) + 8;
+            const int bh = 11;
+            const int pop = q.age < 5 ? (5 - q.age) : (q.age < 9 ? -1 : 0);
+            const int bob = o.reduce_flashing ? 0 : (((q.age / 24) & 1) ? 1 : 0);
+            const int bx = std::clamp(q.x - bw / 2, 4, std::max(4, f.width - bw - 4));
+            int by = std::clamp(q.y - 46 - bh + pop - bob, 6, std::max(6, f.height - bh - 10));
+            if (banner_ >= 0) {
+                const Rect bb = banner_box(f);
+                if (bx < bb.x + bb.w + 2 && bb.x < bx + bw + 2 && by < bb.y + bb.h + 4 && bb.y < by + bh + 4)
+                    by = std::max(6, bb.y - bh - 6);
+            }
+            for (int j = 0; j < placed_n; ++j) {
+                const auto& r = placed[std::size_t(j)];
+                if (bx < r.x + r.w + 2 && bx + bw + 2 > r.x && by < r.y + r.h + 5 && by + bh + 5 > r.y)
+                    by = std::max(4, r.y - bh - 6);
+            }
+            placed[std::size_t(placed_n++)] = {bx, by, bw, bh};
+            const std::uint32_t rim = q.edge;
+            const std::uint32_t hi = mix_rgb(rim, kWhite, 128);
+            const std::uint32_t bg = 0x140a24u;
+            // Drop shadow
+            c.fill(bx + 2, by + 2, bw - 2, bh, kInk);
+            // Rounded comic speech bubble body + rim
+            c.fill(bx + 1, by, bw - 2, 1, rim);
+            c.fill(bx + 1, by + bh - 1, bw - 2, 1, rim);
+            c.fill(bx, by + 1, 1, bh - 2, rim);
+            c.fill(bx + bw - 1, by + 1, 1, bh - 2, rim);
+            c.fill(bx + 1, by + 1, bw - 2, bh - 2, bg);
+            c.fill(bx + 2, by + 1, bw - 4, 1, hi);
+            // Pointer tail aimed down toward the companion's head
+            const int tx = std::clamp(q.x, bx + 5, bx + bw - 6);
+            for (int dy = 0; dy < 4; ++dy) {
+                const int half = 3 - dy;
+                c.put(tx - half, by + bh - 1 + dy, rim);
+                c.put(tx + half, by + bh - 1 + dy, rim);
+                if (half > 0) c.fill(tx - half + 1, by + bh - 1 + dy, half * 2 - 1, 1, bg);
+            }
+            c.put(tx, by + bh + 3, rim);
+            const std::uint32_t ink = (q.age < 4 && !o.reduce_flashing) ? 0xffe27au : kWhite;
+            text_small(c, shown, bx + 4, by + 3, 1, ink, kInk);
+        }
+    }
+
     // Announcer state.
     int calls_ = 2;   // Options::callouts of the frame being stepped
     std::array<int, 2> chars_{};   // Options::character of the frame being stepped
@@ -1260,6 +1474,11 @@ private:
     std::array<Combo, 2> combo_{};
     std::array<bool, 2> pickup_{};
     bool holding_ = false;
+    std::array<CompanionQuip, 2> comp_quips_{};
+    std::array<std::uint32_t, 2> comp_used_{};
+    std::array<int, 2> comp_last_{-1, -1}, comp_char_{-1, -1};
+    bool comp_post_armed_ = false, comp_had_hold_ = false;
+    int comp_delay_ = 0, comp_stage_ = 0, comp_next_slot_ = 0;
     std::vector<Particle> bits_;
     std::vector<Volley> volleys_;
     int volley_clock_ = 0;
@@ -1564,14 +1783,15 @@ private:
 class BigReplay {
 public:
     static constexpr int kKeep = 240;                       // presenter ring (ResidentEffects::kReplaySlots)
-    static constexpr int kGroupSpan = 90;                   // 1.5 s of action
-    // Clip margins stay inside the presenter's 240-frame ring so the winning
-    // moment can be pinned while those frames are still present.
-    static constexpr int kPre = 45, kPost = 50, kSlowIn = 30, kSlowOut = 45, kMinClip = 24;
+    static constexpr int kGroupSpan = 60;                   // 1.0 s of dense action
+    static constexpr int kPeakSpan = 20;                    // 0.33 s core kill spike
+    static constexpr float kShotW = 200.f, kShotH = 112.f;  // one localized camera shot (isolates one moment with companions)
+    // Tight clip margins: straight into the main kill moment, short punchy tail.
+    static constexpr int kPre = 18, kPost = 22, kSlowIn = 8, kSlowOut = 14, kMinClip = 18;
     static constexpr std::size_t kMaxKills = 16384;         // whole-room kill history
-    static constexpr float kSlow = .25f, kZoom = .68f;
-    static constexpr double kOpenMs = 420, kCloseMs = 260;
-    static constexpr double kCutFreeze = 0.075, kKillFreeze = 0.040;   // hard cut / per-kill stutter
+    static constexpr float kSlow = .25f, kZoom = .44f;
+    static constexpr double kOpenMs = 240, kCloseMs = 200;
+    static constexpr double kCutFreeze = 0.065, kKillFreeze = 0.028;   // hard cut / crisp per-kill beat
     enum class State { Idle, Opening, Playing, Closing };
 
     struct View {
@@ -1581,7 +1801,8 @@ public:
         float open = 0;                                     // 0..1 open/close envelope
         float slow = 0;                                     // 0..1 slow-motion amount
         bool clip = false;                                  // presenter should read its pinned clip
-        float flash = 0, chroma = 0;                        // hard-cut / kill punch
+        float flash = 0, chroma = 0;                        // hard-cut punch
+        float burst = 0, pulse = 0;                         // zoom-burst energy / kill rim pulse
         double ms = 0;                                      // host time since start
     };
 
@@ -1599,6 +1820,7 @@ public:
             pin_pending_ = false; clip_ = false; clip_clear_ = true;
         }
         newest_ = f.frame;
+        if (replay_excluded_room(room_)) return;
         if (f.kills.empty() || kills_.size() >= kMaxKills) return;
         const auto prior = kills_.size();
         for (const auto& k : f.kills) {
@@ -1620,15 +1842,15 @@ public:
         pin_pending_ = false;
         clip_from_ = actual_from; clip_to_ = pin_to_; clip_ = true;
         if (std::getenv("STV_REPLAY_DEBUG"))
-            std::fprintf(stderr, "BR pin count=%d range=%llu..%llu newest=%llu\n",
-                         best_.count, (unsigned long long)clip_from_, (unsigned long long)pin_to_, (unsigned long long)newest_);
+            std::fprintf(stderr, "BR pin count=%d peak=%d range=%llu..%llu newest=%llu\n",
+                         best_.count, best_.peak_count, (unsigned long long)clip_from_, (unsigned long long)pin_to_, (unsigned long long)newest_);
     }
     bool take_clip_clear() { const bool c = clip_clear_; clip_clear_ = false; return c; }
     void set_money(bool m) { money_ = m; }
     bool using_clip() const { return clip_; }
     // Room cleared on `frame`; `available` = oldest frame the presenter still holds.
     bool start(std::uint64_t frame, std::uint64_t available, std::uint64_t captured, int fw, int fh) {
-        if (state_ != State::Idle || fw <= 0 || fh <= 0 || replay_boss_room(room_) ||
+        if (state_ != State::Idle || fw <= 0 || fh <= 0 || replay_excluded_room(room_) ||
             best_.count < kReplayMinKills) return false;
         const auto& g = best_;
         auto from = lead_in(g.first);
@@ -1642,16 +1864,24 @@ public:
         } else from = std::max(from, clip_from_);
         if (to <= from || to - from < std::uint64_t(kMinClip)) return false;
         first_ = g.first; last_ = g.last;
+        slow_first_ = g.slow_first;
         from_ = from; to_ = to; clip_ = use_clip;
         fw_ = fw; fh_ = fh;
         cursor_ = double(from_); rate_ = 1; ms_ = 0; t_ = 0; done_ = false;
-        cam_x_ = fw * .5f; cam_y_ = fh * .5f; zoom_ = 1;
-        freeze_ = 0; kick_ = flash_ = chroma_ = 0; slow_ = false; stamp_ms_ = 0; sparks_.clear();
+        // Lock onto ONE fixed shot for the entire replay: start with the whole
+        // screen visible, then slowly zoom into the chosen moment as slow-mo progresses.
+        shot_x_ = g.peak_x; shot_y_ = g.peak_y;
+        box_x0_ = g.x0; box_y0_ = g.y0; box_x1_ = g.x1; box_y1_ = g.y1;
+        shot_zoom_ = fit_zoom();
+        cam_x_ = fw * .5f;
+        cam_y_ = fh * .5f;
+        zoom_ = 1.f;
+        freeze_ = 0; flash_ = chroma_ = pulse_ = 0; burst_ = .85f; slow_ = false; stamp_ms_ = 0;
         group_ = g.count; state_ = State::Opening;
         if (std::getenv("STV_REPLAY_DEBUG"))
-            std::fprintf(stderr, "BR start frame=%llu avail=%llu room_oldest=%llu newest=%llu best=%d first=%llu last=%llu from=%llu to=%llu use_clip=%d cf=%llu ct=%llu\n",
+            std::fprintf(stderr, "BR start frame=%llu avail=%llu room_oldest=%llu newest=%llu best=%d peak=%d first=%llu last=%llu from=%llu to=%llu use_clip=%d cf=%llu ct=%llu\n",
                          (unsigned long long)frame, (unsigned long long)available, (unsigned long long)oldest_,
-                         (unsigned long long)newest_, best_.count, (unsigned long long)first_, (unsigned long long)last_,
+                         (unsigned long long)newest_, best_.count, best_.peak_count, (unsigned long long)first_, (unsigned long long)last_,
                          (unsigned long long)from_, (unsigned long long)to_, int(use_clip),
                          (unsigned long long)clip_from_, (unsigned long long)clip_to_);
         return true;
@@ -1662,40 +1892,41 @@ public:
         ms = std::clamp(ms, 0.0, 50.0);
         ms_ += ms; t_ += ms;
         // Punch envelopes decay on host time, even while a stutter holds the clip.
-        flash_ = std::max(0.f, flash_ - float(ms / 240.0));
-        chroma_ = std::max(0.f, chroma_ - float(ms / 300.0));
-        kick_ = std::max(0.f, kick_ - float(ms / 170.0));
+        flash_ = std::max(0.f, flash_ - float(ms / 210.0));
+        chroma_ = std::max(0.f, chroma_ - float(ms / 280.0));
+        burst_ = std::max(0.f, burst_ - float(ms / 340.0));
+        pulse_ = std::max(0.f, pulse_ - float(ms / 220.0));
         stamp_ms_ = std::max(0.0, stamp_ms_ - ms);
-        for (auto& sp : sparks_) sp.age += ms;
-        std::erase_if(sparks_, [](const Spark& sp) { return sp.age > 360.0; });
         if (state_ == State::Opening && t_ >= kOpenMs) { state_ = State::Playing; t_ = 0; }
         if (state_ == State::Opening || state_ == State::Playing) {
             const bool slow = in_slow();
             if (slow && !slow_) {   // hard cut into the slow motion
                 freeze_ = std::max(freeze_, kCutFreeze);
-                flash_ = 1.f; chroma_ = 1.f; kick_ = 1.f; stamp_ms_ = 1500;
+                flash_ = .85f; chroma_ = 1.f; burst_ = 1.f; stamp_ms_ = 1500;
             }
             slow_ = slow;
             const double want = slow ? kSlow : 1.0;
-            rate_ += (want - rate_) * std::min(1.0, ms / 140.0);
+            rate_ += (want - rate_) * std::min(1.0, ms / 110.0);
             if (freeze_ > 0) freeze_ -= ms / 1000.0;
             else if (state_ == State::Playing) {
                 const double prev = cursor_;
                 cursor_ += ms * hz / 1000.0 * rate_;
-                // Each kill stops the clip for a beat and drops a spark where the
-                // victim stood. No zoom kick, channel split or white flash on kills
-                // (user 2026-12-02: they read as screen shake in the slow-motion replay).
-                for (const auto& k : kills_) {
+                // Only kills from the ONE chosen shot add crisp beats and subtle rim pulse.
+                // No zoom kick, channel split, white flash or per-kill starburst indicator.
+                for (const auto& k : best_.members) {
                     if (k.frame <= prev || k.frame > cursor_ || k.frame < from_) continue;
                     freeze_ = std::max(freeze_, kKillFreeze);
-                    if (sparks_.size() < 24) sparks_.push_back({k.x, k.y, 0});
+                    pulse_ = 1.f;
                 }
             }
-            const float k = float(std::min(1.0, ms / 260.0));
-            const float tx = slow ? (best_.x0 + best_.x1) * .5f : fw_ * .5f;
-            const float ty = slow ? (best_.y0 + best_.y1) * .5f : fh_ * .5f;
-            cam_x_ += (tx - cam_x_) * k; cam_y_ += (ty - cam_y_) * k;
-            zoom_ += ((slow ? kZoom : 1.f) - zoom_) * k;
+            // Start with the whole screen visible (Opening + clip start), then slowly
+            // and monotonically zoom onto the main action area as slow-mo progresses.
+            const double span = std::max(1.0, double(to_ - from_) * 0.90);
+            const float p = state_ == State::Opening ? 0.f : float(std::clamp((cursor_ - double(from_)) / span, 0.0, 1.0));
+            const float ease = p * p * (3.f - 2.f * p);
+            cam_x_ = fw_ * .5f + (shot_x_ - fw_ * .5f) * ease;
+            cam_y_ = fh_ * .5f + (shot_y_ - fh_ * .5f) * ease;
+            zoom_ = 1.f + (shot_zoom_ - 1.f) * ease;
             if (cursor_ >= double(to_)) { cursor_ = double(to_); state_ = State::Closing; t_ = 0; }
         } else if (state_ == State::Closing && t_ >= kCloseMs) { state_ = State::Idle; done_ = true; }
     }
@@ -1708,10 +1939,10 @@ public:
     std::uint64_t from() const { return from_; }
     std::uint64_t to() const { return to_; }
     double cursor() const { return cursor_; }
-    bool in_slow() const { return cursor_ > double(first_) - kSlowIn && cursor_ < double(last_) + kSlowOut; }
-    // Kills inside the clip on frames in (a, b], with their frame-relative x.
+    bool in_slow() const { return cursor_ > double(slow_first_) - kSlowIn && cursor_ < double(last_) + kSlowOut; }
+    // Kills in the chosen shot on frames in (a, b], with their frame-relative x.
     template <class F> void kills_between(double a, double b, F&& f) const {
-        for (const auto& k : kills_)
+        for (const auto& k : best_.members)
             if (k.frame >= from_ && k.frame <= to_ && double(k.frame) > a && double(k.frame) <= b) f(k.x, fw_);
     }
 
@@ -1719,13 +1950,11 @@ public:
         View v;
         const std::uint64_t a = std::uint64_t(std::floor(cursor_));
         v.a = std::min(a, to_); v.b = std::min(a + 1, to_); v.mix = float(cursor_ - std::floor(cursor_));
-        // Leave context around the whole burst, even across the two co-op
-        // lanes. Keep that margin through easing and the per-kill punch.
-        const float bx0 = std::max(0.f, best_.x0 - 32), bx1 = std::min(float(fw_), best_.x1 + 32);
-        const float by0 = std::max(0.f, best_.y0 - 24), by1 = std::min(float(fh_), best_.y1 + 24);
-        const float fit = std::max((bx1 - bx0) / fw_, (by1 - by0) / fh_);
-        const float punch = std::max(fit, zoom_ * (1.f - .10f * kick_));
-        const float cw = fw_ * punch, ch = fh_ * punch;
+        // Frame the ONE chosen shot with breathing room; zoom eases monotonically once.
+        const float bx0 = std::max(0.f, box_x0_ - 28.f), bx1 = std::min(float(fw_), box_x1_ + 28.f);
+        const float by0 = std::max(0.f, box_y0_ - 20.f), by1 = std::min(float(fh_), box_y1_ + 20.f);
+        const float crop = std::clamp(std::max(shot_zoom_, zoom_), kZoom, 1.f);
+        const float cw = fw_ * crop, ch = fh_ * crop;
         const float x0 = crop_origin(cam_x_, cw, float(fw_), bx0, bx1);
         const float y0 = crop_origin(cam_y_, ch, float(fh_), by0, by1);
         v.u0 = x0 / fw_; v.v0 = y0 / fh_; v.u1 = (x0 + cw) / fw_; v.v1 = (y0 + ch) / fh_;
@@ -1735,6 +1964,7 @@ public:
         v.slow = float(std::clamp((1.0 - rate_) / (1.0 - kSlow), 0.0, 1.0));
         v.clip = clip_;
         v.flash = flash_; v.chroma = chroma_;
+        v.burst = burst_; v.pulse = pulse_;
         v.ms = ms_;
         return v;
     }
@@ -1743,67 +1973,118 @@ public:
         const int w = fw * 78 / 100, h = fh * 78 / 100;
         return {(fw - w) / 2, (fh - h) / 2 + 4, w, h};
     }
-    // Clean replay: no text, tally, timecode, skip prompt, progress bar, body count or stamps (user request
-    // 2026-12-01: the overlays made the slow-motion replay too busy). Only the victim sparks remain.
-    void render_labels(Canvas& c, [[maybe_unused]] bool reduce_flashing) const {
-        if (state_ != State::Playing) return;
-        const View v = view();
-        const Rect r = v.win;
-        // Sparks where the victims fell, mapped into the window's crop.
-        const float uw = std::max(1e-4f, v.u1 - v.u0), vh = std::max(1e-4f, v.v1 - v.v0);
-        for (const auto& sp : sparks_) {
-            const float a = float(1.0 - sp.age / 360.0);
-            const int px = r.x + int((sp.x / float(fw_) - v.u0) / uw * float(r.w));
-            const int py = r.y + int((sp.y / float(fh_) - v.v0) / vh * float(r.h));
-            const int s = 1 + int(3.0f * a);
-            const std::uint32_t col = a > .55f ? 0xffffffu : 0xff9f1au;
-            c.fill(px - s, py, s * 2 + 1, 1, col);
-            c.fill(px, py - s, 1, s * 2 + 1, col);
-        }
-    }
+    // Clean replay: no text, tally, timecode, skip prompt, progress bar, body count, stamps,
+    // or per-kill flash/starburst indicators (removed at user request).
+    void render_labels([[maybe_unused]] Canvas& c, [[maybe_unused]] bool reduce_flashing) const {}
 
 private:
     struct Kill { std::uint64_t frame; float x, y; };
-    struct Group { int count = 0; std::uint64_t first = 0, last = 0; float x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
+    struct Group {
+        int count = 0, peak_count = 0;
+        std::uint64_t first = 0, last = 0, slow_first = 0;
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        float peak_x = 0, peak_y = 0;
+        float spread = 1e9f;
+        std::vector<Kill> members;
+    };
     std::uint64_t lead_in(std::uint64_t first) const {
         return std::max(oldest_, first > kPre ? first - kPre : 0);
+    }
+    float fit_zoom() const {
+        if (fw_ <= 0 || fh_ <= 0) return 1.f;
+        const float bx0 = std::max(0.f, box_x0_ - 28.f), bx1 = std::min(float(fw_), box_x1_ + 28.f);
+        const float by0 = std::max(0.f, box_y0_ - 20.f), by1 = std::min(float(fh_), box_y1_ + 20.f);
+        return std::clamp(std::max((bx1 - bx0) / fw_, (by1 - by0) / fh_), kZoom, 1.f);
     }
     static float crop_origin(float centre, float size, float extent, float lo, float hi) {
         const float start = std::max(0.f, hi - size);
         const float end = std::min(extent - size, lo);
         return std::clamp(centre - size * .5f, start, std::max(start, end));
     }
-    // The densest window ending on this kill frame contains every visible
-    // kill in the last 1.5 seconds. Earlier winners keep ties.
+    static bool better_group(const Group& a, const Group& b) {
+        if (a.count != b.count) return a.count > b.count;
+        if (a.peak_count != b.peak_count) return a.peak_count > b.peak_count;
+        const auto span_a = a.last - a.first, span_b = b.last - b.first;
+        if (span_a != span_b) return span_a < span_b;
+        return a.spread + 1.f < b.spread;
+    }
+    // Best single moment in the room: most kills in ONE localized spatial shot
+    // (kShotW x kShotH) within a 1.0 s window, breaking ties by the sharpest core
+    // burst (kPeakSpan), shortest duration and tightest cluster. Isolating a single
+    // spatial cluster prevents simultaneous companion kills across the arena from
+    // merging into a full-screen box or splitting the camera across multiple shots.
     void update_best() {
         const std::uint64_t newest = kills_.back().frame;
         const auto lo = newest > kGroupSpan ? newest - kGroupSpan : 0;
         const auto first = std::lower_bound(kills_.begin(), kills_.end(), lo,
             [](const Kill& k, std::uint64_t frame) { return k.frame < frame; });
-        const int count = int(kills_.end() - first);
-        if (count < kReplayMinKills || count <= best_.count) return;
-        best_ = {count, first->frame, newest, first->x, first->y, first->x, first->y};
-        for (auto k = first; k != kills_.end(); ++k) {
-            best_.x0 = std::min(best_.x0, k->x); best_.x1 = std::max(best_.x1, k->x);
-            best_.y0 = std::min(best_.y0, k->y); best_.y1 = std::max(best_.y1, k->y);
+        const int win_count = int(kills_.end() - first);
+        if (win_count < kReplayMinKills || win_count < best_.count) return;
+        Group best_cand;
+        std::vector<Kill> scratch;
+        scratch.reserve(std::size_t(win_count));
+        for (auto a = first; a != kills_.end(); ++a) {
+            if (a != first && a->x == std::prev(a)->x && a->y == std::prev(a)->y) continue;
+            scratch.clear();
+            float x0 = a->x, x1 = a->x, y0 = a->y, y1 = a->y;
+            for (auto k = first; k != kills_.end(); ++k) {
+                if (std::fabs(k->x - a->x) <= kShotW * .5f && std::fabs(k->y - a->y) <= kShotH * .5f) {
+                    if (scratch.empty()) { x0 = x1 = k->x; y0 = y1 = k->y; }
+                    else { x0 = std::min(x0, k->x); x1 = std::max(x1, k->x); y0 = std::min(y0, k->y); y1 = std::max(y1, k->y); }
+                    scratch.push_back(*k);
+                }
+            }
+            const int count = int(scratch.size());
+            if (count < kReplayMinKills || count < best_.count || count < best_cand.count) continue;
+            Group t;
+            t.count = count;
+            t.first = scratch.front().frame; t.last = scratch.back().frame;
+            t.x0 = x0; t.y0 = y0; t.x1 = x1; t.y1 = y1;
+            t.spread = (x1 - x0) + (y1 - y0);
+            // Densest core spike (<= kPeakSpan) inside this spatial shot.
+            std::size_t best_p0 = 0, best_p1 = scratch.size(), j = 0;
+            int best_pc = 0;
+            std::uint64_t best_pspan = ~std::uint64_t(0);
+            for (std::size_t i = 0; i < scratch.size(); ++i) {
+                while (j < scratch.size() && scratch[j].frame - scratch[i].frame <= std::uint64_t(kPeakSpan)) ++j;
+                const int pc = int(j - i);
+                const auto pspan = scratch[j - 1].frame - scratch[i].frame;
+                if (pc > best_pc || (pc == best_pc && pspan < best_pspan)) {
+                    best_pc = pc; best_pspan = pspan; best_p0 = i; best_p1 = j;
+                }
+            }
+            t.peak_count = best_pc;
+            float sx = 0, sy = 0;
+            for (std::size_t k = best_p0; k < best_p1; ++k) { sx += scratch[k].x; sy += scratch[k].y; }
+            t.peak_x = sx / float(std::max(1, best_pc));
+            t.peak_y = sy / float(std::max(1, best_pc));
+            // If 1-2 stray kills sit >24 frames ahead of the core spike, start slow-mo
+            // at the core spike instead of dragging through dead air.
+            t.slow_first = (scratch[best_p0].frame > t.first + 24 && best_p0 <= 2) ? scratch[best_p0].frame : t.first;
+            if (better_group(t, best_cand)) {
+                t.members = scratch;
+                best_cand = std::move(t);
+            }
         }
+        if (best_cand.count < kReplayMinKills || !better_group(best_cand, best_)) return;
+        best_ = std::move(best_cand);
         pin_pending_ = true;
         pin_from_ = lead_in(best_.first);
         pin_to_ = best_.last + kPost;
     }
     std::vector<Kill> kills_;
-    struct Spark { float x, y; double age; };
-    std::vector<Spark> sparks_;
     Group best_;
     bool pin_pending_ = false, clip_ = false, clip_clear_ = false;
     bool money_ = false;
     double freeze_ = 0, stamp_ms_ = 0;     // host-time punch and stamp hold
     bool slow_ = false;
-    float kick_ = 0, flash_ = 0, chroma_ = 0;
+    float flash_ = 0, chroma_ = 0, burst_ = 0, pulse_ = 0;
     std::uint64_t pin_from_ = 0, pin_to_ = 0, clip_from_ = 0, clip_to_ = 0;
     std::uint32_t room_ = 0xffffffffu;
-    std::uint64_t oldest_ = 0, newest_ = 0, from_ = 0, to_ = 0, first_ = 0, last_ = 0;
+    std::uint64_t oldest_ = 0, newest_ = 0, from_ = 0, to_ = 0, first_ = 0, last_ = 0, slow_first_ = 0;
     float cam_x_ = 0, cam_y_ = 0, zoom_ = 1;
+    float shot_x_ = 0, shot_y_ = 0, shot_zoom_ = 1;
+    float box_x0_ = 0, box_y0_ = 0, box_x1_ = 0, box_y1_ = 0;
     int fw_ = 0, fh_ = 0, group_ = 0;
     double cursor_ = 0, rate_ = 1, ms_ = 0, t_ = 0;
     bool done_ = false;
@@ -1827,6 +2108,88 @@ inline void replay_corner(const Frame& f, int bw, int bh, int& x, int& y, const 
             if (f.player[std::size_t(p)]) d = std::min(d, std::hypot(cx - float(f.px[std::size_t(p)]), cy - float(f.py[std::size_t(p)])));
         if (d > best) { best = d; x = c[0]; y = c[1]; }
     }
+}
+
+// End-of-circuit bonus results skip prompt (shown in both Widescreen 16:9 and Classic 4:3).
+// Renders a studio-marquee button badge (`[A] SKIP` / `[X] SKIP` / `[ENTER] SKIP`) using the
+// active input device from button_prompts.hpp. In Widescreen (547x256) it sits cleanly inside
+// the right studio pillar with zero overlap on the prize monitors or scores; in Classic
+// (410x256) it sits centred at the bottom seam between the two podiums, clear of both scores.
+inline void render_bonus_skip_prompt(Canvas& c, int width, int height, unsigned age,
+                                     prompts::Device dev, bool reduce_flashing) {
+    if (!c.px || width <= 0 || height <= 0 || age < 4u) return;
+    prompts::Token tok;
+    std::size_t end = 0;
+    if (!prompts::parse("{A}", 0, tok, end)) return;
+    const prompts::Icon ic = prompts::icon(tok, dev, 11);
+    constexpr std::string_view kLabel = "SKIP";
+    const int label_w = text_width(kLabel, 1);   // 32 px
+    const int gap = dev == prompts::Device::Keyboard ? 3 : 4;
+    const int pad_x = dev == prompts::Device::Keyboard ? 6 : 7;
+    const int bw = pad_x * 2 + ic.w + gap + label_w;
+    const int bh = 23;
+
+    int bx = 0;
+    if (width >= 500) {
+        constexpr int kPillarX = 470;
+        bx = kPillarX + ((width - kPillarX) - bw) / 2;
+    } else {
+        bx = (width - bw) / 2;
+    }
+    bx = std::clamp(bx, 2, std::max(2, width - bw - 2));
+    const int target_y = width >= 500 ? (height - bh - 8) : (height - bh - 5);
+    const unsigned slide_age = age - 4u;
+    const int slide = slide_age < 10u ? int((10u - slide_age) * (10u - slide_age)) / 3 : 0;
+    const int by = target_y + slide;
+    if (by >= height) return;
+
+    constexpr std::uint32_t kFrameHi = 0x5c1a74u;
+    constexpr std::uint32_t kFrameLo = 0x260936u;
+    constexpr std::uint32_t kInner = 0x1a0726u;
+    constexpr std::uint32_t kInnerSheen = 0x290e3bu;
+    constexpr std::uint32_t kGoldSoft = 0xffe98au;
+    constexpr std::uint32_t kAmber = 0xc8641eu;
+    constexpr std::uint32_t kLabelInk = 0xfaf8f2u;
+
+    const bool pulse = !reduce_flashing && (((age / 16u) & 1u) != 0);
+    const std::uint32_t gold = pulse ? kGoldSoft : kGold;
+
+    c.fill(bx - 1, by - 1, bw + 2, bh + 2, kInk);
+    c.fill(bx, by + bh + 1, bw + 1, 1, kInk);
+    c.fill(bx, by, bw, bh, kFrameLo);
+    c.fill(bx, by, bw, 1, kFrameHi);
+    c.fill(bx, by, 1, bh, kFrameHi);
+    c.fill(bx + 1, by + 1, bw - 2, 1, gold);
+    c.fill(bx + 1, by + bh - 2, bw - 2, 1, kGold);
+    c.fill(bx + 1, by + 1, 1, bh - 2, gold);
+    c.fill(bx + bw - 2, by + 1, 1, bh - 2, kGold);
+    c.fill(bx + 2, by + 2, bw - 4, bh - 4, kInner);
+    c.fill(bx + 2, by + 2, bw - 4, 1, kInnerSheen);
+
+    const int phase = reduce_flashing ? 0 : int((age / 10u) & 3u);
+    auto lamp = [&](int lx, int ly, int idx) {
+        const bool lit = reduce_flashing || ((idx + phase) & 1) == 0;
+        c.fill(lx, ly, 2, 2, lit ? kWhite : kAmber);
+    };
+    lamp(bx, by, 0);
+    lamp(bx + bw - 2, by, 1);
+    lamp(bx + bw - 2, by + bh - 2, 2);
+    lamp(bx, by + bh - 2, 3);
+
+    const int ix = bx + pad_x;
+    const int iy = by + (bh - ic.h) / 2;
+    for (int y = 0; y < ic.h; ++y)
+        for (int x = 0; x < ic.w; ++x)
+            if (ic.at(x, y) != prompts::kNone) c.put(ix + x + 1, iy + y + 1, kInk);
+    for (int y = 0; y < ic.h; ++y)
+        for (int x = 0; x < ic.w; ++x) {
+            const std::uint32_t col = ic.at(x, y);
+            if (col != prompts::kNone) c.put(ix + x, iy + y, col);
+        }
+
+    const int tx = ix + ic.w + gap;
+    const int ty = by + (bh - 7) / 2;   // 8x8 font ink sits in rows 0..6 (row 7 is descender padding)
+    text8(c, kLabel, tx, ty, 1, kLabelInk, kInk, 1);
 }
 
 } // namespace stv::host::show

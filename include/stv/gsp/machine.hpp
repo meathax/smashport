@@ -7,6 +7,8 @@
 #include "stv/gsp/core.hpp"
 #include "stv/gsp/object_lifecycle.hpp"
 #include "stv/gsp/variant_state.hpp"
+#include "stv/gsp/turrets.hpp"
+#include "stv/gsp/companions.hpp"
 #include <array>
 #include <functional>
 #include <memory>
@@ -120,33 +122,85 @@ struct Machine {
     // step can flicker by a pixel or two while the image stays put.
     // A zero step means not drawn, stale, a new occupant or a teleport.
     std::vector<u16> vram_tag, vram_back, presentation_tag, presentation_back;
+    // Presentation-only per-pixel sprite depth (packed (OZPOS, world_foot_y), never serialized)
+    // so post-scanout overlays (AI companions) Y-sort cleanly with players, enemies, and shots.
+    static constexpr s32 kDepthBackground = (-2147483647 - 1);
+    static constexpr s32 kDepthHud = 2147483647;
+    static constexpr s32 pack_sprite_depth(int z, int world_y) noexcept {
+        const int cz = z < -16383 ? -16383 : (z > 16383 ? 16383 : z);
+        const int cy = world_y + 32768 < 0 ? 0 : (world_y + 32768 > 65535 ? 65535 : world_y + 32768);
+        return (cz << 16) | cy;
+    }
+    std::vector<s32> display_queue_depth, vram_depth, presentation_depth;
     // Host presentation only: when set, the stock explosion disc is left out of
     // the presented picture (the floor beneath it is shown) because the host
     // draws its own explosion. VRAM, the machine frame and game state are unchanged.
     bool hide_stock_blasts = false;
-    std::vector<u8> blast_tags;   // indexed by object tag (slot + 1): 1 = explosion image
+    static constexpr u16 blast_tag_bit = 0x8000u; // set in vram_tag pixels drawn by a stock explosion image
+    static constexpr bool is_stock_blast_image(u32 image) noexcept {
+        // Retail L8 explosion image ranges (0x80 stride):
+        // EXPb1..EXPb9 (BOOM2/3/4/MEDEXP), KBM1..KBM7 (BOOMN/BOOMN2),
+        // CLD5..CLD11 + BC1/BC4 + MRM1..MRM4 (ZOOM4).
+        return (image >= 0xfffbf1a0u && image <= 0xfffbf5a0u && (image - 0xfffbf1a0u) % 0x80u == 0) ||
+               (image >= 0xfffbd2a0u && image <= 0xfffbd5a0u && (image - 0xfffbd2a0u) % 0x80u == 0) ||
+               (image >= 0xfffc3ca0u && image <= 0xfffc42a0u && (image - 0xfffc3ca0u) % 0x80u == 0);
+    }
+    std::vector<u8> display_queue_blast; // 1 = queued display record is a stock explosion image
     // x/y: 16.16 world position (or the camera, in queued_positions);
-    // cx/cy: the camera the record was queued against.
-    struct SlotPosition { s32 x{}, y{}; u64 frame{}; bool valid{}; s16 cx{}, cy{}; };
+    // cx/cy: the camera the record was queued against; draw_order: monotonic DMA order.
+    struct SlotPosition { s32 x{}, y{}; u64 frame{}; bool valid{}; s16 cx{}, cy{}; u64 draw_order{}; s32 depth{kDepthBackground}; };
     static constexpr int motion_history = 6;
     std::vector<std::array<SlotPosition, motion_history>> drawn_history;   // per slot, [0] newest
     std::vector<u64> scanned_draw;      // queue frame of the draw scanned this picture (0 = none)
     std::vector<u64> shown_draw, shown_since;   // last picture's draw and when it first appeared
-    // The camera the picture just scanned was drawn against (the newest
-    // queued record shown in it). WORLDTLX/Y runs ahead of the beam: the shown
-    // picture lags it by two video frames, more under slowdown. Not valid when
-    // the picture showed no world sprite.
+    // Per-slot sub-pixel continuous displayed position tracker (presentation only, never serialized).
+    struct SlotDisplayState {
+        double target_x{}, target_y{};
+        double end_x{}, end_y{};
+        float step_x{}, step_y{}, frames{1.f}, err_x{}, err_y{};
+        u64 draw_frame{};
+        bool valid{};
+    };
+    std::vector<SlotDisplayState> slot_display;
+    u64 motion_draw_seq{};
+    float motion_max_draw_order{1.f};
+    // The camera the picture just scanned was drawn against (preferring the
+    // scanned VRAM page's own background-tile pass over sprite fallback so
+    // camera latency never switches when moving sprites appear or disappear).
     struct PictureCamera { int x{}, y{}; u64 frame{}; bool valid{}; } presentation_camera;
+    // Camera of the background-tile pass last blitted to each VRAM page (0: rows 0..255, 1: rows 256..511).
+    std::array<PictureCamera, 2> vram_page_camera{};
+    PictureCamera scanned_page_camera{};
+    int scanned_vram_page{-1};
     // Camera at each DCLIPL pass (newest first): the picture camera when no
-    // gliding sprite was shown.
+    // background-tile pass or gliding sprite was shown.
     std::array<PictureCamera, 8> queue_cameras{};
     // The camera (WORLDTLX/Y) and frame when DCLIPL queued each display
     // record: the record's screen position was built against that camera.
     std::vector<SlotPosition> queued_positions;
     int dma_start_x{}, dma_start_y{};   // unclipped DMA XSTART/YSTART of the blit in flight
     // Heap-held (allocated with sprite coverage): machines are often copied on the stack.
-    std::vector<std::array<float, 4>> presentation_motion;   // object_slots + 1 entries
+    // Entries: 0 = background, 1..object_slots = retail objects,
+    // static_foreground_tag = stationary custom overlays (turrets/vanish FX/beams),
+    // companion_tag_base..+3 = AI companions, companion_lob_tag_base..+11 = companion lobs.
+    static constexpr u16 static_foreground_tag = u16(object_slots + 1);
+    static constexpr u16 companion_tag_base = u16(object_slots + 2);
+    static constexpr u16 companion_lob_tag_base = u16(companion_tag_base + kMaxCompanions);
+    static constexpr std::size_t motion_tag_count = std::size_t(companion_lob_tag_base) + CompanionState::kMaxLobs;
+    std::vector<std::array<float, 4>> presentation_motion;       // {step_x, step_y, frames, age}
+    std::vector<std::array<float, 4>> presentation_motion_ext;   // {err_x, err_y, draw_order, flags}
+    std::vector<s32> presentation_motion_depth;                  // packed sprite depth per tag (0..object_slots)
+    // Presentation-only sub-pixel history for AI companions and their arcing lobs (never serialized).
+    struct CompanionMotionHist {
+        double disp_x{}, disp_y{};
+        s32 prev_x_q8{}, prev_y_q8{};
+        u64 last_frame{};
+        bool valid{};
+    };
+    std::array<CompanionMotionHist, kMaxCompanions> companion_motion_hist{};
+    std::array<CompanionMotionHist, CompanionState::kMaxLobs> companion_lob_motion_hist{};
     u16 dma_object_tag{};
+    s32 dma_object_depth{kDepthBackground};
     void motion_scan_finished();
     void clear_motion_layer();
     void enable_sprite_coverage();
@@ -170,6 +224,10 @@ struct Machine {
     void latch_shot_aim();
     void bind_shot_compass();
     void queue_aimed_sprite();
+    // Per-death mirror of the player death animation and body: 0 alive, 1 retail
+    // facing, 2 mirrored. Presentation only, never saved.
+    std::array<u8,2> death_mirror{};
+    void mirror_player_death(u32 obj);
     static constexpr u32 aim_graphics_base = 0x02000000; // byte offset in virtual DMA graphics
     void draw_aimed_sprite(u32 offset, int width, int height, int x, int y, int stride, u16 palette);
     void aim_launch(bool direct);
@@ -194,6 +252,7 @@ struct Machine {
     u64 frame_number{};        // MAME screen frame_number(): increments at vblank end
     bool stop{};               // set by fatal faults
     bool enhanced{};           // enhanced_l8_16_9 profile: patch points take their enhanced values (PLAN D7)
+    bool bonus_skip_enabled{}; // player-initiated skip of end-of-circuit bonus results (off in reference_l8)
     // diagnostics / recording hooks
     std::vector<Fault> faults;
     u64 big_field_quirks{};
@@ -212,6 +271,10 @@ struct Machine {
     // forced when !enhanced. on_variant_pickup is presentation only (pickup
     // notification): player 0/1, Variant id. It must not alter machine state.
     std::uint8_t variant_mode{};
+    // 1 while 44 or more retail enemy objects are alive (Widescreen only). A pure function of RAM at
+    // the last frame boundary, recomputed after a state load, so it is never serialized.
+    bool crowd{};
+    void update_crowd();
     // Development/test only (never persisted, never set by the player build): every rolled
     // weapon pickup becomes this variant's pickup type and carries this variant (0 = off).
     std::uint16_t force_variant{};
@@ -219,6 +282,12 @@ struct Machine {
     // Gameplay owner (src/gsp/variants.cpp). Machine state, serialized by
     // save_state when variants are on or the state is not empty.
     VariantState variants;
+    // Widescreen-only deployable animated turrets (25 types, src/gsp/turrets.cpp).
+    // Serialized as optional trailer "TUR1" when non-empty.
+    TurretState turrets;
+    // Widescreen-only local AI Companions (up to 4 smart squadmates, src/gsp/companions.cpp).
+    // Serialized as optional trailer "CMP1" when non-empty. Strictly excluded online/Classic.
+    CompanionState companions;
     // Widescreen scoring owner (src/gsp/enhanced.cpp): continues taken this
     // game, kill chains and the current room's clear-bonus baseline. Machine
     // state, saved byte-for-byte as an optional trailer only when not empty.
@@ -227,10 +296,11 @@ struct Machine {
         std::array<std::uint16_t, 2> chain{};      // kills in the current chain
         std::array<std::uint8_t, 2> room_lives{};  // PLIVES + 1 at wave start; 0 = not in the room
         std::uint32_t room_budget{};               // ordinary enemies released this room
-        // Bits 0-3 eligible rooms seen this floor, 4-5 money-room target (1-3),
-        // 6 money room active, 8-15 floor marker (season*3 + circuit + 1),
-        // 16-19 season (0 = first run), 20 encore start pending,
-        // 21-25 last eligible wave of this floor (0 = none).
+        // Bits 0-3 eligible rooms seen this floor, 6 money room active,
+        // 7 money room already triggered this floor, 8-15 floor marker
+        // (season*3 + circuit + 1), 16-19 season (0 = first run),
+        // 20 encore start pending, 21-25 last eligible wave of this floor
+        // (0 = none), 26-29 money-room target rank (0 = unrolled, 2-10).
         std::uint32_t meta{};
         std::uint64_t room_start{};                // frame_number at wave start; 0 = no open room
         std::array<std::uint64_t, 2> last_kill{};  // frame_number of the last chained kill
@@ -241,6 +311,24 @@ struct Machine {
     };
     static_assert(sizeof(EnhancedScore) == 40 && std::is_trivially_copyable_v<EnhancedScore>);
     EnhancedScore skill;
+    // Widescreen combat wave director (src/gsp/enhanced.cpp): tracks combat
+    // Spinning Razor (CHASER) spawns and mega-swarm surges per room.
+    // Serialized as optional trailer "CWV1" only when non-empty.
+    struct CombatWaveState {
+        std::uint8_t chasers_spawned{};
+        std::uint8_t chasers_budget{};
+        std::uint8_t chasers_max_active{};
+        std::uint8_t swarm_bonus_done{};
+        std::uint16_t chaser_cd{};
+        std::uint16_t chaser_interval{};
+        std::uint32_t swarm_rng{};
+        bool empty() const {
+            return !chasers_spawned && !chasers_budget && !chasers_max_active &&
+                   !swarm_bonus_done && !chaser_cd && !chaser_interval && !swarm_rng;
+        }
+    };
+    static_assert(sizeof(CombatWaveState) == 12 && std::is_trivially_copyable_v<CombatWaveState>);
+    CombatWaveState combat_wave;
     // Presentation report of the scoring owner for the host show (never saved,
     // never read by the game): the last paid chain and room-clear breakdown.
     struct EnhancedReport {
@@ -260,12 +348,29 @@ struct Machine {
     // DMA recolour of variant-owned objects: 0, or 0xRRGGBB (bit 24 = icon flash).
     u32 variant_draw_tint(u32 node) const;
     u16 variant_pen(u16 vram_word, u32 tint);
+    // 16:9: retail enemy sprites are cut at the floor's side edges (page x), so a crowd queuing in a
+    // side gate comes out from behind the wall instead of standing on the wall art. The edges are
+    // taken once a frame from the first whole world sprite drawn (Machine::enemy_floor_dma).
+    int enemy_floor_x0{}, enemy_floor_x1{};
+    // The rear (top) gate's open gap between its two retracting leaves and the leaves' top, in world
+    // coordinates, and the world -> page x offset; an enemy whose feet are still in that doorway is cut to it.
+    int enemy_gate_x0{}, enemy_gate_x1{}, enemy_gate_top{}, enemy_floor_top{}, enemy_cal{};
+    bool enemy_gate{};
+    // Side gates (WAVES KEEP_LFT_GATE/KEEP_RGT_GATE leaf objects): the leaf's floor-side edge in page x and
+    // its world y span. An enemy inside that span is cut at the leaf, so it walks out through the doorway.
+    int enemy_side_x[2]{}, enemy_side_y0[2]{}, enemy_side_y1[2]{};
+    bool enemy_side[2]{}, enemy_side_open[2]{};
+    int enemy_side_out[2]{};
+    u64 enemy_floor_frame{~0ull};
+    void enemy_floor_dma(u32 node, u16 command, int xpos, int width, int height);
     u32 dma_tint{};             // transient: tint of the DMA record being drawn
     // Contestant character art (host characters.hpp), presentation only: a full copy of
     // gfx carrying player p's character frames, read by every DMA blit drawn in that
     // player's palette bank (pen & 0xfc0). Null/-1 = retail art. Never serialized.
     std::array<std::shared_ptr<const std::vector<u8>>, 2> player_gfx{};
     std::array<int, 2> player_gfx_bank{-1, -1};
+    // AI companion skin graphics (presentation cache, never serialized; banks 55..58).
+    std::array<std::shared_ptr<const std::vector<u8>>, kMaxCompanions> companion_gfx{};
     // Variant pickup emblem (variant_emblems.hpp) for the DMA record being drawn: rows, or null.
     // Pens are resolved from the record's own palette bank; the frame keeps its retail pens. Only
     // effects scale with variant_grade(): 1 slow glint; 2 adds stripe pulse and sparks; 3 (very rare)
@@ -453,6 +558,31 @@ void enhanced_encore(Machine& m);
 unsigned enhanced_season(const Machine& m);
 // SHOTS.ASM KOFFC/KOFFC2/KOFF: skip the reward flight to the TV monitor; returns the retail continuation or 0.
 u32 enhanced_skip_reward_flight(Machine& m, u32 pc);
+// WAVES.ASM CTP (L8 FFE7DFC0): skip the end-of-circuit bonus tally when an active player presses START.
+// Gated by m.bonus_skip_enabled (false in reference_l8). Returns retail continuation PC (ONESND) or 0.
+u32 enhanced_bonus_results_skip(Machine& m);
+// WAVES.ASM BTOF entry: free plain transferred room tiles (OBJLST) that have scrolled off screen.
+void enhanced_release_offscreen_tiles(Machine& m);
 bool enhanced_money_room(const Machine& m);   // DOUBLE MONEY room: kill awards x2
+
+// Widescreen mega-swarm escalation (HULKS/ROBOTS/SNAKE GANG RANGRAND hooks).
+void enhanced_swarm_boost(Machine& m, unsigned kind);
+// Widescreen Ruleset 19 enemy speed (DO_DIFF), active-snake pool guard (SPWN_SNK),
+// and folded Robot CIRCL/CIRCL2 wobble (2 -> 1 proc/robot).
+void enhanced_enemy_speed(Machine& m);
+bool enhanced_snake_spawn_blocked(Machine& m);
+void enhanced_robot_fold_circl(Machine& m, unsigned period);
+void enhanced_robot_wobble_tick(Machine& m);
+// Widescreen killable combat Spinning Razor (CHASER.ASM) hooks & helpers.
+void enhanced_chaser_rlse_tick(Machine& m);
+void enhanced_chaser_door_override(Machine& m);
+void enhanced_chaser_init_hp(Machine& m);
+u32 enhanced_chaser_hit(Machine& m);
+void enhanced_chaser_tick(Machine& m);
+void enhanced_chaser_tune_vel(Machine& m);
+bool enhanced_chaser_skip_again(Machine& m);
+bool enhanced_chaser_blocks_clear(Machine& m);
+bool enhanced_chaser_damage_obj(Machine& m, u32 obj, int dmg, unsigned player);
+void enhanced_chaser_smart_bomb(Machine& m, unsigned player);
 
 } // namespace stv::gsp

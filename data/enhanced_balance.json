@@ -1,16 +1,30 @@
 {
-  "note": "Enemy motion and boss acceleration remain retail. Player movement is 13/10; player fire cadence is 6 ticks (non-stop 7, bubble retail 2). Ruleset 14 (2 December 2026) unlocks ROBOTS.ASM:929 (03FFH -> 7FFFH) so robot waves scale smoothly past 1023, ramps ordinary populations across circuits (C1 220->320%, C2 255->340%, C3 340->430%, post-boss breather -30, mega-wave soft caps, Mr. Shrapnel +50%, Tanks +30%, co-op ordinary x1.45 / specialists x1.25, encore +20%/season), raises concurrent caps (C1 grunts 220% max 84, C3 grunts 260% max 88, robots 275% max 88, squads 275% max 80, orbs 180% max 50, C1 FMAX 180% max 20, C2/C3 MAXFAT 5->8) and release rates (4x retail, sleep <= 2), fixes GETCNT 6-segment variant ammo scaling, and scales boss endurance progressively by circuit, co-op, and encore season. Enemy-to-player kills use fair contact: the killer's drawn rectangle inset by an eighth per side and a centred player band.",
+  "note": "Player movement is 13/10; player fire cadence is 6 ticks (non-stop 7, bubble retail 2). Ruleset 19 (6 December 2026) rebalances Widescreen for the 325-item + 25-turret arsenal: folds Robot CIRCL/CIRCL2 wobble natively (2 -> 1 proc/robot), unlocks SNAKE.ASM:392 (03FFH -> 7FFFH) with an active-snake pool guard at SPWN_SNK, raises concurrent caps to signed-safe limits (C1 grunts 320% max 116, C3 grunts 360% max 120, C2 robots 380% max 118, C3 robots 400% max 120, squads 360% max 104, orbs 260% max 68, C1 FMAX 250% max 28, C2/C3 MAXFAT 12, MAXTNK 2-6), ramps all enemy families (~4.33x total across all 48 rooms, trimming absurd 40-120s initial delays, mines 110%), boosts DO_DIFF enemy movement speed (+18/24/28% C1/C2/C3, +3%/Encore), raises specialist HP/aggression (FATHITS/TNKHITS/TANKDIFF/TANKDIFF2, Orb 5 HP & +67% laser rate), adds multi-door pincer mega-swarms and 3-phase bonus surges, strengthens combat Spinning Razors and progressive boss endurance (2.0-4.0x), and calibrates kill awards to 22% solo / 18% co-op. Enemy-to-player kills keep fair contact; Classic 4:3 retains 100% retail.",
   "economy": {
     "credit_price": "retail",
-    "bonus_and_score_values": "Live Widescreen ordinary arenas (BOSSON clear): enemy kill awards through SCRADD2 pay three tenths of their BCD value solo (one quarter in co-op, where retail SCRADD2 doubles kills), rounded down; DOUBLE MONEY rooms double paid kill awards. Skill rewards: chains of 10+ kills (90-frame window) pay 200 per kill past nine (max 25,000); each cleared room pays, times the circuit number, 15,000 for no lost life and 25,000 for a clear within 3/4 of par (12,500 within par; par = 15 s + 4 frames per weighted enemy unit solo, 12.5 s + 2.5 frames co-op, with orbs x2, Mr. Shrapnel x8, tanks x15). Prize pickups, keys, the circuit prize tally, boss-room kills and extra-life thresholds remain retail. Classic retains retail.",
+    "bonus_and_score_values": "Live Widescreen ordinary arenas (BOSSON clear): enemy kill awards through SCRADD2 pay 22% of their BCD value solo (18% in co-op, where retail SCRADD2 doubles kills), rounded down; DOUBLE MONEY rooms double paid kill awards. Skill rewards: chains of 10+ kills (90-frame window) pay 200 per kill past nine (max 25,000); each cleared room pays, times the circuit number, 15,000 for no lost life and 25,000 for a clear within 3/4 of par (12,500 within par; par = 15 s + 4 frames per weighted enemy unit solo, 12.5 s + 2.5 frames co-op, with orbs x2, Mr. Shrapnel x8, tanks x15). Prize pickups, keys, the circuit prize tally, boss-room kills and extra-life thresholds remain retail. Classic retains retail.",
     "extra_life_thresholds": "retail",
-    "icon_cadence_and_type_weights": "Live Widescreen scenes only: Ruleset 14 tunes weapon/power-up waits to 145 ticks between pickups (retail 140) and 235 ticks on empty rolls (retail 240), with wider arena/boss collection windows (222/405 ticks). Every ordinary (non-boss) room table gives one of its twenty slots to the grenade gun, taken from shoes while more than one remains and otherwise from the most numerous of blades, helper, ring and smart bomb. Non-extra-man, non-key pickups split evenly across the 11 item families, with tier-weighted variant drops (docs/DROP_RATES.md); prizes, cash, keys, extra-man chance and boss tables remain retail.",
+    "icon_cadence_and_type_weights": "Live Widescreen scenes only: Ruleset 19 keeps weapon/power-up waits crisp at 145 ticks between pickups (retail 140) and 235 ticks on empty rolls (retail 240), with wider arena/boss collection windows (222/405 ticks), so the 325-item + 25-turret arsenal remains abundant and essential against the massively escalated hordes.",
     "prize_values": "retail",
     "continue_penalty": "Live Widescreen only: the nth continue of a game deducts 15% / 25% / 35% (third and later) of the player's score, rounded down to 10,000, at least 100,000 and at most 1,500,000, never below zero. A join with score 0 (fresh game) resets the count. Extra-life thresholds (PNEXTREP) are untouched, so a deduction cannot re-award a life. Classic retains retail.",
-    "weapon_damage_and_duration": "Special weapon charges per segment: spray, grenade and non-stop x1.5, bubble x1.25, rounded. Variant ammo scaling hooks GETCNT across all six meter segments (85/75/62/50% by tier for recipe weapons; legacy 20 unified). Progressive boss armor keeps 3/5 (C1 Mutoid), 5/9 (C2 Scarface), 1/2 (C3 Cobra), and 4/9 (C3 Final Mutoid) player-shot contacts solo (1/2, 4/9, 2/5, 5/14 in co-op), plus +20% effective boss endurance per encore season. Variant effects and durations as WEAPON_VARIANTS.md.",
-    "rationale": "Expanded concurrent caps, unlocked robot waves, fast releases and progressive boss armor match the 300-item Widescreen toolkit while keeping clear pacing tight and extra-life economy aligned with retail."
+    "weapon_damage_and_duration": "Special weapon charges per segment: spray, grenade and non-stop x1.5, bubble x1.25, rounded. Variant ammo scaling hooks GETCNT across all six meter segments (85/75/62/50% by tier for recipe weapons; legacy 20 unified). Progressive boss armor keeps 1/2 (C1 Mutoid 2.0x), 4/9 (C2 Scarface 2.25x), 2/5 (C3 Cobra 2.5x), and 1/3 (C3 Final Mutoid 3.0x) player-shot contacts solo (2/5, 1/3, 3/10, 1/4 in co-op), plus +25% effective boss endurance per encore season and per active AI companion. Variant effects and durations as WEAPON_VARIANTS.md.",
+    "rationale": "Folded Robot wobble, unlocked Snakes with pool guards, signed-safe max concurrent caps, faster enemies, multi-tank/shrapnel crossfire, multi-door pincer swarms, and stiffer bosses create intense wall-to-wall arcade chaos where the 325-item Widescreen arsenal is genuinely required to survive."
   },
   "hooks": [
+    {
+      "pc": "0xffe37c30",
+      "instruction": "CLR A4",
+      "operands": [["R", "A4", null]],
+      "policy": "wall_ding_onto_wall",
+      "role": "REGEXPNO (SHOTS.ASM:1778), before BULL_EXP_LIST's first ANI: in live Widescreen arenas move a side-wall ding (A10 1 left / 2 right) 10 pixels outward so the BULLDINGSIDE flash sits on the wall face instead of the floor edge. The ding is already M_NOCOLL and neutral with zero velocity; bullet kill limits and timing stay as the patch points set them. Classic retains the retail path."
+    },
+    {
+      "pc": "0xffe35a60",
+      "instruction": "MOVK 1h,A1",
+      "operands": [["K", null, 1], ["R", "A1", null]],
+      "policy": "grenade_side_wall_detonate",
+      "role": "Grenade toss (SHOTS.ASM:1348, Z1 side-wall branch): retail reverses X (SLIDEX) so the grenade bounces back and BOOM2 goes off 20-45 pixels short of the side wall. In live Widescreen arenas detonate at the wall contact instead (BLWUP: EXP3 sound, shadow removed, BOOM2), as retail already does for the bottom wall. Vertical tosses (BLTDIR 1/5) and the top wall keep the retail path; Classic retains the retail path."
+    },
     {
       "pc": "0xffef86d0",
       "instruction": "MOVE *A13({W1}),A8,1",
@@ -208,6 +222,142 @@
       "operands": [["IMM", null, 3], ["R", "A0", null]],
       "policy": "encore_season",
       "role": "WAVES circuit advance after INC CIRCUIT. Live Widescreen: when circuit 3 is beaten the game loops to circuit 1 as season 2+ (score and lives kept, ordinary waves +20% per season, boss armour every 3rd contact, co-op every 2nd) instead of the congratulations and game-over path. Classic retains retail."
+    },
+    {
+      "pc": "0xffe3b4c0",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4292898288]],
+      "policy": "swarm_gang_boost",
+      "kind": 6,
+      "role": "HULKS.ASM:160 GANG CALLA RANGRAND. Live Widescreen: periodically escalates a grunt gang into a huge mega-swarm (28-42 grunts, capped by remaining wave budget and free process/object pools). Classic retains retail."
+    },
+    {
+      "pc": "0xfff2c800",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4292898288]],
+      "policy": "swarm_gang_boost",
+      "kind": 10,
+      "role": "ROBOTS.ASM:333 GANG CALLA RANGRAND. Live Widescreen: periodically escalates a robot gang into a huge mega-swarm (26-38 robots, capped by remaining wave budget and free process/object pools). Classic retains retail."
+    },
+    {
+      "pc": "0xfff45af0",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4292898288]],
+      "policy": "swarm_gang_boost",
+      "kind": 16,
+      "role": "SNAKE.ASM:203 SPWN_SNK CALLA RANGRAND. Live Widescreen: periodically escalates a snake wave into a huge mega-swarm (36-52 snakes, capped by remaining wave budget and free process/object pools). Classic retains retail."
+    },
+    {
+      "pc": "0xffe18dd0",
+      "instruction": "MOVI {L1},A0",
+      "operands": [["IMM", null, 17686256], ["R", "A0", null]],
+      "policy": "chaser_rlse_tick",
+      "role": "ROBO.ASM:1311 OVERLORD RLSE loop (every 3 frames). Live Widescreen: ticks combat Spinning Razor spawning, keeps TRAM1/TRAM2 pointed at live players, and can trigger mid-room bonus swarm waves. Classic retains retail."
+    },
+    {
+      "pc": "0xffec1430",
+      "instruction": "MOVE A0,A8",
+      "operands": [["R", "A0", null], ["R", "A8", null]],
+      "policy": "chaser_door_override",
+      "role": "CHASER.ASM:146 STRT_CHSR door selection. Live Widescreen: if this STRT_CHSR process was spawned as a combat Spinning Razor, override A0 with the chosen safe doorway (1..4) before SET_GATE_2. Classic retains retail."
+    },
+    {
+      "pc": "0xffec1630",
+      "instruction": "INC A10",
+      "operands": [["R", "A10", null]],
+      "policy": "chaser_init_hp",
+      "role": "CHASER.ASM:164 STRT_CHSR right after CREATE CHSRPID,CHASER. Live Widescreen: initializes the newly created CHASER process's HP and combat flag in unused PDATA bytes (0x140/0x150). Classic retains retail."
+    },
+    {
+      "pc": "0xffec0c10",
+      "instruction": "MOVI {L1},A0",
+      "operands": [["IMM", null, 4293274928], ["R", "A0", null]],
+      "policy": "chaser_hit_damage",
+      "role": "CHASER.ASM:75 HIT_CHSR after knockback DLY store. Live Widescreen: applies retail-calibrated weapon damage (SUBLZR/SUBSPRY/SUBSPEW/SUBGRND/SUBNOSTP/SUBSPEW2), throttles redundant TING/FLASHME spam and knockback juggle, and on lethal HP awards points and redirects to KC2's CREATE 0,KCHS1 (0xffec0e90) for authentic EXP1 + BLOW mine explosion. Classic retains retail."
+    },
+    {
+      "pc": "0xffec1040",
+      "instruction": "CLR A1",
+      "operands": [["R", "A1", null]],
+      "policy": "chaser_skip_again",
+      "role": "CHASER.ASM:111 KCHS1 after KILL and EXP1. Live Widescreen: unified explosion handler (awards Ring KC2 kill score, micro screen-shake, chain-detonates nearby razors, spawns retail WPN3 collateral mine blast in all modes) and skips the end-of-wave AGAIN respawn loop for combat Spinning Razors. Classic retains retail."
+    },
+    {
+      "pc": "0xffec7270",
+      "instruction": "JREQ {REL}",
+      "operands": [["REL", null, 4293686176]],
+      "policy": "chaser_blocks_clear",
+      "role": "ENDWAVE.ASM:656 GO1 JREQ DN right after EXISTOBJ(CLSENMY). Live Widescreen: while any combat Spinning Razor (or pending combat STRT_CHSR) is alive, hold room clear (loop to DX22 at 0xffec7340) just like any other real enemy. Classic retains retail."
+    },
+    {
+      "pc": "0xffec63d0",
+      "instruction": "MOVE @{L1},A0,0",
+      "operands": [["ABS", null, 17741328], ["R", "A0", null], ["K", null, 0]],
+      "policy": "chaser_disable_post_clear",
+      "source": "ENDWAVE.ASM:537",
+      "role": "ENDWAVE.ASM:537 DOCHS entry (post-room-clear stall timer that spawns STRT_CHSR razors). Live Widescreen: immediately exit via SUCIDE (0xffe0a5f0) so lingering in a cleared room never spawns post-clear razors. Classic retains retail."
+    },
+    {
+      "pc": "0xffec19b0",
+      "instruction": "JREQ {REL}",
+      "operands": [["REL", null, 4293663264]],
+      "policy": "chaser_halt_pause",
+      "role": "CHASER.ASM:226 LPTP JREQ LOO after MOVB @SCRL,A0. Live Widescreen: freeze combat Spinning Razors whenever @HALT != 0 (e.g. TV monitor / pause) just like all other real enemies. Classic retains retail."
+    },
+    {
+      "pc": "0xffec1bf0",
+      "instruction": "MOVB *A13({W1}),A1",
+      "operands": [["DISP", "A13", 264], ["R", "A1", null]],
+      "policy": "chaser_post_knockback",
+      "role": "CHASER.ASM:253 LPO right after bullet knockback OXPOS/OYPOS update and before CDELAY/PLTLINE seek. Live Widescreen: clamps Spinning Razors inside arena floor bounds so knockback can never push them off-screen, dynamically retargets nearest live non-doorway player in co-op, and pulses a crisp spark glint when enraged below 40% HP. Classic retains retail."
+    },
+    {
+      "pc": "0xffec1d50",
+      "instruction": "MOVE A5,*A8({W1}),1",
+      "operands": [["R", "A5", null], ["DISP", "A8", 32], ["K", null, 1]],
+      "policy": "chaser_tune_vel",
+      "role": "CHASER.ASM:268 right after CALLR PLTLINE returns (A5, A6). Live Widescreen: computes smooth Euclidean pursuit velocity scaled by circuit and low-HP enrage state with tighter turn cadence and DX==DY==0 guard. Classic retains retail."
+    },
+    {
+      "pc": "0xffe3ecd0",
+      "instruction": "MOVE A1,*A13({W1}),1",
+      "operands": [["R", "A1", null], ["DISP", "A13", 352], ["K", null, 1]],
+      "policy": "enemy_speed_scale",
+      "role": "HULKS.ASM:745 DO_DIFF/DO_DIFF2 before HSPD/H2SPD/VSPD/V2SPD storage (shared by Grunts, Robots, Snakes, Tanks, Fatmen). Live Widescreen combat: scales enemy base speed by circuit (+18/24/28%, +3%/Encore; half boost for Tanks) to close the 130% player speed gap. Classic retains retail."
+    },
+    {
+      "pc": "0xfff456b0",
+      "instruction": "MOVE @{L1},A0,0",
+      "operands": [["ABS", null, 17779200], ["R", "A0", null], ["K", null, 0]],
+      "policy": "snake_spawn_cap",
+      "role": "SNAKE.ASM:157 SPWN_SNK entry. Live Widescreen combat: enforces an active-snake cap (72 solo / 84 co-op, cap 104) and process/object pool headroom guard so massive unlocked snake waves never exhaust NPROC=240. Classic retains retail."
+    },
+    {
+      "pc": "0xfff2cdc0",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4292914080]],
+      "policy": "robot_fold_circl",
+      "period": 3,
+      "next_pc": "0xfff2cdf0",
+      "role": "ROBOTS.ASM:386 ORBTA CREATE RBTAPID,CIRCL. Live Widescreen combat: folds the 24-step ADX2/ADY2 circular wobble natively into the parent robot process (2 -> 1 proc/robot), freeing 100+ process slots for massive robot arenas. Classic retains retail."
+    },
+    {
+      "pc": "0xfff2d810",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4292914080]],
+      "policy": "robot_fold_circl",
+      "period": 2,
+      "next_pc": "0xfff2d840",
+      "role": "ROBOTS.ASM:468 GRBTA CREATE RBTAPID,CIRCL2. Live Widescreen combat: folds the 2-frame ADX2/ADY2 wobble natively into the parent gang robot process (2 -> 1 proc/robot). Classic retains retail."
+    },
+    {
+      "pc": "0xfff2dc50",
+      "instruction": "CALLA {L1}",
+      "operands": [["IMM", null, 4292914080]],
+      "policy": "robot_fold_circl",
+      "period": 3,
+      "next_pc": "0xfff2dc80",
+      "role": "ROBOTS.ASM:511 ARBTA CREATE RBTAPID,CIRCL. Live Widescreen combat: folds the 3-frame ADX2/ADY2 wobble natively into the parent robot process (2 -> 1 proc/robot). Classic retains retail."
     }
   ]
 }

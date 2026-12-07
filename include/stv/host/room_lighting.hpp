@@ -19,7 +19,7 @@ struct GpuLight {
 static_assert(sizeof(GpuLight) == 64);
 
 enum class MoodTheme : uint8_t { Steel, Neon, Moonlit, Toxic, Stage, Jungle, Temple, Mutoid, Scarface, Cobra, Finale, Dome };
-enum class LightPattern : uint8_t { None, Canopy, Fan, Sparkle, Caustic };
+enum class LightPattern : uint8_t { None, Canopy, Fan, Sparkle, Caustic, Truss };
 enum class ScaffoldMotion : uint8_t { CrossSweep, OrbitSweep, Chase, Pulse, Beacon, Scanline };
 
 struct RoomLightingProfile {
@@ -76,6 +76,7 @@ struct LightingFrame {
     RoomMood previousMood{};
     unsigned gates{}, previousGates{};
     float leftGate{}, previousLeftGate{}, lightTime{}, previousLightTime{};
+    int doorLeft{-1}, doorRight{-1}, previousDoorLeft{-1}, previousDoorRight{-1};
     bool previousVisible{}, holdingOrigin{};
     RoomLightingLook look{}, previousLook{};
     // Volumetric in-scatter samples per half-resolution column (0 = off).
@@ -84,10 +85,10 @@ struct LightingFrame {
 
 class RoomLightRig {
   public:
-    static constexpr size_t MaxRoomLights = 32;
+    static constexpr size_t MaxRoomLights = 40;
     static constexpr size_t MaxLights = 2 * MaxRoomLights;
     static constexpr size_t MaxDynamic = MaxGameplayLights;
-    void reset() { current_ = {}; previous_ = {}; }
+    void reset() { current_ = {}; previous_ = {}; swing_ = {}; }
     // width/offset describe the light map: offset is the 4:3 wing shift.
     LightingFrame build(const EffectPacket &, int width, int offset);
 
@@ -105,9 +106,17 @@ class RoomLightRig {
         float cameraX{}, cameraY{};
         unsigned gates{};
         float leftGate{};
+        int doorLeft{-1}, doorRight{-1};
         uint64_t frame{};
         RoomLightingLook look{};
     };
+    struct SwingState {
+        float x{}, y{}, vx{}, vy{};
+        uint32_t room{};
+        uint64_t frame{};
+        bool valid{};
+    };
     Snapshot current_, previous_;
+    SwingState swing_;
 };
 } // namespace stv::host

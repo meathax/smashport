@@ -111,8 +111,8 @@ private:
 
 class ReplaySound {
 public:
-    static constexpr float kSfxGain = 1.0f, kZingGain = 0.22f, kHitGain = 0.5f;
-    static constexpr double kZingSpacing = 0.045;   // simultaneous kills ring out one after another
+    static constexpr float kSfxGain = 1.0f, kZingGain = 0.36f, kHitGain = 0.62f;
+    static constexpr double kZingSpacing = 0.040;   // simultaneous kills ring out crisply one after another
 
     void begin() { have_ = false; dcx_ = {}; dcy_ = {}; zings_.clear(); hits_.clear(); combo_ = 0; queue_t_ = 0; }
 
@@ -126,15 +126,16 @@ public:
         Zing z;
         z.hz = 1318.51 * std::pow(2.0, semis / 12.0);                  // from E6
         z.t = -std::max(0.0, queue_t_);                                 // stagger kills on one frame
+        z.combo = n;
         queue_t_ += kZingSpacing;
         z.gl = float(std::sqrt(0.5 * (1.0 - std::clamp(pan, -1.f, 1.f))));
         z.gr = float(std::sqrt(0.5 * (1.0 + std::clamp(pan, -1.f, 1.f))));
         zings_.push_back(z);
     }
-    // Host-synthesized punctuation: a riser into the slow motion and a sub boom
-    // with a camera-shutter click when it lands.
+    // Host-synthesized punctuation: a tight riser during the zoom-in and a punchy
+    // sub-boom + camera-shutter snap when slow-mo lands.
     void riser() { if (hits_.size() < 8) hits_.push_back({1, 0, 1.f}); }
-    void drop() { if (hits_.size() < 8) { hits_.push_back({0, 0, 1.f}); hits_.push_back({2, 0, .7f}); } }
+    void drop() { if (hits_.size() < 8) { hits_.push_back({0, 0, 1.15f}); hits_.push_back({2, 0, .85f}); } }
 
     // Add `frames` stereo frames at `rate` to `lr`. The ring is read from where
     // the replay cursor was (`from_pos`) to where it is now (`to_pos`), so the
@@ -174,50 +175,52 @@ public:
         }
         if (cursor_ok) { last_ = pos; have_ = true; }
         std::erase_if(zings_, [](const Zing& z) { return z.t > kZingLength; });
-        std::erase_if(hits_, [](const Hit& h) { return h.t > (h.kind == 1 ? 0.55 : 0.75); });
+        std::erase_if(hits_, [](const Hit& h) { return h.t > (h.kind == 1 ? 0.36 : 0.70); });
         queue_t_ = std::max(0.0, queue_t_ - double(frames) * dt);
     }
 
 private:
-    struct Zing { double hz = 0, t = 0; std::array<double, 3> ph{}; float gl = .7f, gr = .7f; };
+    struct Zing { double hz = 0, t = 0; std::array<double, 4> ph{}; float gl = .7f, gr = .7f; int combo = 0; };
     struct Hit { int kind = 0; double t = 0, ph = 0; float gain = 1; unsigned rng = 0x9e3779b9u; };
     static constexpr double kZingLength = 0.55;
 
-    // Metallic "zing-ping": a fast upward glide into a struck bell (inharmonic partials).
+    // Electric metallic "zing-ping": crisp upward pitch-glide into a bright bell
+    // with an extra high-shimmer partial that opens up as the kill combo climbs.
     static float voice(Zing& z, double t, double dt) {
-        const double glide = 1.0 - 0.35 * std::exp(-t / 0.012);
-        static constexpr std::array<double, 3> kRatio{1.0, 2.76, 5.40};
-        static constexpr std::array<double, 3> kTau{0.16, 0.07, 0.025};
-        static constexpr std::array<float, 3> kLevel{1.0f, 0.45f, 0.30f};
+        const double glide = 1.0 - 0.38 * std::exp(-t / 0.009);
+        static constexpr std::array<double, 4> kRatio{1.0, 2.0, 2.76, 5.40};
+        static constexpr std::array<double, 4> kTau{0.17, 0.11, 0.075, 0.028};
+        const float shimmer = z.combo >= 4 ? .38f : .18f;
+        const std::array<float, 4> level{1.0f, shimmer, 0.48f, 0.34f};
         float v = 0;
-        for (std::size_t k = 0; k < 3; ++k) {
+        for (std::size_t k = 0; k < 4; ++k) {
             z.ph[k] += z.hz * glide * kRatio[k] * dt;
             z.ph[k] -= std::floor(z.ph[k]);
-            v += float(std::sin(6.283185307 * z.ph[k])) * kLevel[k] * float(std::exp(-t / kTau[k]));
+            v += float(std::sin(6.283185307 * z.ph[k])) * level[k] * float(std::exp(-t / kTau[k]));
         }
-        return v * float(std::min(1.0, t / 0.0015));
+        return v * float(std::min(1.0, t / 0.0012));
     }
     static float hit_voice(Hit& h, double dt) {
         h.t += dt;
         const double t = h.t;
         h.rng = h.rng * 1664525u + 1013904223u;
         const float noise = float(h.rng >> 8) * (2.f / 16777216.f) - 1.f;
-        if (h.kind == 1) {   // riser: rising noise + tone over the clip's lead-in
-            if (t > 0.55) return 0.f;
-            const double u = t / 0.55, f = 500.0 + 4200.0 * u;
+        if (h.kind == 1) {   // tight riser over the zoom-in into slow motion
+            if (t > 0.36) return 0.f;
+            const double u = t / 0.36, f = 560.0 + 4800.0 * u * u;
             h.ph += f * dt; h.ph -= std::floor(h.ph);
-            return (noise * .55f + float(std::sin(6.283185307 * h.ph)) * .3f) * float(u * u) * float(h.gain);
+            return (noise * .52f + float(std::sin(6.283185307 * h.ph)) * .38f) * float(u * u) * float(h.gain);
         }
-        if (h.kind == 2) {   // camera shutter click
-            if (t > 0.014) return 0.f;
-            return noise * float(1.0 - t / 0.014) * h.gain;
+        if (h.kind == 2) {   // crisp camera shutter snap
+            if (t > 0.016) return 0.f;
+            return noise * float(1.0 - t / 0.016) * h.gain;
         }
-        // Sub boom: 120 -> 38 Hz with a short noise transient.
-        const double f = 38.0 + 82.0 * std::exp(-t / 0.11);
+        // Punchy sub boom: 140 -> 36 Hz with a sharp transient crack.
+        const double f = 36.0 + 104.0 * std::exp(-t / 0.095);
         h.ph += f * dt; h.ph -= std::floor(h.ph);
-        const float low = float(std::sin(6.283185307 * h.ph)) * float(std::exp(-t / 0.30));
-        const float crack = noise * float(std::exp(-t / 0.025f)) * .55f;
-        return (low + crack) * float(std::min(1.0, t / 0.004)) * h.gain;
+        const float low = float(std::sin(6.283185307 * h.ph)) * float(std::exp(-t / 0.28));
+        const float crack = noise * float(std::exp(-t / 0.022f)) * .65f;
+        return (low + crack) * float(std::min(1.0, t / 0.003)) * h.gain;
     }
 
     std::vector<Zing> zings_;

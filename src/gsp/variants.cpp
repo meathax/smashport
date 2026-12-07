@@ -9,6 +9,7 @@
 #include "stv/gsp/ops.hpp"
 #include "stv/gsp/scene.hpp"
 #include "stv/gsp/variant_emblems.hpp"
+#include "stv/gsp/companion_weapons.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -18,7 +19,7 @@ namespace stv::gsp {
 
 namespace {
 // ---- L8 RAM / ROM addresses (bit addresses), verified against the translation index
-constexpr u32 kActive = 0x01000000, kFree = 0x01000020;
+constexpr u32 kActive = 0x01000000, kFree = 0x01000020, kObjLst = 0x01000040;
 constexpr u32 kProcPool = 0x01086790, kProcStride = 0x5a0;
 constexpr u32 kPlyrPrcs = 0x010de2b0, kPlyrObjs = 0x010dd780;
 constexpr u32 kWorldTL = 0x01000280;         // [Y:X] packed
@@ -118,6 +119,11 @@ void set_length(s32& x, s32& y, s32 speed) {
 }
 // Recipe of a catalogue variant (ids 21..300); the original 20 stay hand-coded.
 const VariantRecipe* recipe_of(u16 v) { return v > kLegacyVariants && v < kVariantCount ? &kVariantRecipe[v] : nullptr; }
+const CompanionWeaponSpec* companion_spec_of(u16 v) {
+    if (v < kCompanionWeaponTagBase) return nullptr;
+    const unsigned idx = v - kCompanionWeaponTagBase;
+    return idx < unsigned(kCompanionCharacterCount) ? &kCompanionWeapons[idx] : nullptr;
+}
 bool burst_empty(const VariantBurst& b) { return !b.blasts && !b.frags && !b.patch && !b.cash && !b.stun && !b.shake; }
 using F = VariantFamily;
 bool fam(const VariantRecipe* r, F f) { return r && r->family == u8(f); }
@@ -134,12 +140,12 @@ static unsigned uniform(std::uint64_t h, unsigned n) {
 }
 
 // crazy.md families carried by each pickup subtype (ICINIT index - 1). The helper
-// pickup carries the rifle modifications and the companions, the spray pickup the
-// spread shots and the shotguns; every other pickup carries one family.
-static unsigned families_of(unsigned sub, F out[2]) {
+// pickup carries the rifle modifications, companions, and deployable turrets; the spray
+// pickup carries spread shots and shotguns; every other pickup carries one family.
+static unsigned families_of(unsigned sub, F out[3]) {
     switch (sub) {
     case 0: out[0] = F::Saws; return 1;
-    case 1: out[0] = F::Rifle; out[1] = F::Helper; return 2;
+    case 1: out[0] = F::Rifle; out[1] = F::Helper; out[2] = F::Turret; return 3;
     case 2: out[0] = F::Spread; out[1] = F::Shotgun; return 2;
     case 3: out[0] = F::Pod; return 1;
     case 4: out[0] = F::ExtraMan; return 1;
@@ -153,15 +159,15 @@ static unsigned families_of(unsigned sub, F out[2]) {
 }
 
 std::size_t variant_pool(unsigned sub, const Variant** out) {
-    struct Pools { Variant v[12][60]; std::size_t n[12]; };
+    struct Pools { Variant v[12][80]; std::size_t n[12]; };
     static const Pools pools = [] {
         Pools p{};
         for (unsigned s = 0; s < 12; ++s) {
-            F f[2];
+            F f[3];
             const unsigned nf = families_of(s, f);
             for (std::size_t i = 1; i < kVariantCount; ++i)
                 for (unsigned j = 0; j < nf; ++j)
-                    if (kVariantRecipe[i].family == u8(f[j]) && p.n[s] < 60) p.v[s][p.n[s]++] = Variant(i);
+                    if (kVariantRecipe[i].family == u8(f[j]) && p.n[s] < 80) p.v[s][p.n[s]++] = Variant(i);
         }
         return p;
     }();
@@ -208,8 +214,8 @@ Variant variant_roll(unsigned sub, std::uint8_t mode, bool boss, std::uint64_t h
         u64 w;
         bool retail = false;
         if (floor == 1) {
-            F f[2];
-            const unsigned den = families_of(sub, f) == 2 ? 6u : 3u;
+            F f[3];
+            const unsigned den = 3u * families_of(sub, f);
             const u64 u = uniform(h, unsigned(total * den));
             retail = u < total;
             w = retail ? 0 : (u - total) / (den - 1);
@@ -252,7 +258,7 @@ Variant variant_roll(unsigned sub, std::uint8_t mode, bool boss, std::uint64_t h
 int variant_subtype(Variant v) {
     switch (variant_family(v)) {
     case F::Saws: return 0;
-    case F::Rifle: case F::Helper: return 1;
+    case F::Rifle: case F::Helper: case F::Turret: return 1;
     case F::Spread: case F::Shotgun: return 2;
     case F::Pod: return 3;
     case F::ExtraMan: return 4;
@@ -269,9 +275,9 @@ unsigned pickup_type_roll(std::uint64_t h) {
     // ICINIT types: BLD HLPR SPRY POD GREN RING NSTP SHOE SMART. XTRAX 5 and
     // KEYX 7 are never produced or replaced, so the extra man and the key keep
     // the exact retail per-room table chance (and the retail FREETOT cap).
-    // HLPR and SPRY carry two crazy.md families each, so they have two shares.
-    constexpr unsigned kTypes[11] = {1, 2, 2, 3, 3, 4, 6, 8, 9, 10, 11};
-    return kTypes[uniform(h, 11)];
+    // HLPR carries 3 crazy.md families (Rifle, Helper, Turret) and SPRY carries 2 (Spread, Shotgun).
+    constexpr unsigned kTypes[12] = {1, 2, 2, 2, 3, 3, 4, 6, 8, 9, 10, 11};
+    return kTypes[uniform(h, 12)];
 }
 
 void variant_pair(unsigned sub, Variant& a, Variant& b) {
@@ -342,12 +348,16 @@ struct Ctx {
         y0 = s16(tl >> 16) + 0x21; y1 = s16(tl >> 16) + 0xfc;
     }
     template <class Fn> void each_enemy(Fn&& f) {
-        for (int e = 0; e < int(object_slots); ++e) {
-            const u32 n = object_pool_base + u32(e) * object_stride;
+        for (u32 n = l(kObjLst), guard = 0; n && guard < object_slots; n = l(n), ++guard) {
+            const int e = obj_slot(n);
+            if (e < 0) break;
+            const u16 fl = w(n + OFLAGS);
+            if (!(fl & 0x8000) || (fl & 0x0900)) continue;
             const u16 id = w(n + OID);
-            if ((id & 0xe000) != 0x8000 || !(w(n + OFLAGS) & 0x8000) || (w(n + OFLAGS) & 0x0800)) continue;
+            if ((id & 0xe000) != 0x8000 && (!m.enhanced || id != 0x0b00)) continue;
             const unsigned type = (id >> 8) & 0x1f;
             if (type == 0x15 || type == 0x16 || type == 0x05) continue;
+            if (type == 0x0a && (id & 0xff) == 0x40) continue;
             f(n, e, type);
         }
     }
@@ -404,10 +414,27 @@ struct Ctx {
         const Variant var = Variant(v);
         if ((parts & 1) && b.blasts) {
             const s32 radius = b.blasts > 1 ? (b.radius ? b.radius : 12) : 0;
-            if (!radius) queue(VariantSpawnKind::Blast, var, p, x, y, 1, 0, 0, kVarSecondary);
-            else for (int i = 0; i < b.blasts; ++i) {
-                const int a = int(phase) * 29 + i * 360 / b.blasts;
-                queue(VariantSpawnKind::Blast, var, p, x + cos_q15(a) * radius / 32768, y + sin_q15(a) * radius / 32768, 1, 0, 0, kVarSecondary);
+            if (!radius) {
+                queue(VariantSpawnKind::Blast, var, p, x, y, 1, 0, 0, kVarSecondary);
+            } else if (b.blasts >= 6 && radius >= 24) {
+                // Concentric detonation (core + inner ring + outer ring) so mega-blasts fill the screen.
+                queue(VariantSpawnKind::Blast, var, p, x, y, 1, 0, 0, kVarSecondary);
+                const int inner = (b.blasts - 1) / 3;
+                const int outer = int(b.blasts) - 1 - inner;
+                const s32 r_in = radius / 2;
+                for (int i = 0; i < inner; ++i) {
+                    const int a = int(phase) * 29 + 180 / std::max(1, inner) + i * 360 / std::max(1, inner);
+                    queue(VariantSpawnKind::Blast, var, p, x + cos_q15(a) * r_in / 32768, y + sin_q15(a) * r_in / 32768, 1, 0, 0, kVarSecondary);
+                }
+                for (int i = 0; i < outer; ++i) {
+                    const int a = int(phase) * 29 + i * 360 / std::max(1, outer);
+                    queue(VariantSpawnKind::Blast, var, p, x + cos_q15(a) * radius / 32768, y + sin_q15(a) * radius / 32768, 1, 0, 0, kVarSecondary);
+                }
+            } else {
+                for (int i = 0; i < b.blasts; ++i) {
+                    const int a = int(phase) * 29 + i * 360 / b.blasts;
+                    queue(VariantSpawnKind::Blast, var, p, x + cos_q15(a) * radius / 32768, y + sin_q15(a) * radius / 32768, 1, 0, 0, kVarSecondary);
+                }
             }
         }
         if ((parts & 2) && b.frags) {
@@ -487,6 +514,29 @@ struct Ctx {
             }
         }
         if (r.boomerang && step == r.boomerang) { vx = -vx; vy = -vy; s.proc_last[k] = 0; changed = true; }
+        if (changed) { wl(o + OXVEL, u32(vx)); wl(o + OYVEL, u32(vy)); }
+    }
+    // Companion signature weapon steering (curve, sine wave, mild homing, boomerang).
+    void steer_companion(const CompanionWeaponSpec& cw, int k, u32 o) {
+        if (obj_slot(o) < 0) return;
+        s32 vx = s32(l(o + OXVEL)), vy = s32(l(o + OYVEL));
+        const u16 step = ++s.proc_step[k];
+        bool changed = false;
+        const bool steering = step <= (cw.life ? cw.life : kSteerCap);
+        if (cw.curve && steering) {
+            int deg = cw.curve;
+            if (cw.wave && ((step / cw.wave) & 1)) deg = -deg;
+            if (s.proc_pad[k] & 0x80u) deg = -deg;
+            rotate_deg(vx, vy, deg); changed = true;
+        }
+        if (cw.home && steering) {
+            s32 ex, ey;
+            if (nearest_enemy(cx(o), cy(o), 220, ex, ey)) {
+                const s64 cross = s64(vx >> 8) * (ey - cy(o)) - s64(vy >> 8) * (ex - cx(o));
+                rotate_deg(vx, vy, cross < 0 ? -cw.home : cw.home); changed = true;
+            }
+        }
+        if (cw.boomerang && step == cw.boomerang) { vx = -vx; vy = -vy; s.proc_last[k] = 0; changed = true; }
         if (changed) { wl(o + OXVEL, u32(vx)); wl(o + OYVEL, u32(vy)); }
     }
     // A recipe item's periodic emission from player p.
@@ -664,6 +714,66 @@ bool Machine::variant_state_empty() const {
     return std::memcmp(&variants, &empty, sizeof empty) == 0;
 }
 
+// 16:9: the floor's side edges in page x for Machine::dma_draw's enemy clip. A whole sprite gives the
+// world -> page offset; the floor is a player's own LFTBND..RGTBND reach (torso PDATA+640/672) as torso
+// centres, or the room's fixed floor when nobody is on it. A door's depth of margin either side.
+void Machine::enemy_floor_dma(u32 node, u16 command, int xpos, int width, int height) {
+    if (!enhanced_combat(*this) || obj_slot(node) < 0 || width <= 0 || height <= 0) return;
+    if (width != int(rw(node + OSIZEX)) || height != int(rw(node + OSIZEY))) return;
+    const int cal = ((command & 0x10) ? xpos - (width - 1) : xpos) - s16(rw(node + OXPOS));
+    Ctx x{*this, c, variants};
+    const u32 tl = rlong(*this, kWorldTL);
+    s32 x0 = s16(tl) + 0x40, x1 = s16(tl) + (enhanced_scene(*this) ? 0x1f0 : 0x160);
+    for (int p = 0; p < 2; ++p) {
+        const u32 tp = x.torso_proc(p), o = x.torso_obj(p);
+        if (proc_slot(tp) < 0 || !o) continue;
+        const s32 hx = s32(rw(o + OSIZEX)) / 2;
+        const s32 l0 = s16(rlong(*this, tp + 0x280) >> 16) + hx, l1 = s16(rlong(*this, tp + 0x2a0) >> 16) + hx;
+        if (l1 - l0 >= 96 && l1 - l0 < 1024) { x0 = l0; x1 = l1; break; }
+    }
+    enemy_floor_x0 = x0 + cal - 14; enemy_floor_x1 = x1 + cal + 14;
+    // Rear gate leaves (OFLAGS 0x0800 images 20-30 lines tall at WAVEYX+8..22, 40 wide shut, 4 retracted),
+    // as the effects scene reads them. Another flagged image at a jamb reads wider, so keep the narrowest.
+    const s32 oy = s16(rlong(*this, 0x010ee080u) >> 16);
+    struct Leaf { int x, w; };
+    Leaf leaf[8]; int leaves = 0, top = 1 << 30;
+    for (u32 a = rlong(*this, 0x01000040u), n = 0; a && n < 420 && leaves < 8; a = rlong(*this, a), ++n) {
+        if (obj_slot(a) < 0) break;
+        if (!(rw(a + OFLAGS) & 0x0800)) continue;
+        const int w = rw(a + OSIZEX), h = rw(a + OSIZEY), lyy = s16(rw(a + OYPOS));
+        if (h < 20 || h > 30 || w < 1 || w > 40 || lyy < oy + 8 || lyy > oy + 22) continue;
+        leaf[leaves++] = {s16(rw(a + OXPOS)), w}; top = std::min(top, lyy);
+    }
+    int lx = 1 << 30, rx = -(1 << 30), lw = 0, rw_ = 0;
+    for (int i = 0; i < leaves; ++i) { lx = std::min(lx, leaf[i].x); rx = std::max(rx, leaf[i].x + leaf[i].w); }
+    for (int i = 0; i < leaves; ++i) {
+        if (leaf[i].x <= lx + 4) lw = lw ? std::min(lw, leaf[i].w) : leaf[i].w;
+        if (leaf[i].x + leaf[i].w >= rx - 4) rw_ = rw_ ? std::min(rw_, leaf[i].w) : leaf[i].w;
+    }
+    enemy_gate = lw > 0 && rw_ > 0 && rx - lx >= 40 && rx - lx <= 200;
+    enemy_gate_x0 = lx + lw; enemy_gate_x1 = rx - rw_; enemy_gate_top = top;
+    enemy_floor_top = oy + 46; enemy_cal = cal;
+    // Side gate leaves: one tall narrow image per side (12 wide shut, 8 open), pinned at the doorway's
+    // outer jamb. Only a leaf next to its floor edge counts, so a room without a side door keeps the cut.
+    for (int side = 0; side < 2; ++side) {
+        const u32 g = rlong(*this, side ? 0x010dd830u : 0x010dd810u);
+        enemy_side[side] = false;
+        if (obj_slot(g) < 0) continue;
+        const int gx = s16(rw(g + OXPOS)), gw = rw(g + OSIZEX), gy = s16(rw(g + OYPOS)), gh = rw(g + OSIZEY);
+        if (gw < 1 || gw > 16 || gh < 40 || gh > 100) continue;
+        const int edge = side ? gx - 1 : gx + gw, floor_edge = side ? x1 + 14 : x0 - 14;
+        if (std::abs(edge - floor_edge) > 24) continue;
+        enemy_side[side] = true;
+        enemy_side_x[side] = edge + cal; enemy_side_y0[side] = gy; enemy_side_y1[side] = gy + gh;
+        // Open (leaf retracted to 8 wide): retail draws enemies above the gate art (Z 159 > 132) from
+        // the screen edge in, so they walk in from outside through the doorway, over the leaf. Shut
+        // (12 wide): keep the inner-face cut so a queue never shows over the closed door.
+        enemy_side_open[side] = gw <= 8;
+        enemy_side_out[side] = (side ? gx + gw + 48 : gx - 48) + cal;
+    }
+    enemy_floor_frame = frame_number;
+}
+
 void Machine::variant_object_inserted(u32 node) {
     const int k = obj_slot(node);
     if (k >= 0) variants.icon[std::size_t(k)] = 0;
@@ -703,7 +813,9 @@ u32 Machine::variant_draw_tint(u32 node) const {
     if ((id & 0x1f00) == 0x1700) return 0;   // TYPMINE
     const int pk = proc_slot(rlong(self, node + OPLINK));
     if (pk < 0 || !variants.proc_var[std::size_t(pk)]) return 0;
-    return variant_info(Variant(variants.proc_var[std::size_t(pk)])).tint;
+    const u16 pv = variants.proc_var[std::size_t(pk)];
+    if (const auto* cw = companion_spec_of(pv)) return cw->tint;
+    return variant_info(Variant(pv)).tint;
 }
 
 int Machine::variant_icon_slot(u32 node) {
@@ -768,7 +880,7 @@ int Machine::variant_emblem_begin(u32 node, u16 command, int width, int height, 
     const EmblemRow* e = variant_emblem(v);
     (void)dx;   // flipped icons mirror the emblem in dma_draw
     if (!e || (command & 0x0f) != 0x02 || !emblem_icon_box(width, height) || (pal & 0x3f)) return 1;
-    const s64 back = s64(off) + s64(kEmblemY) * s64(rowbytes) + s64(kEmblemX + 1);
+    const s64 back = s64(off) + s64(kEmblemBackY) * s64(rowbytes) + s64(kEmblemBackX);
     const u8 bp = back >= 0 && std::size_t(back) < gfx.size() ? gfx[std::size_t(back)] : 0;
     if (!bp) return 1;   // not a framed icon image
     const auto rgb = [&](u16 p) { const u16 w = u16(pal | p); return pens[(((w & 0xc000) >> 8) | (w & 0x0f3f)) & 0x0fff]; };
@@ -874,6 +986,7 @@ u32 Machine::variant_hook(u32 pc) {
             auto& pl = s.player[p];
             if (pl.gun_timer && !--pl.gun_timer) pl.gun = 0;
             if (pl.throw_cooldown) --pl.throw_cooldown;
+            if (pl.pump) --pl.pump;
             if (pl.grace) --pl.grace;
             if (pl.stun_cool) --pl.stun_cool;
             if (pl.shake_cool) --pl.shake_cool;
@@ -927,10 +1040,13 @@ u32 Machine::variant_hook(u32 pc) {
                 if (const u32 o = x.torso_obj(p)) {
                     const s32 px = x.cx(o), py = x.cy(o);
                     for (int d = 0; d < 8; ++d) x.queue(VariantSpawnKind::Blast, V::ShockwaveShield, p, px + kDirX[d] * 44 / 100, py + kDirY[d] * 44 / 100);
-                    for (int k = 0; k < int(object_slots); ++k) {
-                        const u32 e = object_pool_base + u32(k) * object_stride;
+                    for (u32 e = x.l(kObjLst), guard = 0; e && guard < object_slots; e = x.l(e), ++guard) {
+                        if (obj_slot(e) < 0) break;
+                        const u16 fl = x.w(e + OFLAGS);
+                        if (!(fl & 0x8000) || (fl & 0x0900)) continue;
                         const u16 id = x.w(e + OID);
-                        if (!(x.w(e + OFLAGS) & 0x8000) || (id & 0xe000) != 0x8000 || ((id >> 8) & 0x1f) == 0x15) continue;
+                        const bool hit_ok = (id & 0xe000) == 0x8000 ? (((id >> 8) & 0x1f) != 0x15) : (enhanced && id == 0x0b00);
+                        if (!hit_ok) continue;
                         const s32 dx = x.cx(e) - px, dy = x.cy(e) - py;
                         if (dx * dx + dy * dy <= 80 * 80) x.queue(VariantSpawnKind::Blast, V::ShockwaveShield, p, x.cx(e), x.cy(e));
                     }
@@ -972,13 +1088,23 @@ u32 Machine::variant_hook(u32 pc) {
             // (NOSPN -> BAD), so a zero they never replace would strand them behind the
             // door, keep RBTA_CNT/HULK_CNT at MAXRBTA and stop the wave's spawns.
             const bool release = --s.stun_timer == 0;
+            bool on_objlst[object_slots]{};
+            for (u32 e = x.l(kObjLst), guard = 0; e && guard < object_slots; e = x.l(e), ++guard) {
+                const int k = obj_slot(e);
+                if (k < 0) break;
+                on_objlst[k] = true;
+            }
             for (int k = 0; k < int(object_slots); ++k) {
                 const u32 e = object_pool_base + u32(k) * object_stride;
                 const u16 id = x.w(e + OID);
                 const u32 key = ((u32(id) << 16) ^ x.l(e + OPLINK)) | 1u;
-                const bool held = (x.w(e + OFLAGS) & 0x8000) && (id & 0xe000) == 0x8000 &&
-                                  ((id >> 8) & 0x1f) != 0x15 && ((id >> 8) & 0x1f) != 0x16 &&   // shots keep flying
-                                  !boss_type((id >> 8) & 0x1f);   // bosses are never frozen (their movement scripts own velocity)
+                const bool is_arena_razor = enhanced && id == 0x0b00 && proc_slot(x.l(e + OPLINK)) >= 0 &&
+                                            (rb(*this, x.l(e + OPLINK) + 0x150u) & 0x08u) != 0u;
+                const bool held = on_objlst[k] && (x.w(e + OFLAGS) & 0x8000) && !(x.w(e + OFLAGS) & 0x0100) &&
+                                  (is_arena_razor ||
+                                   ((id & 0xe000) == 0x8000 &&
+                                    ((id >> 8) & 0x1f) != 0x15 && ((id >> 8) & 0x1f) != 0x16 &&   // shots keep flying
+                                    !boss_type((id >> 8) & 0x1f)));   // bosses are never frozen (their movement scripts own velocity)
                 if (!held || (s.stun_key[k] && s.stun_key[k] != key)) s.stun_key[k] = 0;   // gone or slot reused
                 if (!held) continue;
                 if (!s.stun_key[k]) { s.stun_key[k] = key; s.stun_vx[k] = s32(x.l(e + OXVEL)); s.stun_vy[k] = s32(x.l(e + OYVEL)); }
@@ -999,13 +1125,17 @@ u32 Machine::variant_hook(u32 pc) {
             const VariantSpawn q = s.spawn[i];
             const auto qk = VariantSpawnKind(q.kind);
             if (qk == VariantSpawnKind::Blast || qk == VariantSpawnKind::Patch || qk == VariantSpawnKind::Trail ||
-                qk == VariantSpawnKind::Fragment || qk == VariantSpawnKind::PodShot) {
-                if (child_free < Ctx::kChildReserve) continue;   // dropped: keep the retail pool healthy
+                qk == VariantSpawnKind::Fragment || qk == VariantSpawnKind::PodShot ||
+                qk == VariantSpawnKind::CompanionRifle || qk == VariantSpawnKind::CompanionRocket) {
+                const int reserve = (q.flags & kVarCompanionFlag) ? 64 : Ctx::kChildReserve;
+                if (child_free < reserve) continue;   // dropped: keep the retail pool healthy
                 --child_free;
             }
             const int owner = q.owner - 1;
             const u32 torso = owner >= 0 && owner < 2 ? x.torso_obj(owner) : 0;
             const u32 a8 = torso ? torso : object_pool_base;
+            if ((q.flags & kVarCompanionFlag) && (x.w(kBDir) == 0 || x.w(kBDir) > 9))
+                x.ww(kBDir, 1);   // ensure L_ffe35e90 has a valid compass index before human fires
             u32 proc = 0;
             VariantChild kind = VariantChild::None;
             switch (VariantSpawnKind(q.kind)) {
@@ -1014,6 +1144,8 @@ u32 Machine::variant_hook(u32 pc) {
             case VariantSpawnKind::Trail: kind = VariantChild::Trail; proc = variant_spawn(kActive, BULPID, WPN3, a8, 0, 0, u32(q.owner)); break;
             case VariantSpawnKind::Fragment: kind = VariantChild::Fragment; proc = variant_spawn(kActive, BULPID, WPN2, a8, 0, 0, u32(q.owner)); break;
             case VariantSpawnKind::PodShot: kind = VariantChild::PodShot; proc = variant_spawn(kActive, BULPID, WPN3, a8, 0, 0, u32(q.owner)); break;
+            case VariantSpawnKind::CompanionRifle: kind = VariantChild::CompanionRifle; proc = variant_spawn(kActive, BULPID, WPN1, a8, 0, 0, u32(q.owner)); break;
+            case VariantSpawnKind::CompanionRocket: kind = VariantChild::CompanionRocket; proc = variant_spawn(kActive, BULPID, WPN5, a8, 0, 0, u32(q.owner)); break;
             case VariantSpawnKind::Shake:
                 if (!shaking) shaking = variant_spawn(kActive, 0, SHAKE_CALL, 0, 0, u32(q.age), 0) != 0;
                 break;
@@ -1032,6 +1164,45 @@ u32 Machine::variant_hook(u32 pc) {
                     if (const int k = proc_slot(proc); k >= 0) shot_muzzles[std::size_t(k)] = 0;
                 }
                 break;
+            case VariantSpawnKind::OpenGate: {
+                // Guest-safe retail Williams steel gate open/hold (ROBODOOR.ASM: 0=Left, 1=Right, 2=Top).
+                // Never open while HALT is active (prevents INIT_RAM clearing KP_* while OPEN*SIDE sleeps
+                // in SL2, which would underflow KP_* from 0 -> 0xFF permanently), only operates when the
+                // live KEEP_*_GATE object belongs to the requested doorway, never overwrites an exit door
+                // held open indefinitely (KP_* & 0x80), and never interrupts a closing gate (KP_* == 1).
+                if (rw(0x010eb7f0u) != 0u) break;
+                const unsigned door = q.pad;
+                if (door < 3u) {
+                    static constexpr u32 kGateAddr[3]   = {0x010ee9b8u, 0x010ee9c0u, 0x010ee9c8u}; // KP_LS/RS/TS
+                    static constexpr u32 kGateKeep[3]   = {0x010dd810u, 0x010dd830u, 0x010dd850u}; // KEEP_LFT/RGT/TOPL_GATE
+                    static constexpr u16 kGatePid[3]    = {225u, 226u, 227u};                      // DRLPID/DRRPID/DRTOPID
+                    static constexpr u32 kGateOpenPc[3] = {0xffed0720u, 0xffed0d90u, 0xffed1dd0u}; // OPENLSIDE/OPENRSIDE/OPENTOP
+                    const u32 keep = rlong(*this, kGateKeep[door]);
+                    const bool top_ok = (door != 2u) || (obj_slot(rlong(*this, 0x010dd870u)) >= 0 &&
+                                                         (x.w(rlong(*this, 0x010dd870u) + OFLAGS) & 0x8000u) != 0u);
+                    if (obj_slot(keep) >= 0 && (x.w(keep + OFLAGS) & 0x8000u) && top_ok) {
+                        const s32 gx = s16(x.w(keep + OXPOS)) + s32(x.w(keep + OSIZEX)) / 2;
+                        const s32 gy = s16(x.w(keep + OYPOS)) + s32(x.w(keep + OSIZEY)) / 2;
+                        if (std::abs(gx - q.x) <= 140 && std::abs(gy - q.y) <= 140) {
+                            const u8 hold = u8(std::clamp<u16>(q.age, 4u, 40u));
+                            const u8 kp = rb(*this, kGateAddr[door]);
+                            if (kp & 0x80u) {
+                                // Exit gate held open indefinitely by ENDWAVE: leave untouched.
+                            } else if (kp > 1u) {
+                                if (kp < hold) wb(*this, kGateAddr[door], hold);
+                            } else if (kp == 0u && child_free >= 28) {
+                                bool exists = false;
+                                x.each_active([&](u32 p, int) {
+                                    if (x.w(p + PROCID) == kGatePid[door]) exists = true;
+                                });
+                                if (!exists && variant_spawn(kActive, kGatePid[door], kGateOpenPc[door], 0, 0, hold, 0))
+                                    --child_free;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
             default: break;
             }
             if (const int k = proc_slot(proc); k >= 0) {
@@ -1135,14 +1306,19 @@ u32 Machine::variant_hook(u32 pc) {
         const int p = x.player_of_obj(c.a[0]);
         if (p < 0) return 0;
         auto& pl = s.player[p];
-        auto weapon = [&](unsigned type) { pl.weapon = vid(v); pl.weapon_type = u8(type); pl.fire_loop = 0; };
+        auto weapon = [&](unsigned type) { pl.weapon = vid(v); pl.weapon_type = u8(type); pl.fire_loop = 0; pl.pump = 0; };
         const VariantRecipe* r = recipe_of(vid(v));
         switch (pc) {
         case H_POW1ON: pl.blade = vid(v); x.arm_aura(p, AuraSlot::Saws, vid(v), kItemGrace); break;
-        case H_POW2ON:   // the helper pickup: rifle modifications or a companion; the retail helper still comes
+        case H_POW2ON:   // the helper pickup: rifle modifications, companions, or deployable turrets
             if (v == V::HotLead || v == V::RicochetRounds) { pl.gun = vid(v); pl.gun_timer = 600; }
             else if (fam(r, F::Rifle)) { pl.gun = vid(v); pl.gun_timer = r->time; }
             else if (fam(r, F::Helper)) x.arm_aura(p, AuraSlot::Helper, vid(v), r->time);
+            else if (fam(r, F::Turret)) {
+                const s32 tx = obj_slot(c.a[8]) >= 0 ? x.cx(c.a[8]) : x.cx(c.a[0]);
+                const s32 ty = obj_slot(c.a[8]) >= 0 ? x.cy(c.a[8]) : x.cy(c.a[0]);
+                turrets_deploy(*this, p, vid(v), tx, ty);
+            }
             break;
         case H_SPRAYON: weapon(1); break;
         case H_PODON: weapon(2); break;
@@ -1262,6 +1438,11 @@ u32 Machine::variant_hook(u32 pc) {
             }
         }
         if (x.weapon(p, 1) == V::WallOfLead && (++pl.fire_count & 3) == 0) return R_RETS;   // slightly slower fire
+        // Pump action: a shotgun blast, then `cool` frames in which the trigger does nothing (and costs no shell).
+        if (const VariantRecipe* r = recipe_of(vid(x.weapon(p, 1))); r && r->cool) {
+            if (pl.pump) return R_RETS;
+            pl.pump = r->cool;
+        }
         return 0;
     }
     case H_SPRAY_LOOP: {
@@ -1299,9 +1480,11 @@ u32 Machine::variant_hook(u32 pc) {
     case H_DOIT: {
         const int k = proc_slot(c.a[13]);
         if (k < 0) return 0;
-        if (s.proc_kind[k] == u8(VariantChild::Fragment)) {
+        if (s.proc_kind[k] == u8(VariantChild::Fragment) || s.proc_kind[k] == u8(VariantChild::CompanionRifle)) {
             c.a[0] = u32(s.proc_x[k]) << 16; c.a[1] = u32(s.proc_y[k]) << 16;
             c.a[6] = u32(s.proc_vx[k]); c.a[7] = u32(s.proc_vy[k]);
+            // Companion WPN1 bolts rotate smoothly to their exact 360-deg analog velocity via draw_aimed_sprite.
+            if (s.proc_kind[k] == u8(VariantChild::CompanionRifle)) shot_aim[std::size_t(k)] = 0x8000u;
             return 0;
         }
         // A recipe rifle / spread / shotgun round: speed, then the extra volley once per trigger.
@@ -1316,18 +1499,25 @@ u32 Machine::variant_hook(u32 pc) {
         const u16 stamp = u16(frame_number | 1);
         if (pl.extra_frame == stamp) return 0;
         pl.extra_frame = stamp;
+        const u64 len = isqrt(u64(s64(vx) * vx + s64(vy) * vy));
         if (!fam(r, F::Rifle)) {   // spray pellets fan out themselves: the volley follows the trigger aim
             s32 ax, ay; x.aim(ax, ay);
-            const u64 len = isqrt(u64(s64(vx) * vx + s64(vy) * vy));
             vx = ax; vy = ay; set_length(vx, vy, s32(len));
         }
         const s32 px = s32(c.a[0]) >> 16, py = s32(c.a[1]) >> 16;
         const u16 life = r->life ? r->life : 40;
+        const bool cloud = fam(r, F::Shotgun) && r->pattern == 5;   // buckshot: ragged pellet speeds, not a tidy line
+        if (!burst_empty(r->muzzle)) {   // the blast off the barrel, a short step ahead of the muzzle
+            s32 mx = vx, my = vy;
+            set_length(mx, my, 22 << 16);
+            x.burst(r->muzzle, s.proc_var[k], p, px + (mx >> 16), py + (my >> 16), vx, vy, u16(frame_number));
+        }
         for (int i = 0; i < r->extra; ++i) {
             int angle, lane; bool mirror;
             Ctx::volley_slot(*r, i, mix64(frame_number * 31 + u64(i) * 0x9e37 + u64(k)), angle, lane, mirror);
             s32 ex = vx, ey = vy;
             rotate_deg(ex, ey, angle);
+            if (cloud) set_length(ex, ey, s32(len * (78 + mix64(frame_number * 131 + u64(i) * 0x51ed + u64(k)) % 48) / 100));
             s32 lx = -vy, ly = vx;
             if (lane) set_length(lx, ly, lane); else lx = ly = 0;
             if (x.queue(VariantSpawnKind::Fragment, Variant(s.proc_var[k]), p, px + lx, py + ly, life, ex, ey, kVarShot))
@@ -1338,6 +1528,15 @@ u32 Machine::variant_hook(u32 pc) {
     case H_LPTP: {
         const int k = proc_slot(c.a[13]);
         if (k < 0) return 0;
+        if (const CompanionWeaponSpec* cw = companion_spec_of(s.proc_var[k])) {
+            if (s.proc_flags[k] & kVarShot) x.steer_companion(*cw, k, c.a[8]);
+            if (s.proc_kind[k] == u8(VariantChild::Fragment) || s.proc_kind[k] == u8(VariantChild::CompanionRifle)) {
+                if (s.proc_aux[k] && --s.proc_aux[k]) return 0;
+                c.a[10] = 1;
+                return R_REGEXPNO;
+            }
+            return 0;
+        }
         const VariantRecipe* r = recipe_of(s.proc_var[k]);
         if (r && (s.proc_flags[k] & kVarShot)) {
             x.steer(*r, k, c.a[8]);
@@ -1364,6 +1563,16 @@ u32 Machine::variant_hook(u32 pc) {
             s.proc_flags[k] |= 1;
             return R_C1;
         }
+        if (const CompanionWeaponSpec* cw = companion_spec_of(s.proc_var[k])) {
+            if (!(s.proc_flags[k] & kVarShot) || obj_slot(o) < 0) return 0;
+            if (s.proc_bounce[k] < cw->bounce) {
+                ++s.proc_bounce[k];
+                s.proc_last[k] = 0;
+                reflect();
+                return R_C1;
+            }
+            return 0;
+        }
         const VariantRecipe* r = recipe_of(s.proc_var[k]);
         if (!r || !(s.proc_flags[k] & kVarShot) || obj_slot(o) < 0) return 0;
         const int p = s.proc_owner[k] - 1;
@@ -1386,6 +1595,15 @@ u32 Machine::variant_hook(u32 pc) {
         const int k = proc_slot(c.a[13]);
         if (k < 0) return 0;
         const auto kind = VariantChild(s.proc_kind[k]);
+        // Allow single-shot Widescreen mine blasts (e.g. Spinning Razor detonation) even when Variants are OFF.
+        if (!variants_active()) {
+            if (kind != VariantChild::Blast) return 0;
+            c.a[0] = u32(s.proc_x[k] - 8) << 16; c.a[1] = u32(s.proc_y[k] - 8) << 16;
+            c.a[6] = c.a[7] = 0;
+            x.ww(c.a[13] + AGE, std::max<u16>(1, s.proc_aux[k]));
+            s.proc_kind[k] = 0;
+            return 0;
+        }
         if (kind == VariantChild::PodShot) {   // a recipe pod beside the retail one: own path, retail fuse
             c.a[0] = u32(s.proc_x[k] - 8) << 16; c.a[1] = u32(s.proc_y[k] - 8) << 16;
             c.a[6] = u32(s.proc_vx[k]); c.a[7] = u32(s.proc_vy[k]);
@@ -1437,6 +1655,20 @@ u32 Machine::variant_hook(u32 pc) {
     case H_POD_BOOM: {
         const int k = proc_slot(c.a[13]);
         if (k < 0 || obj_slot(c.a[8]) < 0) return 0;
+        if (const CompanionWeaponSpec* cw = companion_spec_of(s.proc_var[k])) {
+            if (s.proc_kind[k] == u8(VariantChild::PodShot) && cw->blast_frags && !(s.proc_flags[k] & kVarSecondary)) {
+                const int p = std::clamp(int(s.proc_owner[k]) - 1, 0, 1);
+                const s32 px = x.cx(c.a[8]), py = x.cy(c.a[8]);
+                const int nf = std::min<int>(cw->blast_frags, 4);
+                const s32 spd = 22 << 14;
+                for (int i = 0; i < nf; ++i) {
+                    s32 vx = spd, vy = 0;
+                    rotate_deg(vx, vy, int(k) * 29 + i * 360 / nf);
+                    x.queue(VariantSpawnKind::Fragment, Variant(s.proc_var[k]), p, px, py, 12, vx, vy, u8(kVarSecondary | kVarCompanionFlag));
+                }
+            }
+            return 0;
+        }
         if (const VariantRecipe* r = recipe_of(s.proc_var[k]); fam(r, F::Pod) && (s.proc_flags[k] & kVarShot) &&
             (s.proc_kind[k] == u8(VariantChild::None) || s.proc_kind[k] == u8(VariantChild::PodShot))) {
             if (!burst_empty(r->impact))
@@ -1500,6 +1732,12 @@ u32 Machine::variant_hook(u32 pc) {
     case H_MISS: {
         const int k = proc_slot(c.a[13]);
         if (k < 0) return 0;
+        if (s.proc_kind[k] == u8(VariantChild::CompanionRocket)) {
+            c.a[0] = u32(s.proc_x[k]) << 16; c.a[1] = u32(s.proc_y[k]) << 16;
+            c.a[6] = u32(s.proc_vx[k]); c.a[7] = u32(s.proc_vy[k]);
+            shot_aim[std::size_t(k)] = 0x8000u;   // 360-deg analog rocket sprite rotation
+            return 0;
+        }
         s32 vx = s32(c.a[6]), vy = s32(c.a[7]);
         if (s.proc_var[k] == vid(V::TunnelRocket)) { vx = vx * 3 / 2; vy = vy * 3 / 2; }
         else if (s.proc_var[k] == vid(V::TwinSeekers)) rotate(vx, vy, kSplay[s.proc_aux[k] & 1]);
@@ -1519,6 +1757,14 @@ u32 Machine::variant_hook(u32 pc) {
     case H_MISS_LOOP: {
         const int k = proc_slot(c.a[13]);
         if (k < 0) return 0;
+        if (const CompanionWeaponSpec* cw = companion_spec_of(s.proc_var[k]); cw && s.proc_kind[k] == u8(VariantChild::CompanionRocket)) {
+            if (s.proc_flags[k] & kVarShot) x.steer_companion(*cw, k, c.a[8]);
+            if (s.proc_aux[k] && !--s.proc_aux[k]) {
+                c.a[10] = 1;
+                return R_REGEXPNO;
+            }
+            return 0;
+        }
         if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && (s.proc_flags[k] & kVarShot)) {
             x.steer(*r, k, c.a[8]);
             // A recipe rocket with a life ends there like a rifle round (LPZ_TP shares
@@ -1540,12 +1786,15 @@ u32 Machine::variant_hook(u32 pc) {
         s64 best = 180 * 180;
         s32 tx = 0, ty = 0;
         bool found = false;
-        for (int e = 0; e < int(object_slots); ++e) {
-            const u32 n = object_pool_base + u32(e) * object_stride;
+        for (u32 n = x.l(kObjLst), guard = 0; n && guard < object_slots; n = x.l(n), ++guard) {
+            if (obj_slot(n) < 0) break;
+            const u16 fl = x.w(n + OFLAGS);
+            if (!(fl & 0x8000) || (fl & 0x0900)) continue;
             const u16 id = x.w(n + OID);
-            if ((id & 0xe000) != 0x8000 || !(x.w(n + OFLAGS) & 0x8000) || (x.w(n + OFLAGS) & 0x0800)) continue;
+            if ((id & 0xe000) != 0x8000) continue;
             const unsigned type = (id >> 8) & 0x1f;
             if (type == 0x15 || type == 0x16 || type == 0x05) continue;
+            if (type == 0x0a && (id & 0xff) == 0x40) continue;
             const s32 dx = x.cx(n) - ox, dy = x.cy(n) - oy;
             const s64 d = s64(dx) * dx + s64(dy) * dy;
             if (d < best) { best = d; tx = dx; ty = dy; found = true; }
@@ -1560,6 +1809,15 @@ u32 Machine::variant_hook(u32 pc) {
     case H_MISS_WALL: {
         const int k = proc_slot(c.a[13]);
         if (k < 0 || obj_slot(c.a[8]) < 0) return 0;
+        if (const CompanionWeaponSpec* cw = companion_spec_of(s.proc_var[k]); cw && s.proc_kind[k] == u8(VariantChild::CompanionRocket)) {
+            if (cw->blast_blasts && !(s.proc_flags[k] & kVarBurst)) {
+                s.proc_flags[k] |= kVarBurst;
+                const u32 o = c.a[8];
+                const int p = std::clamp(int(s.proc_owner[k]) - 1, 0, 1);
+                x.queue(VariantSpawnKind::Blast, Variant(s.proc_var[k]), p, x.cx(o), x.cy(o), 1, 0, 0, u8(kVarSecondary | kVarCompanionFlag));
+            }
+            return 0;
+        }
         if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && (s.proc_flags[k] & kVarShot)) {
             if (!(s.proc_flags[k] & kVarBurst) && !burst_empty(r->impact)) {
                 s.proc_flags[k] |= kVarBurst;
@@ -1603,36 +1861,77 @@ u32 Machine::variant_hook(u32 pc) {
             if (ks < 0 || ko < 0) return;
             const u16 sid = x.w(self + OID), so = x.w(other + OID);
             const bool enemy = (so & 0xe000) == 0x8000;
+            const bool is_razor = enhanced && so == 0x0b00;
+            const bool target = enemy || is_razor;
             const unsigned otype = (so >> 8) & 0x1f;
-            // Widescreen progressive boss armour (Ruleset 14, 2 December 2026):
-            // faster fire, 360-degree aim, 1.5x special ammo and boss-filtered
-            // variants out-damage retail, so a deterministic Bresenham
-            // accumulator keeps num/den of player-shot contacts by boss, player
-            // count and encore season (+20% endurance/season). Shots are still consumed.
-            // Solo:  C1 Mutoid 3/5 (1.67x), C2 Scarface 5/9 (1.80x), C3 Cobra 1/2 (2.00x), C3 Final Mutoid 4/9 (2.25x).
-            // Co-op: C1 Mutoid 1/2 (2.00x), C2 Scarface 4/9 (2.25x), C3 Cobra 2/5 (2.50x), C3 Final Mutoid 5/14 (2.80x).
+            // Widescreen progressive boss armour (Ruleset 19, 6 December 2026):
+            // 325 powerups + up to 8 auto-aiming turrets + faster fire & 360-degree aim
+            // dramatically out-damage retail, so a deterministic Bresenham accumulator
+            // keeps num/den of player/turret shot contacts by boss, player count, encore
+            // season (+25%/season) and active AI companions (+15%/bot). Shots are still consumed.
+            // Solo:  C1 Mutoid 1/2 (2.00x), C2 Scarface 4/9 (2.25x), C3 Cobra 2/5 (2.50x), C3 Final Mutoid 1/3 (3.00x).
+            // Co-op: C1 Mutoid 2/5 (2.50x), C2 Scarface 1/3 (3.00x), C3 Cobra 3/10 (3.33x), C3 Final Mutoid 1/4 (4.00x).
             if ((sid & 0xff00) == 0x4200 && enemy && bother && boss_type(otype) && enhanced) {
                 const bool coop = x.w(0x010ee600u) == 3;
                 const unsigned circuit = std::min<unsigned>(x.w(kCircuit), 2u);
                 const unsigned season = enhanced_season(*this);
+                const unsigned bots = unsigned(std::clamp(companions.active_count_for_players(x.w(0x010ee600u)), 0, kMaxCompanions));
                 unsigned num, den;
-                if (circuit == 0) { num = coop ? 1u : 3u; den = coop ? 2u : 5u; }
-                else if (circuit == 1) { num = coop ? 4u : 5u; den = 9u; }
-                else if (otype == 0x0au) { num = coop ? 2u : 1u; den = coop ? 5u : 2u; }   // C3 Cobra
-                else { num = coop ? 5u : 4u; den = coop ? 14u : 9u; }                     // C3 Final Mutoid
-                if (season) den = den * (10u + 2u * season) / 10u;
+                if (circuit == 0) { num = coop ? 2u : 1u; den = coop ? 5u : 2u; }
+                else if (circuit == 1) { num = coop ? 1u : 4u; den = coop ? 3u : 9u; }
+                else if (otype == 0x0au) { num = coop ? 3u : 2u; den = coop ? 10u : 5u; }   // C3 Cobra
+                else { num = 1u; den = coop ? 4u : 3u; }                                  // C3 Final Mutoid
+                if (season) den = (den * (4u + season) + 2u) / 4u;
+                if (bots)   den = (den * (20u + 3u * bots) + 10u) / 20u;   // Ruleset 20: +15% per AI companion
+                den = std::min<unsigned>(den, 240u);
                 auto& acc = s.player[0].boss_armor;
                 const unsigned next = unsigned(acc) + num;
                 if (next >= den) acc = u8(next - den);
                 else { acc = u8(next); bother = 0; }
             }
-            if ((sid & 0xff00) == 0x4200 && enemy) {
+            if ((sid & 0xff00) == 0x4200 && target) {
                 const int k = proc_slot(x.l(self + OPLINK));
                 if (k < 0) return;
                 const Variant v = Variant(s.proc_var[k]);
                 const auto kind = VariantChild(s.proc_kind[k]);
-                const bool boss = boss_type(otype);
+                const bool boss = enemy && boss_type(otype);
                 const int p = s.proc_owner[k] - 1;
+                if (const CompanionWeaponSpec* cw = companion_spec_of(vid(v))) {
+                    const bool secondary = (s.proc_flags[k] & kVarSecondary) != 0;
+                    if (boss) {
+                        const unsigned cad = std::max<unsigned>(1u, cw->boss_cadence);
+                        if (p < 0 || (++s.player[p].damage_count % cad) != 0) bother = 0;
+                        return;
+                    }
+                    if (s.proc_last[k] != u16(ko + 1)) {
+                        s.proc_last[k] = u16(ko + 1);
+                        if (s.proc_count[k] < 255) ++s.proc_count[k];
+                        if (!is_razor || (proc_slot(x.l(other + OPLINK)) >= 0 && rb(*this, x.l(other + OPLINK) + 0x130u) != 0u))
+                            companions_note_kill(*this, int(s.proc_pad[k] & 3u));
+                        if (cw->knock) {
+                            s32 kx = s32(x.l(self + OXVEL)), ky = s32(x.l(self + OYVEL));
+                            if (!kx && !ky) { kx = x.cx(other) - x.cx(self); ky = x.cy(other) - x.cy(self); }
+                            if (kx || ky) {
+                                set_length(kx, ky, s32(cw->knock) << 16);
+                                x.wl(other + OXVAL, x.l(other + OXVAL) + u32(kx));
+                                x.wl(other + OYVAL, x.l(other + OYVAL) + u32(ky));
+                            }
+                        }
+                        if (!secondary && p >= 0 && (cw->blast_blasts || cw->patch_life)) {
+                            const u16 mark = u16(frame_number | 1);
+                            if (!s.obj_mark[ko] || u16(mark - s.obj_mark[ko]) > 8) {
+                                s.obj_mark[ko] = mark;
+                                const u8 sflags = u8(kVarSecondary | kVarCompanionFlag);
+                                if (cw->blast_blasts && cw->kind != CompanionWeaponKind::Shotgun)
+                                    x.queue(VariantSpawnKind::Blast, v, p, x.cx(other), x.cy(other), 1, 0, 0, sflags);
+                                if (cw->patch_life && x.live_children(VariantChild::Patch, p) < 4)
+                                    x.queue(VariantSpawnKind::Patch, v, p, x.cx(other), x.cy(other), cw->patch_life, 0, 0, sflags);
+                            }
+                        }
+                    }
+                    if (bself == KILL_BULL && s.proc_count[k] <= cw->pierce) bself = 0;
+                    return;
+                }
                 if (const VariantRecipe* r = recipe_of(vid(v))) {
                     const bool secondary = (s.proc_flags[k] & kVarSecondary) != 0;
                     if (boss) {   // children hurt bosses only on the recipe cadence (main rounds stay retail)
@@ -1672,8 +1971,8 @@ u32 Machine::variant_hook(u32 pc) {
                 if (v == V::TwinSeekers && boss && p >= 0) { const unsigned n = ++s.player[p].damage_count % 5; if (n == 1 || n == 2 || n == 4) bother = 0; }
                 return;
             }
-            // Recipe saws and shields: their kill burst on every enemy they touch.
-            if (enemy && !boss_type(otype) && otype != 0x15 && otype != 0x16 && ((sid & 0xff00) == 0x4d00 || sid == 0x4103 || sid == 0x4104)) {
+            // Recipe saws and shields: their kill burst on every enemy (and Spinning Razor) they touch.
+            if (target && !(enemy && (boss_type(otype) || otype == 0x15 || otype == 0x16)) && ((sid & 0xff00) == 0x4d00 || sid == 0x4103 || sid == 0x4104)) {
                 const int k = proc_slot(x.l(self + OPLINK));
                 if (k >= 0) if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && s.proc_owner[k])
                     x_hit(*r, s.proc_var[k], s.proc_owner[k] - 1, self, other, ko);
@@ -1721,6 +2020,7 @@ u32 Machine::variant_hook(u32 pc) {
     case H_RBTEXP: {   // ROBOTS RBT_EXP: A10 = killer process, A9 = killer OID
         const int k = proc_slot(c.a[10]);
         if (k < 0) return 0;
+        if (const CompanionWeaponSpec* cw = companion_spec_of(s.proc_var[k]); cw && cw->burn) { c.a[9] = 0; return 0; }
         const VariantRecipe* r = recipe_of(s.proc_var[k]);
         if (s.proc_var[k] == vid(V::HotLead) || (r && r->burn)) c.a[9] = 0;   // explode (burn) instead of shattering
         return 0;

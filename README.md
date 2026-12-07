@@ -28,7 +28,7 @@ All 100 playable contestants — the original contestant with outfits plus 99 ne
 
 ## Key features
 
-- **300 new weapons, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds to Meteor-Storm Nukes. Browse every one in the new **Compendium**.
+- **300 new weapons, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds to Meteor-Storm Nukes. Browse every one in the new **Compendium**, where your own contestant test-fires whichever prize you highlight on a live **Test Range**.
 - **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, kill chains and room bonuses, on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
 - **100 playable characters** - pick your contestant from a fighting-game style portrait grid (full list above).
 - **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! pop up right under your character.

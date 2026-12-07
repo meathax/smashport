@@ -11,8 +11,12 @@
 #include <set>
 #include <sstream>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 #endif
 
@@ -45,16 +49,36 @@ bool valid(const PcSettings& s) {
            s.camera_shake >= 0 && s.camera_shake <= 3 && s.zoom_punch >= 0 && s.zoom_punch <= 3 &&
            s.hit_flash >= 0 && s.hit_flash <= 3 && s.edge_effects >= 0 && s.edge_effects <= 3 &&
            s.weapon_signatures >= 0 && s.weapon_signatures <= 3 &&
+           s.post_heat_haze >= 0 && s.post_heat_haze <= 3 &&
+           s.post_radial_blur >= 0 && s.post_radial_blur <= 3 &&
+           s.post_broadcast_glitch >= 0 && s.post_broadcast_glitch <= 3 &&
+           s.post_halation_grain >= 0 && s.post_halation_grain <= 3 &&
+           s.post_room_grade >= 0 && s.post_room_grade <= 3 &&
            s.volume >= 0 && s.volume <= 100 && s.reverb >= 0 && s.reverb <= 2 &&
            s.announcer >= 0 && s.announcer <= 3 && s.prompt_style >= 0 && s.prompt_style <= 3 &&
            s.outfit[0] >= 0 && s.outfit[0] <= 15 && s.outfit[1] >= 0 && s.outfit[1] <= 15 &&
-           s.character[0] >= 0 && s.character[0] <= 63 && s.character[1] >= 0 && s.character[1] <= 63 &&
+           s.character[0] >= 0 && s.character[0] <= 255 && s.character[1] >= 0 && s.character[1] <= 255 &&
+           [&] {
+               for (const auto& c : s.companions)
+                   if (c.character < 0 || c.character > 255 || c.outfit < 0 || c.outfit > 15 || c.style < 0 || c.style > 5) return false;
+               return true;
+           }() &&
            s.player_name == pc_player_name(s.player_name);
 }
 bool number(std::string_view value, int& result) {
     if (value.empty()) return false;
     const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
     return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
+}
+bool number64(std::string_view value, std::uint64_t& result) {
+    if (value.empty()) return false;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
+    return parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size();
+}
+bool valid_char_id(std::string_view id) {
+    if (id.empty() || id.size() > 32) return false;
+    for (char c : id) if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    return true;
 }
 }
 
@@ -65,7 +89,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
     const bool exists = std::filesystem::exists(file, ec);
     if (!exists && !ec) { settings = first_run_settings(); return SettingsLoad::Defaults; }
     const auto size = std::filesystem::file_size(file, ec);
-    if (ec || size > 4096) { error = "PC settings could not be read (maximum 4096 bytes)"; return SettingsLoad::Invalid; }
+    if (ec || size > 16384) { error = "PC settings could not be read (maximum 16384 bytes)"; return SettingsLoad::Invalid; }
     std::ifstream input(file, std::ios::binary);
     if (!input) { error = "PC settings could not be opened"; return SettingsLoad::Invalid; }
     std::string text((std::istreambuf_iterator<char>(input)), {});
@@ -89,6 +113,13 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         const std::string key = line.substr(0, equals), value = line.substr(equals + 1);
         if (!seen.insert(key).second) return invalid();
         if (key == "name") { candidate.player_name = pc_player_name(value); continue; }
+        if (key.rfind("char_kills.", 0) == 0) {
+            const std::string_view cid = std::string_view(key).substr(11);
+            std::uint64_t k = 0;
+            if (!valid_char_id(cid) || !number64(value, k)) return invalid();
+            if (k > 0) candidate.character_kills[std::string(cid)] = k;
+            continue;
+        }
         int n = 0;
         if (!number(value, n)) return invalid();
         if (key == "version") { if (n == 0 || n > 4) return invalid(); version = true; versionNumber = n; }
@@ -140,6 +171,15 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "hit_flash") candidate.hit_flash = n;
         else if (key == "edge_effects") candidate.edge_effects = n;
         else if (key == "weapon_signatures") candidate.weapon_signatures = n;
+        else if (key == "post_prismatic_waves") { if (n != 0 && n != 1) return invalid(); candidate.post_prismatic_waves = n != 0; }
+        else if (key == "post_heat_haze") candidate.post_heat_haze = n;
+        else if (key == "post_puddle_reflections" || key == "post_lens_optics" ||
+                 key == "post_phosphor_trails" || key == "post_motion_blur") { /* removed option; old files stay valid */ }
+        else if (key == "post_radial_blur") candidate.post_radial_blur = n;
+        else if (key == "post_broadcast_glitch") candidate.post_broadcast_glitch = n;
+        else if (key == "post_halation_grain") candidate.post_halation_grain = n;
+        else if (key == "post_room_grade") candidate.post_room_grade = n;
+        else if (key == "test_graphics") { if (n != 0 && n != 1) return invalid(); } // retired: native-grid pixel-art mode is now always on
         else if (key == "temporal_trails") { if (n < 0 || n > 3) return invalid(); } // retired preference
         else if (key == "reverb") candidate.reverb = n;
         else if (key == "weapon_variants") { if (n < 0 || n > 2) return invalid(); } // retired: Widescreen always plays variants
@@ -154,7 +194,16 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "item_names") { if (n != 0 && n != 1) return invalid(); candidate.item_names = n != 0; }
         else if (key == "outfit_p1" || key == "outfit_p2") { if (n < 0 || n > 15) return invalid(); candidate.outfit[key == "outfit_p2"] = n; }
         else if (key == "button_prompts") { if (n < 0 || n > 3) return invalid(); candidate.prompt_style = n; }
-        else if (key == "character_p1" || key == "character_p2") { if (n < 0 || n > 63) return invalid(); candidate.character[key == "character_p2"] = n; }
+        else if (key == "character_p1" || key == "character_p2") { if (n < 0 || n > 255) return invalid(); candidate.character[key == "character_p2"] = n; }
+        else if (key.rfind("companion_", 0) == 0 && key.size() >= 13 && key[10] >= '0' && key[10] <= '3' && key[11] == '_') {
+            const std::size_t idx = std::size_t(key[10] - '0');
+            const std::string_view field = std::string_view(key).substr(12);
+            if (field == "on") { if (n != 0 && n != 1) return invalid(); if (idx < candidate.companions.size()) candidate.companions[idx].enabled = n != 0; }
+            else if (field == "char") { if (n < 0 || n > 255) return invalid(); if (idx < candidate.companions.size()) candidate.companions[idx].character = n; }
+            else if (field == "outfit") { if (n < 0 || n > 15) return invalid(); if (idx < candidate.companions.size()) candidate.companions[idx].outfit = n; }
+            else if (field == "style") { if (n < 0 || n > 5) return invalid(); if (idx < candidate.companions.size()) candidate.companions[idx].style = 0; }
+            else return invalid();
+        }
         else if (key == "reduce_shake" || key == "reduce_flashing" || key == "reduce_motion") {
             if (n != 0 && n != 1) return invalid();
             if (key == "reduce_shake") candidate.reduce_shake = n != 0;
@@ -174,11 +223,12 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
             if (key == "hires_audio") candidate.hires_audio = n != 0;
             if (key == "kill_tick") candidate.kill_tick = n != 0;
         }
-        else if (key == "smooth_motion" || key == "unlocked_fps" || key == "fullscreen" || key == "exclusive_fullscreen" || key == "vsync" || key == "fps" || key == "muted" || key == "swap_pads") {
+        else if (key == "smooth_motion" || key == "unlocked_fps" || key == "fullscreen" || key == "exclusive_fullscreen" || key == "menu_3d" || key == "vsync" || key == "fps" || key == "muted" || key == "swap_pads") {
             if (n != 0 && n != 1) return invalid();
             // smooth_motion is retired; old values are accepted and ignored.
             if (key == "fullscreen") candidate.fullscreen = n != 0;
             if (key == "exclusive_fullscreen") candidate.exclusive_fullscreen = n != 0;
+            if (key == "menu_3d") candidate.menu_3d = n != 0;
             if (key == "vsync") candidate.vsync = n != 0;
             if (key == "unlocked_fps") candidate.unlocked_fps = n != 0;
             if (key == "fps") candidate.show_fps = n != 0;
@@ -252,11 +302,18 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nhit_flash=" << settings.hit_flash
            << "\nedge_effects=" << settings.edge_effects
            << "\nweapon_signatures=" << settings.weapon_signatures
+           << "\npost_prismatic_waves=" << int(settings.post_prismatic_waves)
+           << "\npost_heat_haze=" << settings.post_heat_haze
+           << "\npost_radial_blur=" << settings.post_radial_blur
+           << "\npost_broadcast_glitch=" << settings.post_broadcast_glitch
+           << "\npost_halation_grain=" << settings.post_halation_grain
+           << "\npost_room_grade=" << settings.post_room_grade
            << "\nreduce_shake=" << int(settings.reduce_shake)
            << "\nreduce_flashing=" << int(settings.reduce_flashing)
            << "\nreduce_motion=" << int(settings.reduce_motion)
            << "\nfilter=" << settings.filter << "\nfullscreen=" << int(settings.fullscreen)
            << "\nexclusive_fullscreen=" << int(settings.exclusive_fullscreen)
+           << "\nmenu_3d=" << int(settings.menu_3d)
            << "\nsmooth_motion=0\nrun_ahead=" << settings.run_ahead
            << "\nvsync=" << int(settings.vsync) << "\nunlocked_fps=" << int(settings.unlocked_fps) << "\nfps=" << int(settings.show_fps)
            << "\nvolume=" << settings.volume << "\nmuted=" << int(settings.muted)
@@ -274,6 +331,14 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nbutton_prompts=" << settings.prompt_style
            << "\ncharacter_p1=" << settings.character[0] << "\ncharacter_p2=" << settings.character[1]
            << "\nswap_pads=" << int(settings.swap_pads)<< "\nname=" << settings.player_name << '\n';
+    for (std::size_t i = 0; i < settings.companions.size(); ++i) {
+        const auto& c = settings.companions[i];
+        output << "companion_" << i << "_on=" << int(c.enabled) << '\n'
+               << "companion_" << i << "_char=" << c.character << '\n'
+               << "companion_" << i << "_outfit=" << c.outfit << '\n';
+    }
+    for (const auto& [cid, k] : settings.character_kills)
+        if (k > 0 && valid_char_id(cid)) output << "char_kills." << cid << "=" << k << '\n';
     output.flush();
     bool ok = bool(output);
     output.close();

@@ -1,4 +1,5 @@
 #include "stv/host/gpu_resident.hpp"
+#include "stv/host/aim_crosshair.hpp"
 #include "stv/gsp/object_lifecycle.hpp"
 #ifdef _WIN32
 #include <windows.h>
@@ -17,6 +18,7 @@
 #include <array>
 #include <string>
 #include <vector>
+#include <initializer_list>
 #include "resident_bytecode.hpp"
 #include "dxr_lighting.hpp"
 #include "title_background.hpp"
@@ -33,18 +35,28 @@ float effect_level(int level){
 void check(HRESULT h,const char* message){if(FAILED(h))throw std::runtime_error(std::string(message)+": "+std::to_string(uint32_t(h)));}
 struct F4{float x,y,z,w;};
 struct CinemaParams{F4 floor,grade,boss,death;float pulse;unsigned quality,mood,pad;};
-struct Params{uint32_t width,height,casterCount,fixtureCount,tracing,tileWidth,sourceMode,pad;float dt;uint32_t reset,mask,spawns;EffectSpawn commands[256];
+struct Params{uint32_t width,height,casterCount,fixtureCount,tracing,tileWidth,sourceMode,pad;float dt;uint32_t reset,mask,spawns;EffectSpawn commands[stv::host::kEffectSpawnCapacity];
  int floorX,floorY,panX,panY;float brassDt;unsigned clearBrass,foregroundCount,hudCount;
- F4 foreground[96]; RoomLamp fixtures[6]; ShadowCaster casters[420];HudRect hud[420];F4 bounds,gates;HudRect solids[420];unsigned tick,flowCount,visualLevels,roomMood;F4 vent,flowEvents[64];HudRect floorRect;int hudBanks[420];
- CinemaParams cinema,previousCinema;unsigned floorPan;float particleLag;unsigned padding[2];HudRect recesses[32];unsigned recessCount,recessPad[3];F4 casterLag[420];};
-struct Display{float sw,sh,dw,dh;uint32_t mode;float glow,sharpen,curvature,dx,dy,pad[2];float hitFlash,vignette,chromatic,padding2;uint32_t sourceMode,pad3[3];};
+ F4 foreground[96]; F4 fixtures[12]; ShadowCaster casters[420];HudRect hud[420];F4 bounds,gates;HudRect solids[420];unsigned tick,flowCount,visualLevels,roomMood;F4 vent,flowEvents[64];HudRect floorRect;int hudBanks[420];
+ CinemaParams cinema,previousCinema;unsigned floorPan;float particleLag;unsigned padding[2];HudRect recesses[32];unsigned recessCount,recessPad[3];F4 casterLag[420];
+ F4 fixtureDir[6]; float fixtureInner[8];};
+struct Display{float sw,sh,dw,dh;uint32_t mode;float glow,sharpen,curvature,dx,dy,pad[2];float hitFlash,vignette,chromatic,padding2;uint32_t sourceMode;float hdrOn,bloomStrength,hiResDxr;float zoom,volSmoothScale,padD1,padD2;F4 heroRect[2];F4 heroLight;};
+static_assert(sizeof(Display)==144);
+struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood;};
+static_assert(sizeof(DisplayFxGpu)==16+8*16+16*16+16*16+4*16);
+struct ActiveWave{float x,y,age,maxAge,yield;};
+struct ShowOverlayGpu{F4 showRect;F4 crossRect[2];float showPan[2],showSourceSize[2];float showZoom,showPad[3];};
+static_assert(sizeof(ShowOverlayGpu)==80);
 struct CombatGlyphGpu {float x,y,dx,dy,strength;uint32_t kind,family,color;};
 struct CombatParamsGpu {uint32_t count,tileWidth,tileCapacity,padding;};
 // Must match cbuffer GiParams in resident_effects.hlsl.
 struct GiParamsGpu {uint32_t level,levels,enabled;float emitHeight;float gain,emit,flatten,falloff;
  float occlude,spriteBounce,bounceScale,fogGain;int32_t cameraX,cameraY;float padA;uint32_t padB;
- uint32_t emitterCount,fogOn;float fogHaze,fogSmoke;F4 emitters[64];};
-static_assert(sizeof(GiParamsGpu)==80+64*16);
+ uint32_t emitterCount,fogOn;float fogHaze,fogSmoke;F4 emitters[64];F4 emitterColor[24];};
+static_assert(sizeof(GiParamsGpu)==80+64*16+24*16);
+static_assert(sizeof(Params)<=65536,"Params must fit one D3D11 constant buffer");
+// Must match PoolSlots/TileWords in resident_effects.hlsl (fire bank 1696..3743).
+constexpr unsigned kPoolSlots=3744,kTileWords=121,kCursorWords=10;
 constexpr uint32_t kGiLevels=6; // 1365 px ray reach covers the 547 px light map
 }
 
@@ -83,16 +95,17 @@ struct ResidentEffects::Impl {
  ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> ctx;
  DxrLighting hardware;
  RoomLightRig roomLighting;
- std::array<ComPtr<ID3D11ComputeShader>,13> cs;
+ std::array<ComPtr<ID3D11ComputeShader>,17> cs;
  // Uncapped smooth motion: the page composed without world sprites, object
  // tags at output resolution, nearby moving tags and per-object motion.
- ComPtr<ID3D11Texture2D> backIndices,outputBack,motionTagTex,motionNearTex[2];ComPtr<ID3D11Buffer> motionBuffer;
- ComPtr<ID3D11ShaderResourceView> backSRV,outputBackSRV,motionTagSRV,motionNearSRV[2],motionSRV;
- ComPtr<ID3D11UnorderedAccessView> outputBackUAV,motionNearUAV[2],motionBufferUAV;
+ ComPtr<ID3D11Texture2D> backIndices,outputBack,outputBackHdr,motionTagTex,motionNearTex[2];ComPtr<ID3D11Buffer> motionBuffer;
+ ComPtr<ID3D11ShaderResourceView> backSRV,outputBackSRV,outputBackHdrSRV,motionTagSRV,motionNearSRV[2],motionSRV;
+ ComPtr<ID3D11UnorderedAccessView> outputBackUAV,outputBackHdrUAV,motionNearUAV[2],motionBufferUAV;
  int motionW{},motionH{},backW{},backH{};std::vector<uint16_t> motionTagRows;
- std::span<const uint16_t> pendingTags,pendingBack;std::span<const float> pendingMotion;
+ std::span<const uint16_t> pendingTags,pendingBack;std::span<const float> pendingMotion,pendingMotionExt;
  bool motionValid{};float motionLag{};unsigned fxTick{};
- // CPU copies for re-placing sprite-attached effects between game frames.
+ F4 heroRects[2]{};F4 heroLight{};   // player search rects and key-light lean for the display-resolution rim spill
+ // CPU copies for re-placing sprite-attached effects between game frames (8 floats/tag: step4 + ext4).
  std::vector<float> motionCpu;std::array<CombatGlyphGpu,kCombatGlyphCapacity> heldGlyphs{};CombatParamsGpu heldCombat{};
  unsigned heldCombatTiles{};bool glyphsShifted{};
  // The last game-frame composite's inputs, kept so draw() can re-run particle
@@ -108,11 +121,31 @@ struct ResidentEffects::Impl {
  ComPtr<ID3D11Texture2D> giEmitTex,giBounceTex,giLumaTex,giCascadeTex[2];
  ComPtr<ID3D11ShaderResourceView> giEmitSRV,giBounceSRV,giLumaSRV,giCascadeSRV[2];
  ComPtr<ID3D11UnorderedAccessView> giEmitUAV,giBounceUAV,giLumaUAV,giCascadeUAV[2];
- ComPtr<ID3D11Buffer> giConstants;int giW{},giH{};ComPtr<ID3D11ShaderResourceView> lastGi[2];
- ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps,overlayPS;
+ // Procedural surface micro-normals/roughness, 2x edge-aware A-Trous denoiser,
+ // linear HDR output, 4-mip Dual-Kawase HDR bloom pyramid, anamorphic lens streaks,
+ // and half-res 2D wave-equation liquid ripple simulation.
+ ComPtr<ID3D11Texture2D> surfaceTex,dxrDenoiseTex[2],dxrSpecDenoiseTex,outputHdr,bloomTex[4],anamorphicTex,rippleTex[2];
+ ComPtr<ID3D11ShaderResourceView> surfaceSRV,dxrDenoiseSRV[2],dxrSpecDenoiseSRV,outputHdrSRV,bloomSRV[4],anamorphicSRV,rippleSRV[2];
+ ComPtr<ID3D11UnorderedAccessView> surfaceUAV,dxrDenoiseUAV[2],dxrSpecDenoiseUAV,outputHdrUAV,rippleUAV[2];
+ ComPtr<ID3D11RenderTargetView> bloomRTV[4],anamorphicRTV;
+ int denoiseW{},denoiseH{},bloomW[4]{},bloomH[4]{},anamorphicW{},anamorphicH{},rippleW{},rippleH{};
+ unsigned rippleRead{};bool rippleActive{};
+ bool composedHdr{};uint64_t hdrSerial{},bloomSerial{~uint64_t(0)};
+ ComPtr<ID3D11Buffer> giConstants,bloomConstants,showOverlayConstants,displayFxConstants;int giW{},giH{};ComPtr<ID3D11ShaderResourceView> lastGi[2];
+ ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps,bloomDownPS,bloomUpPS,anamorphicPS,overlayPS,showOverlayPS;
+ std::vector<ActiveWave> activeWaves;float eyeExposure{1.f};
+ uint32_t currentRoomTheme{};float postClock{},empPulse{},radialPulse{},lastPostDt{1.f/60.f};
+ std::array<F4,16> displayBeamStart{},displayBeamColor{};uint32_t displayBeamCount{};
+ ComPtr<ID3D11Texture2D> showTex,crossTex;
+ ComPtr<ID3D11ShaderResourceView> showSRV,crossSRV;
+ int showTexW{},showTexH{};uint64_t showUploadedSerial{~uint64_t(0)};
+ bool showActive{};std::vector<uint32_t> showStaging;int showPendingW{},showPendingH{};uint64_t showPendingSerial{};
+ std::array<ResidentEffects::CrosshairGpu,2> crosshairs{};
+ uint32_t crossUploadedKey{~uint32_t(0)};
+ ComPtr<ID3D11BlendState> addBlend;
  // Main-menu live arena (resident_menu.hlsl): HDR scene at an adaptive
  // internal size, upscaled with bloom/tonemap; GDI menu glass blends over it.
- ComPtr<ID3D11PixelShader> menuScenePS,menuBlitPS,menuGlowPS,replayPS;
+ ComPtr<ID3D11PixelShader> menuScenePS,menuBlitPS,menuGlowPS,menuPosterPS,replayPS;
  // Room-clear replay ring: composed frames (before picture filters), one slice per game frame.
  ComPtr<ID3D11Texture2D> replayRing;ComPtr<ID3D11ShaderResourceView> replaySRV;std::vector<ComPtr<ID3D11RenderTargetView>> replayRTV;
  std::vector<uint64_t> replayTags;unsigned replayHead{};int replayW{},replayH{},replaySW{},replaySH{};bool replayFailed{};
@@ -126,7 +159,8 @@ struct ResidentEffects::Impl {
  struct MenuTimer{ComPtr<ID3D11Query> dj,a,b;bool pending{};};
  std::array<MenuTimer,4> menuTimers;int menuTimerSlot{};float menuAuto{1},menuBudget{6};ComPtr<ID3D11Buffer> menuConstants;ComPtr<ID3D11BlendState> overlayBlend,fadeBlend;float fadeLevel{1};ComPtr<ID3D11Buffer> overlayConstants;float overlayAlpha{1};
  ComPtr<ID3D11Texture2D> menuHdr;ComPtr<ID3D11RenderTargetView> menuRTV;ComPtr<ID3D11ShaderResourceView> menuSRV;int menuW{},menuH{};
- bool menuScene{};float menuTime{},menuScale{1},menuCalm{};
+ bool menuScene{},menuStatic{};float menuTime{},menuScale{1},menuCalm{};
+ ComPtr<ID3D11Texture2D> menuPoster;ComPtr<ID3D11ShaderResourceView> menuPosterSRV;bool menuPosterTried{};float menuPosterAspect{16.f/9.f}; // static main-menu poster (3D booth off)
  ComPtr<ID3D11Texture2D> menuMag;ComPtr<ID3D11ShaderResourceView> menuMagSRV;bool menuMagTried{}; // desk magazine cover from the data folder
  int menuFeedSlots{},menuLeaders{},menuPhrases{};ComPtr<ID3D11Texture2D> menuFeed;ComPtr<ID3D11ShaderResourceView> menuFeedSRV; // ROM title frame on the monitors
  ComPtr<ID3D11Buffer> constants,displayConstants,combatConstants,pool,tiles,lights,cursors,combatGlyphs,combatTiles;
@@ -150,6 +184,8 @@ struct ResidentEffects::Impl {
  ComPtr<ID3D11UnorderedAccessView> bodyUAV;
  ComPtr<ID3D11Buffer> bodyConstants;
  std::vector<EnemyRemains> pendingBodies;
+ ComPtr<ID3D11Buffer> corpseConstants;
+ std::vector<PlayerCorpse> pendingCorpses;
  ComPtr<ID3D11ShaderResourceView> stainSRV,flowSRV[2];
  ComPtr<ID3D11UnorderedAccessView> stainUAV,flowUAV[2];
  unsigned flowRead{};bool flowActive{};unsigned lastParticleMask{}; // categories live in the pool last frame
@@ -167,7 +203,7 @@ struct ResidentEffects::Impl {
  ComPtr<ID3D11Texture2D> filteredTexture;ComPtr<ID3D11RenderTargetView> filteredRTV;ComPtr<ID3D11ShaderResourceView> filteredSRV;int fw{},fh{};
  ComPtr<IDXGISwapChain1> swap;
  ComPtr<IDXGISwapChain2> swap2;
- bool supportsTearing{},useTearing{},retryPresent{},lastOverlay{},oneShot{};
+ bool supportsTearing{},useTearing{},retryPresent{},lastOverlay{},oneShot{},lastOccluded{};
  uint64_t presentRetries{};
  // Display-paced presentation: the swap chain owns a waitable object that is
  // signaled when a queued frame is retired (including variable refresh, where
@@ -269,10 +305,21 @@ struct ResidentEffects::Impl {
   ctx->CSSetShader(nullptr,nullptr,0);
   check(device->CreateVertexShader(resident_shader::vs,sizeof(resident_shader::vs),nullptr,&vs),"vs");
   check(device->CreatePixelShader(resident_shader::ps,sizeof(resident_shader::ps),nullptr,&ps),"ps");
+  check(device->CreatePixelShader(resident_shader::bloomDownPS,sizeof(resident_shader::bloomDownPS),nullptr,&bloomDownPS),"bloomDownPS");
+  check(device->CreatePixelShader(resident_shader::bloomUpPS,sizeof(resident_shader::bloomUpPS),nullptr,&bloomUpPS),"bloomUpPS");
+  check(device->CreatePixelShader(resident_shader::anamorphicPS,sizeof(resident_shader::anamorphicPS),nullptr,&anamorphicPS),"anamorphicPS");
   check(device->CreatePixelShader(resident_shader::overlayPS,sizeof(resident_shader::overlayPS),nullptr,&overlayPS),"overlayPS");
+  check(device->CreatePixelShader(resident_shader::showOverlayPS,sizeof(resident_shader::showOverlayPS),nullptr,&showOverlayPS),"showOverlayPS");
+  {D3D11_BUFFER_DESC sb{};sb.ByteWidth=sizeof(ShowOverlayGpu);sb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(device->CreateBuffer(&sb,nullptr,&showOverlayConstants),"show overlay params");}
+  {D3D11_BUFFER_DESC fb{};fb.ByteWidth=sizeof(DisplayFxGpu);fb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(device->CreateBuffer(&fb,nullptr,&displayFxConstants),"display fx params");}
+  {D3D11_BUFFER_DESC bb{};bb.ByteWidth=16;bb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(device->CreateBuffer(&bb,nullptr,&bloomConstants),"bloom params");
+   D3D11_BLEND_DESC ab{};auto& rt=ab.RenderTarget[0];rt.BlendEnable=TRUE;rt.SrcBlend=D3D11_BLEND_ONE;rt.DestBlend=D3D11_BLEND_ONE;rt.BlendOp=D3D11_BLEND_OP_ADD;
+   rt.SrcBlendAlpha=D3D11_BLEND_ONE;rt.DestBlendAlpha=D3D11_BLEND_ZERO;rt.BlendOpAlpha=D3D11_BLEND_OP_ADD;rt.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_ALL;
+   check(device->CreateBlendState(&ab,&addBlend),"bloom add blend");}
   check(device->CreatePixelShader(resident_shader::menuScenePS,sizeof(resident_shader::menuScenePS),nullptr,&menuScenePS),"menuScenePS");
   check(device->CreatePixelShader(resident_shader::menuBlitPS,sizeof(resident_shader::menuBlitPS),nullptr,&menuBlitPS),"menuBlitPS");
   check(device->CreatePixelShader(resident_shader::menuGlowPS,sizeof(resident_shader::menuGlowPS),nullptr,&menuGlowPS),"menuGlowPS");
+  check(device->CreatePixelShader(resident_shader::menuPosterPS,sizeof(resident_shader::menuPosterPS),nullptr,&menuPosterPS),"menuPosterPS");
   check(device->CreatePixelShader(resident_shader::replayPS,sizeof(resident_shader::replayPS),nullptr,&replayPS),"replayPS");
   {D3D11_BUFFER_DESC rb{};rb.ByteWidth=96;rb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(device->CreateBuffer(&rb,nullptr,&replayConstants),"replay params");}
   texture(16,1,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,menuGlow);
@@ -286,13 +333,14 @@ struct ResidentEffects::Impl {
    t.SrcBlend=t.SrcBlendAlpha=D3D11_BLEND_ZERO;t.DestBlend=t.DestBlendAlpha=D3D11_BLEND_BLEND_FACTOR;
    check(device->CreateBlendState(&bd,&fadeBlend),"fade blend");}
   D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(Params);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(device->CreateBuffer(&b,nullptr,&constants),"params");b.ByteWidth=sizeof(Display);check(device->CreateBuffer(&b,nullptr,&displayConstants),"display params");b.ByteWidth=sizeof(CombatParamsGpu);check(device->CreateBuffer(&b,nullptr,&combatConstants),"combat params");
-  structured(1696,64,pool,poolSRV,poolUAV);structured(65,16,lights,lightSRV,lightUAV);
+  structured(kPoolSlots,64,pool,poolSRV,poolUAV);structured(65,16,lights,lightSRV,lightUAV);
   {ComPtr<ID3D11UnorderedAccessView> unused;
    structured(kCombatGlyphCapacity,sizeof(CombatGlyphGpu),combatGlyphs,combatGlyphSRV,unused);
    structured(kCombatTileMax*kCombatTileCapacity,4,combatTiles,combatTileSRV,unused);
   }
   b.ByteWidth=sizeof(EffectSpawn)*256;check(device->CreateBuffer(&b,nullptr,&bodyConstants),"enemy body batch");
-  ComPtr<ID3D11ShaderResourceView> unused;structured(9,4,cursors,unused,cursorUAV);
+  b.ByteWidth=sizeof(CorpseBatch);check(device->CreateBuffer(&b,nullptr,&corpseConstants),"player corpse");
+  ComPtr<ID3D11ShaderResourceView> unused;structured(kCursorWords,4,cursors,unused,cursorUAV);
   D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;check(device->CreateRasterizerState(&rd,&raster),"raster");D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;check(device->CreateSamplerState(&sd,&sampler),"linear sampler");initialized=true;
  }
  void ensureGi(int w,int h){
@@ -325,7 +373,7 @@ struct ResidentEffects::Impl {
  // Returns the cascade-0 view the composite reads as indirect irradiance.
  ID3D11ShaderResourceView* runGi(const PcSettings& s,const EffectPacket& packet,int w,int h,int offset){
   static constexpr float gain[]{0.f,.45f,.75f,1.f},emit[]{0.f,.7f,.98f,1.26f},flatten[]{0.f,.25f,.4f,.5f};
-  static constexpr float haze[]{0.f,0.f,0.f,0.f} /* no ambient veil: only live smoke scatters */,smoke[]{0.f,.12f,.18f,.26f};
+  static constexpr float haze[]{0.f,.035f,.065f,.10f} /* focused volumetric spotlight & blast shafts */,smoke[]{0.f,.12f,.18f,.26f};
   const int level=std::clamp(s.rt_bounce,0,3),fog=std::clamp(s.vol_light,0,3);
   if(!giConstants){D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(GiParamsGpu);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(device->CreateBuffer(&b,nullptr,&giConstants),"GI params");}
   GiParamsGpu g{};g.levels=kGiLevels;g.enabled=level>0;g.gain=gain[level];g.emit=emit[level];g.flatten=flatten[level];
@@ -337,9 +385,17 @@ struct ResidentEffects::Impl {
   auto addEmitter=[&](float x0,float y0,float x1,float y1){
    if(g.emitterCount<std::size(g.emitters) && x1>x0 && y1>y0)g.emitters[g.emitterCount++]={x0+offset,y0,x1+offset,y1};
   };
+  // Blast and ground-fire lights radiate from their own colour and power: the
+  // procedural fire replaces the stock sprite, so there are no emitter pixels to read.
   for(const auto& blast:packet.dxrLights){
-   const float r=std::clamp(blast.radius*.25f,8.f,32.f);
-   addEmitter(blast.x-r,blast.y-r,blast.x+r,blast.y+r);
+   const bool spot=blast.cosOuter>-1.f;
+   const float r=spot?std::clamp(blast.radius*.16f,6.f,18.f):std::clamp(blast.radius*.25f,8.f,32.f);
+   const float cx=spot?blast.x+blast.dx*r*1.25f:blast.x;
+   const float cy=spot?blast.y+blast.dy*r*1.25f:blast.y;
+   const uint32_t i=g.emitterCount;
+   addEmitter(cx-r,cy-r,cx+r,cy+r);
+   if(i<std::size(g.emitterColor) && g.emitterCount>i)
+    g.emitterColor[i]={blast.r,blast.g,blast.b,std::clamp(blast.power*(spot?.42f:.38f)/1.5f,0.f,spot?1.4f:.8f)};
   }
   // Projectile boxes follow the emitters (padB of them): they suppress the
   // bright-sprite emission fallback so shots never light the arena.
@@ -389,11 +445,130 @@ struct ResidentEffects::Impl {
   D3D11_BUFFER_DESC d{};d.ByteWidth=n*stride;d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=stride;
   std::vector<uint8_t> zero(d.ByteWidth);D3D11_SUBRESOURCE_DATA data{zero.data(),0,0};check(device->CreateBuffer(&d,&data,buffer.ReleaseAndGetAddressOf()),"structured buffer");check(device->CreateShaderResourceView(buffer.Get(),nullptr,srv.ReleaseAndGetAddressOf()),"structured SRV");check(device->CreateUnorderedAccessView(buffer.Get(),nullptr,uav.ReleaseAndGetAddressOf()),"structured UAV");
  }
- void unbind(){ID3D11ShaderResourceView* s[16]{};ID3D11UnorderedAccessView* u[8]{};ctx->CSSetShaderResources(0,16,s);ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);ctx->PSSetShaderResources(0,10,s);ctx->OMSetRenderTargets(0,nullptr,nullptr);}
+ void ensureDenoise(int w,int h){
+  const bool hi=w<=560 && h<=256;
+  const int dw=hi?w*2:w,dh=hi?h*2:h;
+  if(denoiseW==dw && denoiseH==dh && dxrDenoiseTex[0])return;
+  for(int i=0;i<2;++i){
+   texture(dw,dh,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,dxrDenoiseTex[i]);
+   check(device->CreateShaderResourceView(dxrDenoiseTex[i].Get(),nullptr,dxrDenoiseSRV[i].ReleaseAndGetAddressOf()),"dxr denoise SRV");
+   check(device->CreateUnorderedAccessView(dxrDenoiseTex[i].Get(),nullptr,dxrDenoiseUAV[i].ReleaseAndGetAddressOf()),"dxr denoise UAV");
+  }
+  texture(dw,dh,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,dxrSpecDenoiseTex);
+  check(device->CreateShaderResourceView(dxrSpecDenoiseTex.Get(),nullptr,dxrSpecDenoiseSRV.ReleaseAndGetAddressOf()),"dxr spec denoise SRV");
+  check(device->CreateUnorderedAccessView(dxrSpecDenoiseTex.Get(),nullptr,dxrSpecDenoiseUAV.ReleaseAndGetAddressOf()),"dxr spec denoise UAV");
+  denoiseW=dw;denoiseH=dh;
+ }
+ void runSurfaceAndDenoise(int w,int h){
+  ensureDenoise(w,h);
+  if(!giConstants){D3D11_BUFFER_DESC b{};b.ByteWidth=sizeof(GiParamsGpu);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;check(device->CreateBuffer(&b,nullptr,&giConstants),"GI params");}
+  ID3D11UnorderedAccessView* noneUav=nullptr;
+  ID3D11ShaderResourceView* noneSrv[3]{};
+  ctx->CSSetShaderResources(25,3,noneSrv);
+  // 1) Procedural surface micro-normals, wetness-coupled PBR roughness & edge class.
+  auto sUav=surfaceUAV.Get();ctx->CSSetUnorderedAccessViews(0,1,&sUav,nullptr);
+  ctx->CSSetShader(cs[14].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
+  ctx->CSSetUnorderedAccessViews(0,1,&noneUav,nullptr);
+  // 2) Edge-aware A-Trous wavelet denoiser on 2x ground irradiance (2 passes) and specular (1 pass).
+  auto sSrv=surfaceSRV.Get();ctx->CSSetShaderResources(27,1,&sSrv);
+  auto cb=giConstants.Get();ctx->CSSetConstantBuffers(1,1,&cb);
+  ctx->CSSetShader(cs[15].Get(),nullptr,0);
+  const UINT gx=(UINT(denoiseW)+7)/8,gy=(UINT(denoiseH)+7)/8;
+  GiParamsGpu g{};
+  // Irradiance pass 1: raw dxrLight -> dxrDenoise[0], stride 1
+  g.level=1;g.padA=0.f;g.padB=1;ctx->UpdateSubresource(giConstants.Get(),0,nullptr,&g,0,0);
+  auto u0=dxrDenoiseUAV[0].Get();ctx->CSSetUnorderedAccessViews(0,1,&u0,nullptr);
+  ctx->Dispatch(gx,gy,1);ctx->CSSetUnorderedAccessViews(0,1,&noneUav,nullptr);
+  // Irradiance pass 2: dxrDenoise[0] -> dxrDenoise[1], stride 2
+  g.level=2;g.padA=0.f;g.padB=0;ctx->UpdateSubresource(giConstants.Get(),0,nullptr,&g,0,0);
+  auto r0=dxrDenoiseSRV[0].Get();ctx->CSSetShaderResources(25,1,&r0);
+  auto u1=dxrDenoiseUAV[1].Get();ctx->CSSetUnorderedAccessViews(0,1,&u1,nullptr);
+  ctx->Dispatch(gx,gy,1);ctx->CSSetUnorderedAccessViews(0,1,&noneUav,nullptr);
+  ctx->CSSetShaderResources(25,1,noneSrv);
+  // Specular pass: raw dxrLight[y+512] -> dxrSpecDenoise, stride 1
+  g.level=1;g.padA=512.f;g.padB=1;ctx->UpdateSubresource(giConstants.Get(),0,nullptr,&g,0,0);
+  auto us=dxrSpecDenoiseUAV.Get();ctx->CSSetUnorderedAccessViews(0,1,&us,nullptr);
+  ctx->Dispatch(gx,gy,1);ctx->CSSetUnorderedAccessViews(0,1,&noneUav,nullptr);
+  // Bind denoised outputs for giScene & composite.
+  ID3D11ShaderResourceView* bound[]{dxrDenoiseSRV[1].Get(),dxrSpecDenoiseSRV.Get(),surfaceSRV.Get()};
+  ctx->CSSetShaderResources(25,3,bound);
+ }
+ void runBloom(const PcSettings& s){
+  if(!outputHdrSRV || !bloomRTV[0])return;
+  unbind();
+  ctx->RSSetState(raster.Get());
+  ctx->VSSetShader(vs.Get(),nullptr,0);
+  ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx->OMSetDepthStencilState(nullptr,0);
+  auto sam=sampler.Get();ctx->PSSetSamplers(0,1,&sam);
+  auto cb=bloomConstants.Get();ctx->PSSetConstantBuffers(6,1,&cb);
+  // Downsample pyramid: outputHdr -> mip0 (Karis + soft-knee threshold) -> mip1 -> mip2 -> mip3
+  ctx->OMSetBlendState(nullptr,nullptr,~0u);
+  ctx->PSSetShader(bloomDownPS.Get(),nullptr,0);
+  ID3D11ShaderResourceView* src=outputHdrSRV.Get();
+  int srcW=sw,srcH=sh;
+  for(int i=0;i<4;++i){
+   auto rtv=bloomRTV[i].Get();ctx->OMSetRenderTargets(1,&rtv,nullptr);
+   D3D11_VIEWPORT vp{0,0,float(bloomW[i]),float(bloomH[i]),0,1};ctx->RSSetViewports(1,&vp);
+   const float bp[4]{1.f/float(srcW),1.f/float(srcH),i==0?1.22f:0.f,0.32f};
+   ctx->UpdateSubresource(bloomConstants.Get(),0,nullptr,bp,0,0);
+   ctx->PSSetShaderResources(12,1,&src);
+   ctx->Draw(3,0);
+   ID3D11ShaderResourceView* none=nullptr;ctx->PSSetShaderResources(12,1,&none);
+   src=bloomSRV[i].Get();srcW=bloomW[i];srcH=bloomH[i];
+  }
+  // Additive 9-tap tent upsample: mip3 -> mip2 -> mip1 -> mip0
+  ctx->OMSetBlendState(addBlend.Get(),nullptr,~0u);
+  ctx->PSSetShader(bloomUpPS.Get(),nullptr,0);
+  for(int i=3;i>0;--i){
+   auto rtv=bloomRTV[i-1].Get();ctx->OMSetRenderTargets(1,&rtv,nullptr);
+   D3D11_VIEWPORT vp{0,0,float(bloomW[i-1]),float(bloomH[i-1]),0,1};ctx->RSSetViewports(1,&vp);
+   const float bp[4]{1.f/float(bloomW[i]),1.f/float(bloomH[i]),0.f,0.f};
+   ctx->UpdateSubresource(bloomConstants.Get(),0,nullptr,bp,0,0);
+   auto upSrc=bloomSRV[i].Get();ctx->PSSetShaderResources(12,1,&upSrc);
+   ctx->Draw(3,0);
+   ID3D11ShaderResourceView* none=nullptr;ctx->PSSetShaderResources(12,1,&none);
+  }
+  ctx->OMSetBlendState(nullptr,nullptr,~0u);
+  // 1990s broadcast anamorphic horizontal streak flare from the finished bloom mip0.
+  if(anamorphicRTV && bloomSRV[0]){
+   auto rtv=anamorphicRTV.Get();ctx->OMSetRenderTargets(1,&rtv,nullptr);
+   D3D11_VIEWPORT vp{0,0,float(anamorphicW),float(anamorphicH),0,1};ctx->RSSetViewports(1,&vp);
+   const float bp[4]{1.f/float(bloomW[0]),1.f/float(bloomH[0]),0.f,0.f};
+   ctx->UpdateSubresource(bloomConstants.Get(),0,nullptr,bp,0,0);
+   auto src0=bloomSRV[0].Get();ctx->PSSetShaderResources(12,1,&src0);
+   ctx->PSSetShader(anamorphicPS.Get(),nullptr,0);
+   ctx->Draw(3,0);
+   ID3D11ShaderResourceView* none=nullptr;ctx->PSSetShaderResources(12,1,&none);
+  }
+  unbind();
+ }
+ void unbind(){ID3D11ShaderResourceView* s[23]{};ID3D11UnorderedAccessView* u[8]{};ctx->CSSetShaderResources(0,16,s);ctx->CSSetShaderResources(25,4,s);ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);ctx->PSSetShaderResources(0,23,s);ctx->OMSetRenderTargets(0,nullptr,nullptr);}
  void texture(int w,int h,DXGI_FORMAT format,unsigned bind,ComPtr<ID3D11Texture2D>& tex){D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=1;d.Format=format;d.SampleDesc.Count=1;d.BindFlags=bind;check(device->CreateTexture2D(&d,nullptr,tex.ReleaseAndGetAddressOf()),"texture");}
- void resizeSource(int w,int h){if(w==sw&&h==sh)return;unbind();flowActive=false;for(int i=0;i<2;i++){flowSRV[i].Reset();flowUAV[i].Reset();}
+ void resizeSource(int w,int h){if(w==sw&&h==sh)return;unbind();flowActive=false;rippleActive=false;for(int i=0;i<2;i++){flowSRV[i].Reset();flowUAV[i].Reset();}
   texture(w,h,DXGI_FORMAT_R32_UINT,D3D11_BIND_SHADER_RESOURCE,input);check(device->CreateShaderResourceView(input.Get(),nullptr,inputSRV.ReleaseAndGetAddressOf()),"input SRV");
   texture(w,h,DXGI_FORMAT_R32_UINT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,output);check(device->CreateShaderResourceView(output.Get(),nullptr,outputSRV.ReleaseAndGetAddressOf()),"output SRV");check(device->CreateUnorderedAccessView(output.Get(),nullptr,outputUAV.ReleaseAndGetAddressOf()),"output UAV");
+  texture(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,outputHdr);check(device->CreateShaderResourceView(outputHdr.Get(),nullptr,outputHdrSRV.ReleaseAndGetAddressOf()),"output HDR SRV");check(device->CreateUnorderedAccessView(outputHdr.Get(),nullptr,outputHdrUAV.ReleaseAndGetAddressOf()),"output HDR UAV");
+  texture(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,surfaceTex);check(device->CreateShaderResourceView(surfaceTex.Get(),nullptr,surfaceSRV.ReleaseAndGetAddressOf()),"surface SRV");check(device->CreateUnorderedAccessView(surfaceTex.Get(),nullptr,surfaceUAV.ReleaseAndGetAddressOf()),"surface UAV");
+  rippleW=std::max(1,(w+1)/2);rippleH=std::max(1,(h+1)/2);rippleRead=0;
+  for(int i=0;i<2;++i){
+   texture(rippleW,rippleH,DXGI_FORMAT_R16G16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,rippleTex[i]);
+   check(device->CreateShaderResourceView(rippleTex[i].Get(),nullptr,rippleSRV[i].ReleaseAndGetAddressOf()),"ripple SRV");
+   check(device->CreateUnorderedAccessView(rippleTex[i].Get(),nullptr,rippleUAV[i].ReleaseAndGetAddressOf()),"ripple UAV");
+   constexpr float zero[4]{};ctx->ClearUnorderedAccessViewFloat(rippleUAV[i].Get(),zero);
+  }
+  int bw=w,bh=h;
+  for(int i=0;i<4;++i){
+   bw=std::max(1,(bw+1)/2);bh=std::max(1,(bh+1)/2);bloomW[i]=bw;bloomH[i]=bh;
+   texture(bw,bh,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET,bloomTex[i]);
+   check(device->CreateShaderResourceView(bloomTex[i].Get(),nullptr,bloomSRV[i].ReleaseAndGetAddressOf()),"bloom SRV");
+   check(device->CreateRenderTargetView(bloomTex[i].Get(),nullptr,bloomRTV[i].ReleaseAndGetAddressOf()),"bloom RTV");
+  }
+  anamorphicW=bloomW[0];anamorphicH=bloomH[1];
+  texture(anamorphicW,anamorphicH,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET,anamorphicTex);
+  check(device->CreateShaderResourceView(anamorphicTex.Get(),nullptr,anamorphicSRV.ReleaseAndGetAddressOf()),"anamorphic SRV");
+  check(device->CreateRenderTargetView(anamorphicTex.Get(),nullptr,anamorphicRTV.ReleaseAndGetAddressOf()),"anamorphic RTV");
+  bloomSerial=~uint64_t(0);
   auto maskTexture=[&](auto& srv,auto& uav){
    ComPtr<ID3D11Texture2D> tex;
    texture(w,h,DXGI_FORMAT_R32_UINT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,tex);
@@ -401,8 +576,9 @@ struct ResidentEffects::Impl {
    check(device->CreateUnorderedAccessView(tex.Get(),nullptr,uav.ReleaseAndGetAddressOf()),"shadow UAV");
   };
   maskTexture(shadowSRV,shadowUAV);maskTexture(receiverSRV,receiverUAV);
-  texture(w,h,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET,postInput);check(device->CreateShaderResourceView(postInput.Get(),nullptr,postSRV.ReleaseAndGetAddressOf()),"post SRV");check(device->CreateRenderTargetView(postInput.Get(),nullptr,postRTV.ReleaseAndGetAddressOf()),"post RTV");
-  structured(((w+15)/16)*((h+15)/16)*55,4,tiles,tileSRV,tileUAV);sw=w;sh=h;serial=~uint64_t(0);
+  // 16-bit float pre-CRT handoff eliminates 8-bit shadow/volumetric banding before librashader presets.
+  texture(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET,postInput);check(device->CreateShaderResourceView(postInput.Get(),nullptr,postSRV.ReleaseAndGetAddressOf()),"post SRV");check(device->CreateRenderTargetView(postInput.Get(),nullptr,postRTV.ReleaseAndGetAddressOf()),"post RTV");
+  structured(((w+15)/16)*((h+15)/16)*kTileWords,4,tiles,tileSRV,tileUAV);sw=w;sh=h;serial=~uint64_t(0);
  }
  void createSource(int w,int h,DXGI_FORMAT format,ComPtr<ID3D11Texture2D>& tex,ComPtr<ID3D11ShaderResourceView>& view){
   texture(w,h,format,D3D11_BIND_SHADER_RESOURCE,tex);
@@ -453,6 +629,9 @@ struct ResidentEffects::Impl {
    texture(sw,sh,DXGI_FORMAT_R32_UINT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,outputBack);
    check(device->CreateShaderResourceView(outputBack.Get(),nullptr,outputBackSRV.ReleaseAndGetAddressOf()),"motion back SRV");
    check(device->CreateUnorderedAccessView(outputBack.Get(),nullptr,outputBackUAV.ReleaseAndGetAddressOf()),"motion back UAV");
+   texture(sw,sh,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,outputBackHdr);
+   check(device->CreateShaderResourceView(outputBackHdr.Get(),nullptr,outputBackHdrSRV.ReleaseAndGetAddressOf()),"motion back HDR SRV");
+   check(device->CreateUnorderedAccessView(outputBackHdr.Get(),nullptr,outputBackHdrUAV.ReleaseAndGetAddressOf()),"motion back HDR UAV");
    createSource(sw,sh,DXGI_FORMAT_R16_UINT,motionTagTex,motionTagSRV);
    for(int i=0;i<2;i++){
     texture(sw,sh,DXGI_FORMAT_R32G32B32A32_UINT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,motionNearTex[i]);
@@ -462,12 +641,12 @@ struct ResidentEffects::Impl {
    motionW=sw;motionH=sh;
   }
   if(backW!=indexW || backH!=indexH){createSource(indexW,indexH,DXGI_FORMAT_R16_UINT,backIndices,backSRV);backW=indexW;backH=indexH;}
-  if(!motionBuffer)structured(gsp::object_slots+1,16,motionBuffer,motionSRV,motionBufferUAV);
+  if(!motionBuffer)structured(ResidentEffects::kMotionTagCapacity*2,16,motionBuffer,motionSRV,motionBufferUAV);
  }
  // Uploads the motion layer for this page (sourceMode 2 centres the page at +68).
  void uploadMotion(int stride,int w,int h){
   motionValid=false;
-  const auto clear=[&]{pendingTags={};pendingBack={};pendingMotion={};};
+  const auto clear=[&]{pendingTags={};pendingBack={};pendingMotion={};pendingMotionExt={};};
   const size_t need=size_t(h-1)*stride+w;
   if(pendingTags.size()<need || pendingBack.size()<need || pendingMotion.size()<size_t(gsp::object_slots+1)*4){clear();return;}
   ensureMotion(w,h);
@@ -478,10 +657,30 @@ struct ResidentEffects::Impl {
   for(int y=0;y<copy_h;++y)std::memcpy(motionTagRows.data()+size_t(y)*sw+shift,pendingTags.data()+size_t(y)*stride,size_t(copy_w)*sizeof(uint16_t));
   ctx->UpdateSubresource(motionTagTex.Get(),0,nullptr,motionTagRows.data(),sw*2,0);
   ctx->UpdateSubresource(backIndices.Get(),0,nullptr,pendingBack.data(),stride*2,0);
-  ctx->UpdateSubresource(motionBuffer.Get(),0,nullptr,pendingMotion.data(),0,0);
-  motionCpu.assign(pendingMotion.begin(),pendingMotion.begin()+ptrdiff_t(gsp::object_slots+1)*4);
+  const size_t totalEntries=ResidentEffects::kMotionTagCapacity;
+  motionCpu.assign(totalEntries*8,0.f);
+  const size_t nTags=std::min(totalEntries,pendingMotion.size()/4);
+  const size_t nExt=std::min(totalEntries,pendingMotionExt.size()/4);
+  for(size_t i=0;i<nTags;++i){
+   float* dst=&motionCpu[i*8];
+   std::memcpy(dst,&pendingMotion[i*4],4*sizeof(float));
+   if(i<nExt){
+    std::memcpy(dst+4,&pendingMotionExt[i*4],4*sizeof(float));
+   }else{
+    dst[4]=0.f;dst[5]=0.f;dst[6]=float(i);dst[7]=0.f;
+   }
+  }
+  for(size_t i=nTags;i<totalEntries;++i){
+   float* dst=&motionCpu[i*8];
+   dst[2]=1.f;
+  }
+  // Ensure the stationary foreground tag (object_slots + 1) always has zero motion vector {0,0,1,0}.
+  const size_t staticOff=size_t(gsp::object_slots+1)*8;
+  motionCpu[staticOff+0]=0.f;motionCpu[staticOff+1]=0.f;motionCpu[staticOff+2]=1.f;motionCpu[staticOff+3]=0.f;
+  motionCpu[staticOff+4]=0.f;motionCpu[staticOff+5]=0.f;
+  ctx->UpdateSubresource(motionBuffer.Get(),0,nullptr,motionCpu.data(),0,0);
   motionValid=true;
-  pendingTags={};pendingBack={};pendingMotion={};
+  clear();
  }
  void updateArcade(std::span<const uint16_t> pixels,int stride,int w,int h,std::span<const uint32_t> pens,
                    bool wide,bool title,const EffectPacket& packet,const PcSettings& s,bool coverage,
@@ -515,15 +714,20 @@ struct ResidentEffects::Impl {
    ctx->UpdateSubresource(shadowlessIndices.Get(),0,nullptr,withoutBlobs.data(),stride*2,0);
   coverageValid=coverage && (s.hardware_rt || hasShadowlessFrame);
   if(coverageValid){
-   // Bit coverage followed by packed displayed palette owners (four bytes per
-   // word). A neighbouring sprite must not borrow another object's silhouette.
-   const int shift=padded?68:0;coverageBits.assign(size_t(h)*(32+256),0);
+   // Bit coverage, packed displayed palette owners (4 bytes/word), and packed
+   // RGB565 displayed sprite colors (2 pixels/word) for 2.5D PBR relief & metallic
+   // shading in DXR without an extra D3D11/D3D12 sync barrier.
+   const int shift=padded?68:0;coverageBits.assign(size_t(h)*(32+256+256),0);
    const auto source=hasShadowlessFrame?withoutBlobs:pixels;
    const int coverageStride=hasShadowlessFrame?stride:sourceStride;
    for(int y=0;y<h;++y){const uint16_t* row=source.data()+size_t(y)*coverageStride;uint32_t* bits=coverageBits.data()+size_t(y)*32;
     uint32_t* owners=coverageBits.data()+size_t(h)*32+size_t(y)*256;
+    uint32_t* colors=coverageBits.data()+size_t(h)*(32+256)+size_t(y)*256;
     for(int x=0;x<w;++x)if(row[x]&4096){const int at=x+shift;if(at<1024){
      bits[at>>5]|=1u<<(at&31);owners[at>>2]|=(1u+((row[x]&4032u)>>6))<<((at&3)*8);
+     const uint32_t rgb=pens[row[x]&4095u];
+     const uint32_t rgb565=(((rgb>>19)&31u)<<11)|(((rgb>>10)&63u)<<5)|((rgb>>3)&31u);
+     colors[at>>1]|=rgb565<<((at&1)*16);
     }}}
   }
   ctx->UpdateSubresource(palette.Get(),0,nullptr,pens.data(),4096*4,0);
@@ -560,18 +764,36 @@ struct ResidentEffects::Impl {
   // Intro resets clear gameplay transients. Keep the visible outgoing effect
   // pools and atlas until the camera has carried the room out of the aperture.
   p.reset=(inArena && !same) || (p.reset && !p.floorPan);
-  if(!same){floorTexture.Reset();floorSRV.Reset();floorUAV.Reset();stainTexture.Reset();stainSRV.Reset();stainUAV.Reset();}
-  if(!same){bodyTexture.Reset();bodySRV.Reset();bodyUAV.Reset();pendingBodies.clear();}
+  if(!same){
+   pendingBodies.clear();pendingCorpses.clear();
+   const int curW=floorRight-floorLeft, curH=floorBottom-floorTop;
+   const int needMargin=(p.mask&2048)?144:0;
+   // Reuse already-allocated room-decal textures across room transitions (just clear on GPU)
+   // instead of destroying and reallocating three large R32_UINT textures mid-pan.
+   if(floorTexture && curW>=sw+needMargin*2 && curH>=sh+needMargin*2 && curW<=2048 && curH<=1024){
+    constexpr UINT zero[4]{};
+    ctx->ClearUnorderedAccessViewUint(floorUAV.Get(),zero);
+    ctx->ClearUnorderedAccessViewUint(stainUAV.Get(),zero);
+    ctx->ClearUnorderedAccessViewUint(bodyUAV.Get(),zero);
+    floorLeft=x-(curW-sw)/2;floorTop=y-(curH-sh)/2;
+    floorRight=floorLeft+curW;floorBottom=floorTop+curH;
+   }else{
+    floorTexture.Reset();floorSRV.Reset();floorUAV.Reset();
+    stainTexture.Reset();stainSRV.Reset();stainUAV.Reset();
+    bodyTexture.Reset();bodySRV.Reset();bodyUAV.Reset();
+   }
+  }
   if(same){p.panX=cameraX-x;p.panY=cameraY-y;p.brassDt=float(std::min<uint64_t>(packet.frame-floorFrame,8))*.01827925f;}
   if(packet.in_arena && ((p.mask&(512u|2048u|32768u))||floorTexture)){
    const int margin=(p.mask&2048)?144:0;
    if(!floorTexture || x-margin<floorLeft || y-margin<floorTop || x+sw+margin>floorRight || y+sh+margin>floorBottom){
-    // Grow in chunks during a pan; keep the old marks at their world positions.
+    // Grow by a full room stride during a pan so floor/stain/body textures
+    // reallocate at most once per room transition instead of every 64 pixels.
     int left=x-margin,top=y-margin,right=x+sw+margin,bottom=y+sh+margin;
     if(floorTexture){
-     left=std::min(floorLeft,left<floorLeft?left-64:left);top=std::min(floorTop,top<floorTop?top-64:top);
-     right=std::max(floorRight,right>floorRight?right+64:right);
-     bottom=std::max(floorBottom,bottom>floorBottom?bottom+64:bottom);
+     left=std::min(floorLeft,left<floorLeft?left-576:left);top=std::min(floorTop,top<floorTop?top-320:top);
+     right=std::max(floorRight,right>floorRight?right+576:right);
+     bottom=std::max(floorBottom,bottom>floorBottom?bottom+320:bottom);
     }
     auto growLayer=[&](auto& old,auto& srv,auto& uav){
      ComPtr<ID3D11Texture2D> next;
@@ -615,13 +837,39 @@ struct ResidentEffects::Impl {
   if(count)flush();
   layer=nullptr;ctx->CSSetUnorderedAccessViews(0,1,&layer,nullptr);
  }
+ // A fallen player stays on the floor for the rest of the room (resident_effects
+ // stampCorpse): over the gore already there, under everything that lands later.
+ struct CorpseBatch {int rect[4];uint32_t pixels[4096];};
+ void stampCorpses(const EffectPacket& packet,bool fresh){
+  if(fresh)pendingCorpses.insert(pendingCorpses.end(),packet.corpses.begin(),packet.corpses.end());
+  if(pendingCorpses.empty())return;
+  auto cb=corpseConstants.Get();auto layer=bodyUAV.Get();
+  ctx->CSSetConstantBuffers(2,1,&cb);ctx->CSSetUnorderedAccessViews(0,1,&layer,nullptr);
+  ctx->CSSetShader(cs[13].Get(),nullptr,0);
+  static CorpseBatch batch{};
+  std::erase_if(pendingCorpses,[&](const PlayerCorpse& c){
+   if(c.w<1 || c.h<1 || size_t(c.w)*size_t(c.h)>std::size(batch.pixels) || c.pixels.size()!=size_t(c.w)*size_t(c.h))return true;
+   // An offscreen fall waits for its patch of floor to enter the atlas.
+   if(c.x<floorLeft || c.y<floorTop || c.x+c.w>floorRight || c.y+c.h>floorBottom)return false;
+   batch.rect[0]=c.x-floorLeft;batch.rect[1]=c.y-floorTop;batch.rect[2]=c.w;batch.rect[3]=c.h;
+   std::copy(c.pixels.begin(),c.pixels.end(),batch.pixels);
+   ctx->UpdateSubresource(corpseConstants.Get(),0,nullptr,&batch,0,0);
+   ctx->Dispatch(UINT(c.w+7)/8,UINT(c.h+7)/8,1);
+   return true;
+  });
+  layer=nullptr;ctx->CSSetUnorderedAccessViews(0,1,&layer,nullptr);
+ }
  void compose(const EffectPacket& packet,const PcSettings& s){
   if(!output)throw std::runtime_error("No captured frame");
   if(gpuTiming)gpuCompose.start(device.Get(),ctx.Get());passes.begin(device.Get(),ctx.Get());
   const int w=sw,h=sh;
   bool fresh=serial!=packet.serial;Params p{};p.width=w;p.height=h;p.sourceMode=sourceMode;p.pad=pixelCoverage;p.tileWidth=(w+15)/16;
+  const bool testGfx=s.test_graphics;
   p.dt=fresh?packet.dt:0;p.reset=fresh&&packet.reset;p.mask=s.enhance?((s.particles?1:0)|(s.blood?2:0)|(s.debris?4:0)|(s.smoke?8:0)|(s.fire?16:0)|(s.voxels?32:0)|arena_effect_mask(s)|environment_effect_mask(s))&~(8u|65536u):0; // smoke particles and fluid smoke field removed
   p.visualLevels=s.enhance?environment_levels(s):0;
+  if(testGfx){
+   p.mask=(p.mask&~(HardwareRayTracingEffectMask|RoomCinemaEffectMask))|TestGraphicsEffectMask;
+  }
   p.roomMood=unsigned(room_theme(packet.room))|((packet.room&0xffffu)<<8);
   const int lightOffset=sourceMode==2?68:0;
   LightingFrame lighting;
@@ -640,16 +888,27 @@ struct ResidentEffects::Impl {
    };
    p.cinema=cinemaParams(lighting.look,lighting.floor);
    if(lighting.previousVisible)p.previousCinema=cinemaParams(lighting.previousLook,lighting.previousFloor);
-   if(p.cinema.quality || p.previousCinema.quality)p.mask|=RoomCinemaEffectMask;
+   if(!testGfx && (p.cinema.quality || p.previousCinema.quality))p.mask|=RoomCinemaEffectMask;
    p.roomMood=p.cinema.mood;
   } else if(!packet.in_arena) {
    roomLighting.reset();
+  }
+  heroRects[0]=heroRects[1]={};heroLight={};
+  if(testGfx && s.enhance && s.sprite_rim && packet.in_arena){
+   for(const auto& c:packet.casters){
+    const int pid=int(c.player);
+    if(pid<1 || pid>2)continue;
+    auto& r=heroRects[pid-1];
+    const F4 box{c.x+float(lightOffset)-10,c.y-10,c.x+c.w+float(lightOffset)+10,c.y+c.h+10};
+    r=r.z>r.x?F4{std::min(r.x,box.x),std::min(r.y,box.y),std::max(r.z,box.z),std::max(r.w,box.w)}:box;
+   }
+   heroLight={1.f,packet.geometry.floor.x+packet.geometry.floor.w*.5f,packet.geometry.floor.w*.5f,0.f};
   }
   ID3D11ShaderResourceView* dxr=nullptr;
   composed.valid=false;
   if(dxrHeld){hardware.consumed();dxrHeld=false;}   // the previous frame's map may now be rewritten
   // Every arena room, its entry pan and room-to-room scrolls (room_lighting.cpp).
-  if(s.hardware_rt && lighting.floor[2]>0 &&
+  if(!testGfx && s.hardware_rt && lighting.floor[2]>0 &&
      hardware.prepare(device.Get(),ctx.Get(),false)){
       static constexpr unsigned fogSteps[]{0,4,6,8};
       lighting.volumetricSteps=fogSteps[std::clamp(s.vol_light,0,3)];
@@ -657,19 +916,19 @@ struct ResidentEffects::Impl {
                           coverageValid?std::span<const uint32_t>(coverageBits):std::span<const uint32_t>());
       if(dxr)p.mask|=HardwareRayTracingEffectMask;
   }
-  if(s.hardware_rt){
+  if(!testGfx && s.hardware_rt){
    p.mask&=~(1u<<24);
    p.visualLevels&=~(3u<<4);
   }
   usesShadowlessFrame=s.hardware_rt && hasShadowlessFrame;
   auto* arcadeIndices=usesShadowlessFrame?shadowlessSRV.Get():indicesSRV.Get();
-  p.spawns=fresh&&s.enhance?unsigned(std::min(packet.spawns.size(),size_t(256))):0;
+  p.spawns=fresh&&s.enhance?unsigned(std::min(packet.spawns.size(),stv::host::kEffectSpawnCapacity)):0;
   std::copy_n(packet.spawns.begin(),p.spawns,p.commands);
   if(sourceMode==2)for(unsigned i=0;i<p.spawns;++i)
    if(p.commands[i].kind==10)p.commands[i].x+=68; // centered native aperture
   p.tick=unsigned(packet.frame);fxTick=unsigned(packet.frame);
   if(packet.in_arena && packet.studio.mountY!=0)p.vent={packet.studio.mountX-sw*.5f+66+(sourceMode==2?68.f:0.f),packet.studio.mountY+155,1,0};
-  if(p.mask&(2048|32768|65536|(1u<<24))){
+  if(p.mask&(2048|32768|65536|(1u<<23)|(1u<<24))){
    p.casterCount=unsigned(std::min(packet.casters.size(),std::size(p.casters)));
    std::copy_n(packet.casters.begin(),p.casterCount,p.casters);
   }
@@ -690,23 +949,117 @@ struct ResidentEffects::Impl {
   p.bounds={geo.left,geo.top,geo.right,geo.bottom};
   p.gates={geo.gateLeft,geo.gateRight,float(geo.openGates),float(std::min(geo.solids.size(),std::size(p.solids)))};
   std::copy_n(geo.solids.begin(),unsigned(p.gates.w),p.solids);
-  if(p.mask&65536)for(unsigned i=0;i<p.spawns && p.flowCount<32;i++){
-   auto c=p.commands[i];unsigned kind=unsigned(c.kind);
-   if(kind!=15 && kind!=3 && kind!=13 && kind!=17)continue;
-   p.flowEvents[2*p.flowCount]={c.x+(sourceMode==2?68.f:0.f),c.y,c.radius,c.power};
-   p.flowEvents[2*p.flowCount+1]={float(kind),c.pad0,c.pad1,0};++p.flowCount;
+  if(!dxr && (s.enhance || testGfx) && packet.in_arena && geo.floor.w>0){
+   if(testGfx){
+    // Prioritize bright transient gameplay lights (blasts/muzzles), then fill
+    // remaining slots with authored room studio lamps for atmospheric pools.
+    unsigned outIdx=0;
+    if(!packet.dxrLights.empty()){
+     std::array<RoomLamp,stv::host::MaxGameplayLights> sorted{};
+     const size_t n=std::min(packet.dxrLights.size(),sorted.size());
+     std::copy_n(packet.dxrLights.begin(),n,sorted.begin());
+     std::stable_sort(sorted.begin(),sorted.begin()+n,
+                      [](const RoomLamp& a,const RoomLamp& b){return a.power*a.radius>b.power*b.radius;});
+     const unsigned dynTake=unsigned(std::min<size_t>(n,4));
+     for(unsigned i=0;i<dynTake;++i){
+      const auto& l=sorted[i];
+      p.fixtures[outIdx*2]={l.x+float(lightOffset),l.y,l.height,l.radius};
+      p.fixtures[outIdx*2+1]={l.r,l.g,l.b,l.power};
+      p.fixtureDir[outIdx]={l.dx,l.dy,l.dz,l.cosOuter};
+      p.fixtureInner[outIdx]=l.cosInner;
+      ++outIdx;
+     }
+    }
+    for(size_t i=0;i<lighting.lights.size() && outIdx<6;++i){
+     const auto& l=lighting.lights[i];
+     if(l.intensity<=0.05f || l.radius<=8.f)continue;
+     p.fixtures[outIdx*2]={l.x,l.y,l.z,l.radius};
+     // Tag room lamps with negative cosOuter<-10 so shader keeps them subtle & atmospheric.
+     p.fixtures[outIdx*2+1]={l.r,l.g,l.b,l.intensity*0.32f};
+     p.fixtureDir[outIdx]={l.dx,l.dy,l.dz,-20.f};
+     p.fixtureInner[outIdx]=l.cosInner;
+     ++outIdx;
+    }
+    p.fixtureCount=outIdx;
+   }else if(!packet.dxrLights.empty()){
+    std::array<RoomLamp,stv::host::MaxGameplayLights> sorted{};
+    const size_t n=std::min(packet.dxrLights.size(),sorted.size());
+    std::copy_n(packet.dxrLights.begin(),n,sorted.begin());
+    std::stable_sort(sorted.begin(),sorted.begin()+n,
+                     [](const RoomLamp& a,const RoomLamp& b){return a.power*a.radius>b.power*b.radius;});
+    p.fixtureCount=unsigned(std::min<size_t>(n,6));
+    for(unsigned i=0;i<p.fixtureCount;++i){
+     const auto& l=sorted[i];
+     p.fixtures[i*2]={l.x+float(lightOffset),l.y,l.height,l.radius};
+     p.fixtures[i*2+1]={l.r,l.g,l.b,l.power};
+     p.fixtureDir[i]={l.dx,l.dy,l.dz,l.cosOuter};
+     p.fixtureInner[i]=l.cosInner;
+    }
+   }
+  }
+  if(p.mask&1024u){
+   const float flowShift=sourceMode==2?68.f:0.f;
+   auto pushFlow=[&](const EffectSpawn& c,unsigned kind){
+    if(p.flowCount>=32)return;
+    p.flowEvents[2*p.flowCount]={c.x+flowShift,c.y,c.radius,c.power};
+    p.flowEvents[2*p.flowCount+1]={float(kind),c.pad0,c.pad1,0};++p.flowCount;
+   };
+   // Prioritize muzzle jets and blast pressure waves over actor wakes.
+   for(unsigned i=0;i<p.spawns && p.flowCount<32;i++){
+    const auto& c=p.commands[i];const unsigned kind=unsigned(c.kind);
+    if(kind==10 || kind==7 || (kind==15 && c.pad0==2.f))pushFlow(c,kind);
+   }
+   for(unsigned i=0;i<p.spawns && p.flowCount<32;i++){
+    const auto& c=p.commands[i];const unsigned kind=unsigned(c.kind);
+    if(kind==17)pushFlow(c,kind);
+   }
   }
   prepareBrass(packet,p);
+  if(fresh){
+   if(p.reset || p.clearBrass || !packet.in_arena){activeWaves.clear();eyeExposure=1.f;empPulse=0.f;radialPulse=0.f;}
+   else{
+    for(auto& wv:activeWaves){wv.x+=float(p.panX);wv.y+=float(p.panY);wv.age+=p.dt;}
+    std::erase_if(activeWaves,[](const ActiveWave& wv){return wv.age>=wv.maxAge;});
+   }
+   currentRoomTheme=p.roomMood&0xffu;
+   const float stepDt=std::clamp(p.dt>0.f?p.dt:1.f/60.f,0.004f,0.05f);
+   lastPostDt=stepDt;
+   postClock+=stepDt;
+   if(postClock>10000.f)postClock-=10000.f;
+   float peakWave=0.f;
+   if(s.enhance && s.shockwaves && (p.mask&(1u<<7))){
+    for(unsigned i=0;i<p.spawns;++i){
+     const auto& c=p.commands[i];
+     if(unsigned(c.kind)!=7u)continue;
+     const float yld=c.radius>0.f?c.radius:1.f;
+     if(activeWaves.size()>=8)activeWaves.erase(activeWaves.begin());
+     activeWaves.push_back({c.x,c.y,0.f,0.32f*std::sqrt(yld),yld});
+     peakWave=std::max(peakWave,yld);
+    }
+   }
+   const float hitImpulse=packet.weaponFx.director.hit_flash;
+   const float empTrig=std::clamp((hitImpulse-0.62f)*1.4f+(peakWave>1.55f?0.35f:0.f),0.f,0.85f);
+   const float radTrig=std::clamp((peakWave>1.45f?0.42f*std::min(peakWave-0.9f,1.0f):0.f)+std::max(0.f,hitImpulse-0.55f)*0.75f,0.f,0.85f);
+   empPulse=std::max(empPulse*std::exp(-stepDt*22.f),empTrig);
+   radialPulse=std::max(radialPulse*std::exp(-stepDt*18.f),radTrig);
+   if(!s.enhance || !dxr || s.reduce_flashing){eyeExposure=1.f;}
+   else{
+    float blastPower=packet.weaponFx.director.hit_flash*1.4f;
+    for(const auto& l:packet.dxrLights)if(l.cosOuter<=-1.f)blastPower+=l.power;
+    const float targetExp=std::clamp(1.03f-0.018f*std::min(blastPower,6.f),0.93f,1.04f);
+    eyeExposure+=(targetExp-eyeExposure)*std::min(1.f,std::max(p.dt,0.016f)*6.5f);
+   }
+  }
   ctx->UpdateSubresource(constants.Get(),0,nullptr,&p,0,0);auto cb=constants.Get();ctx->CSSetConstantBuffers(0,1,&cb);
   if(fresh)prevDirector=director;
   director=packet.weaponFx.director;
   std::array<CombatGlyphGpu,kCombatGlyphCapacity> glyphs{};
   CombatParamsGpu combat{0,unsigned((w+15)/16),kCombatTileCapacity,0};
   const unsigned combatTileCount=unsigned((h+15)/16)*combat.tileWidth;
-  const auto addGlyph=[&](float x,float y,float dx,float dy,float strength,uint32_t kind,uint32_t family){
+  const auto addGlyph=[&](float x,float y,float dx,float dy,float strength,uint32_t kind,uint32_t family,uint32_t color){
    if(combat.count>=glyphs.size())return;
    const auto index=combat.count;
-   glyphs[combat.count++]={x,y,dx,dy,strength,kind,family,weapon_fx_signatures[family].color};
+   glyphs[combat.count++]={x,y,dx,dy,strength,kind,family,color?color:weapon_fx_signatures[family].color};
    const float minX=std::max(0.f,std::min(x,kind==4?x+dx:x)-10.f);
    const float minY=std::max(0.f,std::min(y,kind==4?y+dy:y)-10.f);
    const float maxX=std::min(float(w-1),std::max(x,kind==4?x+dx:x)+10.f);
@@ -735,7 +1088,7 @@ struct ResidentEffects::Impl {
                           event.kind==WeaponFxKind::Wake?signature.wake:
                           event.kind==WeaponFxKind::Impact?signature.impact:signature.ricochet;
     addGlyph(event.x+(event.kind==WeaponFxKind::Muzzle?lightOffset:0),event.y,event.dx,event.dy,event.strength*kindScale*signatureLevel,
-             uint32_t(event.kind),family);
+             uint32_t(event.kind),family,event.color);
    }
   }
   if(combat.count){
@@ -745,14 +1098,50 @@ struct ResidentEffects::Impl {
   }
   ctx->UpdateSubresource(combatConstants.Get(),0,nullptr,&combat,0,0);
   heldGlyphs=glyphs;heldCombat=combat;heldCombatTiles=combatTileCount;glyphsShifted=false;
+  // Extract crisp 4K vector beams/streaks for high-energy weapons, lasers, ricochets & muzzle lances.
+  displayBeamCount=0;
+  if(s.enhance && dxr && combat.count>0){
+   auto pushBeam=[&](float x0,float y0,float x1,float y1,uint32_t rgb,float strength,float halfW){
+    if(displayBeamCount>=16 || strength<=0.04f)return;
+    const float r=float((rgb>>16)&255)/255.f,g=float((rgb>>8)&255)/255.f,b=float(rgb&255)/255.f;
+    const float sGain=std::clamp(strength*1.15f,0.18f,2.1f);
+    displayBeamStart[displayBeamCount]={x0,y0,x1,y1};
+    displayBeamColor[displayBeamCount]={r*r*sGain,g*g*sGain,b*b*sGain,halfW};
+    ++displayBeamCount;
+   };
+   for(unsigned i=0;i<combat.count && displayBeamCount<16;++i){
+    const auto& g=glyphs[i];
+    if(g.kind==4){
+     pushBeam(g.x,g.y,g.x+g.dx,g.y+g.dy,g.color,g.strength,0.42f+0.09f*float(g.family));
+    }else if(g.kind==1 && g.family>=2){
+     const float len=std::hypot(g.dx,g.dy);
+     if(len>1e-3f){
+      const float reach=4.5f+float(g.family)*1.1f;
+      pushBeam(g.x,g.y,g.x-(g.dx/len)*reach,g.y-(g.dy/len)*reach,g.color,g.strength*0.85f,0.34f+0.07f*float(g.family));
+     }
+    }else if(g.kind==3){
+     const float len=std::hypot(g.dx,g.dy);
+     if(len>1e-3f){
+      const float reach=4.2f+float(g.family)*0.6f;
+      pushBeam(g.x,g.y,g.x+(g.dx/len)*reach,g.y+(g.dy/len)*reach,g.color,g.strength*0.90f,0.28f);
+     }
+    }else if(g.kind==0 && g.family>=3){
+     const float len=std::hypot(g.dx,g.dy);
+     if(len>1e-3f){
+      const float reach=4.0f+float(g.family)*0.85f;
+      pushBeam(g.x,g.y,g.x+(g.dx/len)*reach,g.y+(g.dy/len)*reach,g.color,g.strength*0.82f,0.36f+0.06f*float(g.family));
+     }
+    }
+   }
+  }
   passes.mark(ctx.Get(),1);
   ID3D11UnorderedAccessView* u[]={bodyUAV.Get(),nullptr,poolUAV.Get(),tileUAV.Get(),lightUAV.Get(),cursorUAV.Get(),floorUAV.Get(),stainUAV.Get()};ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);
-  if((p.mask&2048) && packet.in_arena){stampBodies(packet,fresh);auto debris=bodyUAV.Get();ctx->CSSetUnorderedAccessViews(0,1,&debris,nullptr);}
-  if(flowActive && (p.mask&65536) && packet.in_arena && !p.reset && !p.clearBrass){
+  if((p.mask&2048) && packet.in_arena){stampBodies(packet,fresh);stampCorpses(packet,fresh);auto debris=bodyUAV.Get();ctx->CSSetUnorderedAccessViews(0,1,&debris,nullptr);}
+  if(flowActive && (p.mask&1024u) && packet.in_arena && !p.reset && !p.clearBrass){
    auto flow=flowSRV[flowRead].Get();auto linear=sampler.Get();
    ctx->CSSetShaderResources(13,1,&flow);ctx->CSSetSamplers(0,1,&linear);
   }
-  passes.mark(ctx.Get(),2);ctx->CSSetShader(cs[0].Get(),nullptr,0);ctx->Dispatch(27,1,1);ctx->CSSetShader(cs[1].Get(),nullptr,0);ctx->Dispatch(1,1,1);
+  passes.mark(ctx.Get(),2);ctx->CSSetShader(cs[0].Get(),nullptr,0);ctx->Dispatch((kPoolSlots+63)/64,1,1);ctx->CSSetShader(cs[1].Get(),nullptr,0);ctx->Dispatch(1,1,1);
   // Particles and stains of every spawn command in parallel (one group each).
   if(p.spawns){ctx->CSSetShader(cs[10].Get(),nullptr,0);ctx->Dispatch(p.spawns,8,1);}
   passes.mark(ctx.Get(),3);constexpr UINT emptyTiles[4]{};
@@ -761,25 +1150,41 @@ struct ResidentEffects::Impl {
   // pool is emptied (every kind is then disabled) instead of keeping stale particles
   // that would reappear and finish their life when a category is turned back on.
   const unsigned particleMask=(p.mask|lastParticleMask)&((1u<<21)-1);
-  composed.binGroups=particleMask?((particleMask&(1u<<18))?26u:(particleMask&512u)?18u:16u):0u;
+  // Bin every pool slot except the 32 blast lights, so the fire bank is always drawn.
+  composed.binGroups=particleMask?(kPoolSlots-32+63)/64:0u;
   if(particleMask){
    ctx->CSSetShader(cs[2].Get(),nullptr,0);ctx->Dispatch(composed.binGroups,1,1);
   }
   if(fresh)lastParticleMask=p.mask&((1u<<21)-1);passes.mark(ctx.Get(),4);
   unbind();
-  if((p.mask&65536) && packet.in_arena){
+  if((p.mask&1024u) && packet.in_arena){
+   const int flowW=(w+1)/2,flowH=(h+1)/2;
    if(!flowSRV[0])for(int i=0;i<2;i++){
-    ComPtr<ID3D11Texture2D> tex;texture((w+3)/4,(h+3)/4,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE,tex);
+    ComPtr<ID3D11Texture2D> tex;texture(flowW,flowH,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE,tex);
     check(device->CreateShaderResourceView(tex.Get(),nullptr,&flowSRV[i]),"smoke SRV");check(device->CreateUnorderedAccessView(tex.Get(),nullptr,&flowUAV[i]),"smoke UAV");
    }
    if(!flowActive || p.reset || p.clearBrass){constexpr float zero[4]{};ctx->ClearUnorderedAccessViewFloat(flowUAV[flowRead].Get(),zero);}
    if(fresh && (p.dt>0 || p.flowCount || (p.floorPan && (p.panX || p.panY)))){
     auto src=flowSRV[flowRead].Get();auto dst=flowUAV[flowRead^1].Get();auto linear=sampler.Get();
     ctx->CSSetSamplers(0,1,&linear);ctx->CSSetShaderResources(13,1,&src);ctx->CSSetUnorderedAccessViews(0,1,&dst,nullptr);
-    ctx->CSSetShader(cs[6].Get(),nullptr,0);ctx->Dispatch((w+31)/32,(h+31)/32,1);unbind();flowRead^=1;
+    ctx->CSSetShader(cs[6].Get(),nullptr,0);ctx->Dispatch((flowW+7)/8,(flowH+7)/8,1);unbind();flowRead^=1;
    }
    flowActive=true;
   }else flowActive=false;
+  // Real-time 2D liquid wave-equation ripple step (half-res) for wet blood, oil & toxic pools.
+  if(packet.in_arena && (p.mask&(2048u|32768u|HardwareRayTracingEffectMask)) && rippleSRV[0]){
+   if(!rippleActive || p.reset || p.clearBrass){
+    constexpr float zero[4]{};
+    ctx->ClearUnorderedAccessViewFloat(rippleUAV[rippleRead].Get(),zero);
+   }
+   if(fresh && (p.dt>0 || p.spawns>0 || (p.floorPan && (p.panX || p.panY)))){
+    auto src=rippleSRV[rippleRead].Get();auto dst=rippleUAV[rippleRead^1].Get();auto linear=sampler.Get();
+    ctx->CSSetSamplers(0,1,&linear);ctx->CSSetShaderResources(28,1,&src);ctx->CSSetUnorderedAccessViews(0,1,&dst,nullptr);
+    ctx->CSSetShader(cs[16].Get(),nullptr,0);ctx->Dispatch((rippleW+7)/8,(rippleH+7)/8,1);
+    unbind();rippleRead^=1;
+   }
+   rippleActive=true;
+  }else rippleActive=false;
   passes.mark(ctx.Get(),5);
   // The display pass also reads this mask on frames with no HUD or casters.
   constexpr UINT zeroMask[4]{};
@@ -797,20 +1202,23 @@ struct ResidentEffects::Impl {
     }
     unbind();
   }
-  ID3D11ShaderResourceView* srvs[]={inputSRV.Get(),nullptr,tileSRV.Get(),poolSRV.Get(),lightSRV.Get(),arcadeIndices,paletteSRV.Get(),nullptr,floorSRV.Get(),shadowSRV.Get(),nullptr,receiverSRV.Get(),stainSRV.Get(),flowActive?flowSRV[flowRead].Get():nullptr};auto linear=sampler.Get();ctx->CSSetSamplers(0,1,&linear);ctx->CSSetShaderResources(0,14,srvs);
+  ID3D11ShaderResourceView* srvs[]={inputSRV.Get(),nullptr,tileSRV.Get(),poolSRV.Get(),lightSRV.Get(),arcadeIndices,paletteSRV.Get(),motionValid?backSRV.Get():nullptr,floorSRV.Get(),shadowSRV.Get(),nullptr,receiverSRV.Get(),stainSRV.Get(),flowActive?flowSRV[flowRead].Get():nullptr};auto linear=sampler.Get();ctx->CSSetSamplers(0,1,&linear);ctx->CSSetShaderResources(0,14,srvs);
   auto combatSrv=combatGlyphSRV.Get();ctx->CSSetShaderResources(16,1,&combatSrv);
   auto combatTileSrv=combatTileSRV.Get();ctx->CSSetShaderResources(17,1,&combatTileSrv);
   auto combatBuffer=combatConstants.Get();ctx->CSSetConstantBuffers(2,1,&combatBuffer);
   passes.mark(ctx.Get(),6);if(dxr)hardware.acquire();passes.mark(ctx.Get(),7);
   ctx->CSSetShaderResources(15,1,&dxr);
-  if(dxr)runGi(s,packet,w,h,sourceMode==2?68:0);
+  auto ripSrv=rippleActive?rippleSRV[rippleRead].Get():nullptr;
+  ctx->CSSetShaderResources(28,1,&ripSrv);
+  if(dxr){runSurfaceAndDenoise(w,h);runGi(s,packet,w,h,sourceMode==2?68:0);}
   else{ID3D11Buffer* noGi=nullptr;ctx->CSSetConstantBuffers(1,1,&noGi);}
   passes.mark(ctx.Get(),8);auto bodies=bodySRV.Get();ctx->CSSetShaderResources(14,1,&bodies);
-  std::fill(std::begin(u),std::end(u),nullptr);u[1]=outputUAV.Get();ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);ctx->CSSetShaderResources(0,14,srvs);ctx->CSSetShader(cs[3].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
+  std::fill(std::begin(u),std::end(u),nullptr);u[0]=outputHdrUAV.Get();u[1]=outputUAV.Get();ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);ctx->CSSetShaderResources(0,14,srvs);ctx->CSSetShader(cs[3].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
   if(motionValid){
    // The same lit composite of the page without world sprites: what a moving
    // sprite uncovers between game frames. It writes only its own output.
-   auto back=outputBackUAV.Get();ctx->CSSetUnorderedAccessViews(1,1,&back,nullptr);
+   ID3D11UnorderedAccessView* backUavs[]{outputBackHdrUAV.Get(),outputBackUAV.Get()};
+   ctx->CSSetUnorderedAccessViews(0,2,backUavs,nullptr);
    auto backIndex=backSRV.Get();ctx->CSSetShaderResources(5,1,&backIndex);
    ctx->Dispatch((w+7)/8,(h+7)/8,1);
    unbind();
@@ -829,6 +1237,7 @@ struct ResidentEffects::Impl {
   
   passes.mark(ctx.Get(),9);passes.end(ctx.Get());if(gpuTiming)gpuCompose.stop(ctx.Get());
   if(dxr)dxrHeld=true;   // released at the next game-frame compose (see above)
+  composedHdr=dxr!=nullptr;++hdrSerial;
   for(size_t i=0;i<composed.srvs.size();++i)composed.srvs[i]=srvs[i];
   composed.bodies=bodySRV;composed.dxr=dxr;composed.gi=dxr && lastGi[0];
   composed.giCascade=composed.gi?lastGi[0]:nullptr;composed.giLuma=composed.gi?lastGi[1]:nullptr;
@@ -841,7 +1250,7 @@ struct ResidentEffects::Impl {
  // newest picture (same glide as the display pass).
  bool spriteLag(int x0,int y0,int x1,int y1,float lag,float& ox,float& oy){
   ox=oy=0;
-  if(!motionValid || motionTagRows.size()!=size_t(sw)*sh || motionCpu.size()<size_t(gsp::object_slots+1)*4)return false;
+  if(!motionValid || motionTagRows.size()!=size_t(sw)*sh || motionCpu.size()<ResidentEffects::kMotionTagCapacity*8)return false;
   x0=std::max(x0,0);y0=std::max(y0,0);x1=std::min(x1,sw-1);y1=std::min(y1,sh-1);
   uint16_t tags[4]{};unsigned hits[4]{};
   for(int y=y0;y<=y1;y+=2)for(int x=x0;x<=x1;x+=2){
@@ -849,10 +1258,11 @@ struct ResidentEffects::Impl {
    for(int i=0;i<4;++i)if(tags[i]==t || !tags[i]){tags[i]=t;++hits[i];break;}
   }
   int best=0;for(int i=1;i<4;++i)if(hits[i]>hits[best])best=i;
-  if(!hits[best] || tags[best]>gsp::object_slots)return false;
-  const float* v=&motionCpu[size_t(tags[best])*4];
+  if(!hits[best] || tags[best]>=ResidentEffects::kMotionTagCapacity)return false;
+  const float* v=&motionCpu[size_t(tags[best])*8];
+  const float* e=v+4;
   const float f=std::clamp(1.f-(v[3]+1.f-lag)/std::max(v[2],1.f),0.f,1.f);
-  ox=-v[0]*f;oy=-v[1]*f;
+  ox=e[0]-v[0]*f;oy=e[1]-v[1]*f;
   return ox!=0 || oy!=0;
  }
  // Between game frames: re-bin and re-composite so moving particles are drawn
@@ -867,11 +1277,15 @@ struct ResidentEffects::Impl {
   std::array<CombatGlyphGpu,kCombatGlyphCapacity> moved;
   if(motionValid){
    const int shift=sourceMode==2?68:0;
-   for(unsigned i=0;i<p.casterCount;++i){
-    const auto& c=p.casters[i];float ox,oy;
-    spriteLag(int(c.x)+shift,int(c.y),int(c.x+c.w)+shift-1,int(c.y+c.h)-1,lag,ox,oy);
-    if(ox!=p.casterLag[i].x || oy!=p.casterLag[i].y)shadows=true;
-    p.casterLag[i]={ox,oy,0,0};
+   // Skip the 420-caster CPU scan and shadow re-marking pass when 2D contact shadows
+   // are disabled (always off under Hardware Ray Tracing).
+   if((p.visualLevels & (3u<<4))!=0){
+    for(unsigned i=0;i<p.casterCount;++i){
+     const auto& c=p.casters[i];float ox,oy;
+     spriteLag(int(c.x)+shift,int(c.y),int(c.x+c.w)+shift-1,int(c.y+c.h)-1,lag,ox,oy);
+     if(ox!=p.casterLag[i].x || oy!=p.casterLag[i].y)shadows=true;
+     p.casterLag[i]={ox,oy,0,0};
+    }
    }
    if(heldCombat.count){
     moved=heldGlyphs;bool any=false;
@@ -932,19 +1346,22 @@ struct ResidentEffects::Impl {
   auto combatTileSrv=combatTileSRV.Get();ctx->CSSetShaderResources(17,1,&combatTileSrv);
   auto combatBuffer=combatConstants.Get();ctx->CSSetConstantBuffers(2,1,&combatBuffer);
   ctx->CSSetShaderResources(15,1,&composed.dxr);
+  if(composed.dxr){ID3D11ShaderResourceView* den[]{dxrDenoiseSRV[1].Get(),dxrSpecDenoiseSRV.Get(),surfaceSRV.Get()};ctx->CSSetShaderResources(25,3,den);}
   if(composed.gi){auto gcb=giConstants.Get();ctx->CSSetConstantBuffers(1,1,&gcb);ID3D11ShaderResourceView* gi[]{composed.giCascade.Get(),composed.giLuma.Get()};ctx->CSSetShaderResources(18,2,gi);}
   else if(composed.dxr){auto gcb=giConstants.Get();ctx->CSSetConstantBuffers(1,1,&gcb);}   // volumetric constants only
   else{ID3D11Buffer* noGi=nullptr;ctx->CSSetConstantBuffers(1,1,&noGi);}
   auto bodies=composed.bodies.Get();ctx->CSSetShaderResources(14,1,&bodies);
-  ID3D11UnorderedAccessView* u[6]{};u[1]=outputUAV.Get();ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);
+  ID3D11UnorderedAccessView* u[6]{};u[0]=outputHdrUAV.Get();u[1]=outputUAV.Get();ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);
   ctx->CSSetShader(cs[3].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
   if(motionValid){
-   auto back=outputBackUAV.Get();ctx->CSSetUnorderedAccessViews(1,1,&back,nullptr);
+   ID3D11UnorderedAccessView* backUavs[]{outputBackHdrUAV.Get(),outputBackUAV.Get()};
+   ctx->CSSetUnorderedAccessViews(0,2,backUavs,nullptr);
    auto backIndex=backSRV.Get();ctx->CSSetShaderResources(5,1,&backIndex);
    ctx->Dispatch((w+7)/8,(h+7)/8,1);
   }
   unbind();
   {ID3D11ShaderResourceView* none[4]{};ctx->CSSetShaderResources(18,4,none);ID3D11ShaderResourceView* noDxr=nullptr;ctx->CSSetShaderResources(15,1,&noDxr);}
+  ++hdrSerial;
   p.particleLag=0;
  }
  void resizeTarget(HWND hwnd,int w,int h){if(cw==w&&ch==h&&window==hwnd&&target)return;unbind();target.Reset();screen.Reset();destroyUI();
@@ -961,26 +1378,99 @@ struct ResidentEffects::Impl {
   check(device->CreateRenderTargetView(screen.Get(),nullptr,&target),"back buffer RTV");cw=w;ch=h;
  }
  void quad(ID3D11RenderTargetView* rtv,int x,int y,int w,int h,const PcSettings& s,float dx=0,float dy=0,
-           bool combatPresentation=true,bool allowMotion=true){
+           bool combatPresentation=true,bool allowMotion=true,float zoom=0.f,bool panActive=false){
+  const bool testGfx=s.test_graphics;
+  const bool useHdr=!testGfx && composedHdr && s.filter<8;
+  if(useHdr && bloomSerial!=hdrSerial){
+   runBloom(s);
+   bloomSerial=hdrSerial;
+  }
   unbind();ctx->OMSetRenderTargets(1,&rtv,nullptr);D3D11_VIEWPORT v{float(x),float(y),float(w),float(h),0,1};ctx->RSSetViewports(1,&v);ctx->RSSetState(raster.Get());
   const float overall=s.enhance?effect_level(s.combat_feedback):0;
   const float phase=motionLag>=0?std::clamp(1.f-motionLag,0.f,1.f):1.f;
   const auto mix=[&](float a,float b){return a+(b-a)*phase;};
-  Display d{float(sw),float(sh),float(w),float(h),unsigned(s.filter),float(s.glow),float(s.sharpen),float(s.curvature),dx,dy};
+  Display d{float(sw),float(sh),float(w),float(h),testGfx?0u:unsigned(s.filter),testGfx?0.f:float(s.glow),testGfx?0.f:float(s.sharpen),testGfx?0.f:float(s.curvature),dx,dy};
   d.hitFlash=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.hit_flash,director.hit_flash)*overall*effect_level(s.hit_flash);
   d.vignette=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.vignette,director.vignette)*overall*effect_level(s.edge_effects);
   d.chromatic=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.chromatic_split,director.chromatic_split)*overall*effect_level(s.edge_effects);
   d.sourceMode=sourceMode;
-  d.padding2=s.enhance?float(fxTick%65536u)+phase:-1.f; // blast fire clock for hiresFire
-  const bool moving=motionValid && s.filter<8 && allowMotion && motionLag>=0;
+  d.hdrOn=useHdr?1.f:0.f;
+  d.bloomStrength=useHdr?(.14f+float(s.glow)*.07f):0.f;
+  d.hiResDxr=(useHdr && sw<=560 && sh<=256 && dxrDenoiseSRV[1])?1.f:0.f;
+  d.padding2=(!testGfx && s.enhance && s.fire)?float(fxTick%65536u)+phase:-1.f; // blast fire clock for hiresFire
+  d.zoom=std::max(zoom,0.f);
+  static constexpr float volHaze[]{0.f,.035f,.065f,.10f};
+  d.volSmoothScale=(useHdr && d.hiResDxr>.5f && s.vol_light>0)?volHaze[std::clamp(s.vol_light,0,3)]:0.f;
+  d.padD1=testGfx?1.f:0.f;
+  if(testGfx && combatPresentation){d.heroRect[0]=heroRects[0];d.heroRect[1]=heroRects[1];d.heroLight=heroLight;}
+  d.padD2=(panActive || (dx*dx+dy*dy)>1e-5f)?1.f:0.f;
+  const bool moving=motionValid && (testGfx || s.filter<8) && allowMotion && motionLag>=0;
   d.pad[0]=moving?motionLag:0.f;d.pad[1]=moving?1.f:0.f;
   ctx->UpdateSubresource(displayConstants.Get(),0,nullptr,&d,0,0);auto cb=displayConstants.Get();ctx->PSSetConstantBuffers(1,1,&cb);
+  DisplayFxGpu fx{};
+  fx.anamorphicStrength=(useHdr && s.enhance && !s.reduce_flashing)?(.10f+float(s.glow)*.05f):0.f;
+  fx.eyeExposure=(useHdr && s.enhance && !s.reduce_flashing)?eyeExposure:1.f;
+  if(useHdr && s.enhance && s.shockwaves && !activeWaves.empty()){
+   for(const auto& wv:activeWaves){
+    if(fx.waveCount>=8)break;
+    const float t=std::clamp(wv.age/std::max(wv.maxAge,1e-3f),0.f,1.f);
+    const float rad=4.f+t*34.f*wv.yield;
+    const float amp=(1.f-t)*(1.f-t)*std::min(1.f,t*7.f+0.25f);
+    fx.waves[fx.waveCount++]={wv.x,wv.y,rad,amp};
+   }
+  }
+  if(useHdr && s.enhance && displayBeamCount>0){
+   fx.beamCount=displayBeamCount;
+   std::copy_n(displayBeamStart.begin(),displayBeamCount,fx.beamStart);
+   std::copy_n(displayBeamColor.begin(),displayBeamCount,fx.beamColor);
+  }
+  if(s.enhance && !testGfx){
+   const auto lvl=[](int v){return float(std::clamp(v,0,3))/3.f;};
+   fx.postOptics={
+    (s.shockwaves && s.post_prismatic_waves && !s.reduce_flashing)?1.f:0.f,
+    (s.fire && !s.reduce_motion)?lvl(s.post_heat_haze):0.f,
+    0.f, // unused (wet-puddle reflections removed)
+    0.f  // unused (studio lens optics removed)
+   };
+   fx.postTemporal={
+    0.f, // unused (phosphor comet trails removed)
+    0.f, // unused (per-sprite shutter blur removed)
+    (combatPresentation && !s.reduce_motion && !s.reduce_flashing)?lvl(s.post_radial_blur):0.f,
+    (combatPresentation && !s.reduce_motion && !s.reduce_flashing)?radialPulse:0.f
+   };
+   fx.postBroadcast={
+    (combatPresentation && !s.reduce_flashing)?lvl(s.post_broadcast_glitch):0.f,
+    useHdr?lvl(s.post_halation_grain):0.f,
+    lvl(s.post_halation_grain),
+    lvl(s.post_room_grade)
+   };
+   fx.postMood={
+    float(currentRoomTheme),
+    postClock,
+    1.f,
+    (combatPresentation && !s.reduce_flashing)?empPulse:0.f
+   };
+  }else if(testGfx){
+   fx.postMood={float(currentRoomTheme),postClock,1.f,0.f};
+  }
+  ctx->UpdateSubresource(displayFxConstants.Get(),0,nullptr,&fx,0,0);auto fcb=displayFxConstants.Get();ctx->PSSetConstantBuffers(8,1,&fcb);
   auto srv=outputSRV.Get();ctx->PSSetShaderResources(0,1,&srv);auto filtered=s.filter==9?postSRV.Get():filteredSRV.Get();ctx->PSSetShaderResources(2,1,&filtered); // mode 9 (Modern clean) shows the post pass; 8 shows the CRT chain
   ID3D11ShaderResourceView* protectedSources[]={usesShadowlessFrame?shadowlessSRV.Get():indicesSRV.Get(),shadowSRV.Get()};
   ctx->PSSetShaderResources(3,2,protectedSources);
   ID3D11ShaderResourceView* motionInputs[]={moving?outputBackSRV.Get():nullptr,moving?motionTagSRV.Get():nullptr,
                                             moving?motionNearSRV[1].Get():nullptr,moving?motionSRV.Get():nullptr};
   ctx->PSSetShaderResources(6,4,motionInputs);
+  ID3D11ShaderResourceView* hdrInputs[]={useHdr?outputHdrSRV.Get():nullptr,
+                                         (useHdr && moving)?outputBackHdrSRV.Get():nullptr,
+                                         useHdr?bloomSRV[0].Get():nullptr,
+                                         (useHdr && d.hiResDxr>.5f)?dxrDenoiseSRV[1].Get():nullptr};
+  ctx->PSSetShaderResources(10,4,hdrInputs);
+  ID3D11ShaderResourceView* displayFxInputs[]={(useHdr && d.hiResDxr>.5f)?dxrSpecDenoiseSRV.Get():nullptr,
+                                               useHdr?surfaceSRV.Get():nullptr,
+                                               useHdr?anamorphicSRV.Get():nullptr,
+                                               useHdr?bloomSRV[3].Get():nullptr,
+                                               (useHdr && d.hiResDxr>.5f)?composed.dxr:nullptr};
+  ctx->PSSetShaderResources(16,5,displayFxInputs);
   auto sam=sampler.Get();ctx->PSSetSamplers(0,1,&sam);ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(ps.Get(),nullptr,0);ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->OMSetBlendState(nullptr,nullptr,~0u);ctx->OMSetDepthStencilState(nullptr,0);ctx->Draw(3,0);unbind();
  }
  void ensurePreset(int mode){
@@ -1002,7 +1492,77 @@ struct ResidentEffects::Impl {
    }catch(const std::exception& e){out.error=e.what();if(preset)presetFree(&preset);if(out.chain)chainFree(&out.chain);}
    return out;});
  }
- void draw(HWND hwnd,int width,int height,int x,int y,int w,int h,const PcSettings& s,bool ui,bool one_shot,float dx,float dy,int baseW=0,int baseH=0){
+ void drawShowOverlay(int x,int y,int w,int h,float dx,float dy,float zoom){
+  const bool hasCross=crosshairs[0].active || crosshairs[1].active;
+  if(!showActive && !hasCross)return;
+  if(showActive && showPendingW>0 && showPendingH>0 && !showStaging.empty()){
+   if(!showTex || showTexW!=showPendingW || showTexH!=showPendingH){
+    texture(showPendingW,showPendingH,DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,showTex);
+    check(device->CreateShaderResourceView(showTex.Get(),nullptr,showSRV.ReleaseAndGetAddressOf()),"show overlay SRV");
+    showTexW=showPendingW;showTexH=showPendingH;showUploadedSerial=~uint64_t(0);
+   }
+   if(showUploadedSerial!=showPendingSerial){
+    ctx->UpdateSubresource(showTex.Get(),0,nullptr,showStaging.data(),UINT(showTexW*4),0);
+    showUploadedSerial=showPendingSerial;
+   }
+  }
+  ShowOverlayGpu g{};
+  g.showPan[0]=dx;g.showPan[1]=dy;
+  g.showSourceSize[0]=float(sw);g.showSourceSize[1]=float(sh);
+  g.showZoom=std::max(zoom,0.f);
+  if(showActive && showSRV){
+   const float ox=(showTexW<sw)?float((sw-showTexW)/2):0.f;
+   g.showRect={ox,0.f,float(showTexW),float(showTexH)};
+  }
+  if(hasCross){
+   const uint32_t key=(crosshairs[0].active?(1u|(uint32_t(crosshairs[0].style)<<1)|(uint32_t(crosshairs[0].flash)<<5)):0u)|
+                      ((crosshairs[1].active?(1u|(uint32_t(crosshairs[1].style)<<1)|(uint32_t(crosshairs[1].flash)<<5)):0u)<<8);
+   if(!crossTex){
+    texture(32,16,DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,crossTex);
+    check(device->CreateShaderResourceView(crossTex.Get(),nullptr,crossSRV.ReleaseAndGetAddressOf()),"crosshair SRV");
+    crossUploadedKey=~uint32_t(0);
+   }
+   if(crossUploadedKey!=key){
+    std::array<uint32_t,32*16> tex{};
+    std::vector<crosshair::Pixel> tmp;
+    for(int p=0;p<2;++p){
+     if(!crosshairs[p].active)continue;
+     const auto st=crosshair::Style(crosshairs[p].style);
+     const auto bm=crosshair::bitmap(st);
+     if(!bm.rows)continue;
+     tmp.clear();
+     crosshair::rasterise(st,p,bm.w/2+1,bm.h/2+1,false,crosshairs[p].flash,tmp);
+     for(const auto& px:tmp){
+      if(px.x>=0 && px.x<16 && px.y>=0 && px.y<16)
+       tex[size_t(px.y)*32+size_t(p*16+px.x)]=0xff000000u|(px.rgb&0x00ffffffu);
+     }
+    }
+    ctx->UpdateSubresource(crossTex.Get(),0,nullptr,tex.data(),32*4,0);
+    crossUploadedKey=key;
+   }
+   for(int p=0;p<2;++p){
+    if(!crosshairs[p].active)continue;
+    const auto bm=crosshair::bitmap(crosshair::Style(crosshairs[p].style));
+    if(!bm.rows)continue;
+    g.crossRect[p]={crosshairs[p].cx-float(bm.w/2+1),crosshairs[p].cy-float(bm.h/2+1),float(bm.w+2),float(bm.h+2)};
+   }
+  }
+  ctx->UpdateSubresource(showOverlayConstants.Get(),0,nullptr,&g,0,0);
+  unbind();
+  auto rtv=target.Get();ctx->OMSetRenderTargets(1,&rtv,nullptr);
+  D3D11_VIEWPORT vp{float(x),float(y),float(w),float(h),0,1};ctx->RSSetViewports(1,&vp);
+  ctx->RSSetState(raster.Get());
+  auto cb=showOverlayConstants.Get();ctx->PSSetConstantBuffers(7,1,&cb);
+  ID3D11ShaderResourceView* srvs[2]{showActive?showSRV.Get():nullptr,hasCross?crossSRV.Get():nullptr};
+  ctx->PSSetShaderResources(14,2,srvs);
+  ctx->VSSetShader(vs.Get(),nullptr,0);ctx->PSSetShader(showOverlayPS.Get(),nullptr,0);
+  ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx->OMSetBlendState(overlayBlend.Get(),nullptr,~0u);ctx->OMSetDepthStencilState(nullptr,0);
+  ctx->Draw(3,0);
+  ctx->OMSetBlendState(nullptr,nullptr,~0u);
+  unbind();
+ }
+ void draw(HWND hwnd,int width,int height,int x,int y,int w,int h,const PcSettings& s,bool ui,bool one_shot,float dx,float dy,int baseW=0,int baseH=0,float zoom=0.f,bool panActive=false){
   if(!device||(!output&&!menuScene)||width<1||height<1||width>16384||height>16384||uint64_t(width)*height>16777216||w<=0||h<=0)throw std::runtime_error("Invalid resident destination");
   // A nonblocking Present can leave the finished image queued in the back
   // buffer. Retry that image without adding another fullscreen draw ahead of it.
@@ -1015,14 +1575,15 @@ struct ResidentEffects::Impl {
   if(!menuScene && motionLag>=0)particlePass(motionLag);
   // Exclusive fullscreen tears natively; ALLOW_TEARING is invalid there.
   useTearing=supportsTearing&&!s.vsync&&!inExclusive;
-  if(menuScene)drawMenuScene(width,height);
+  if(menuScene&&menuStatic)drawMenuPoster(width,height);
+  else if(menuScene)drawMenuScene(width,height);
   else{
   const bool crtActive=s.filter>=5&&active==s.filter&&chain;
-  const bool needPost=crtActive || (s.filter>=4 && motionLag<0);
+  const bool needPost=crtActive || (s.filter>=4 && !composedHdr && motionLag<0);
   const bool motionChanged=motionLag>=0 && (motionValid || composed.binGroups) && std::abs(motionLag-postLag)>=.004f;
   if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||motionChanged)){
    PcSettings pre=s;pre.filter=4;pre.curvature=0;
-   quad(postRTV.Get(),0,0,sw,sh,pre,0,0,false,motionLag>=0);
+   quad(postRTV.Get(),0,0,sw,sh,pre,0,0,false,motionLag>=0,0.f);
    postFrame=frame;postGlow=s.glow;postSharpen=s.sharpen;postLag=motionLag;++postSerial;
   }
   if(crtActive){
@@ -1033,12 +1594,13 @@ struct ResidentEffects::Impl {
    if(chainPost!=postSerial||chainMode!=s.filter||chainHandle!=static_cast<void*>(chain)){
    libra_viewport_t viewport{0,0,unsigned(fw),unsigned(fh)};frame_d3d11_opt_t options{};options.version=0;options.frame_direction=1;options.total_subframes=options.current_subframe=1;auto e=chainFrame(&chain,ctx.Get(),size_t(frame),postSRV.Get(),filteredRTV.Get(),&viewport,nullptr,&options);if(e){errorFree(&e);throw std::runtime_error("D3D11 CRT frame failed");}
    chainPost=postSerial;chainMode=s.filter;chainHandle=static_cast<void*>(chain);}
-   PcSettings final=s;final.filter=8;final.glow=final.sharpen=0;quad(target.Get(),x,y,w,h,final,dx,dy,true,false);}
-  else if(s.filter>=4 && motionLag<0){PcSettings final=s;final.filter=9;quad(target.Get(),x,y,w,h,final,dx,dy,true,false);}
-  else if(s.filter>=4){PcSettings final=s;final.filter=4;quad(target.Get(),x,y,w,h,final,dx,dy,true,true);}
-  else quad(target.Get(),x,y,w,h,s,dx,dy,true,true);
+   PcSettings final=s;final.filter=8;final.glow=final.sharpen=0;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
+  else if(s.filter>=4 && !composedHdr && motionLag<0){PcSettings final=s;final.filter=9;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
+  else if(s.filter>=4){PcSettings final=s;final.filter=4;quad(target.Get(),x,y,w,h,final,dx,dy,true,motionLag>=0,zoom,panActive);}
+  else quad(target.Get(),x,y,w,h,s,dx,dy,true,true,zoom,panActive);
   if(replayRecord&&replayTag!=replayLast)replayCapture(s);
   if(replayView.on&&replaySRV)drawReplay(width,height);
+  drawShowOverlay(x,y,w,h,dx,dy,zoom);
   }
   overlayPending=ui;
   if(ui){if(!uiDC){BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=cw;info.bmiHeader.biHeight=-ch;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;uiDC=CreateCompatibleDC(nullptr);uiBitmap=CreateDIBSection(uiDC,&info,DIB_RGB_COLORS,&uiPixels,nullptr,0);if(!uiDC||!uiBitmap)throw std::runtime_error("Menu upload bitmap");uiOld=SelectObject(uiDC,uiBitmap);texture(cw,ch,DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,overlayTexture);check(device->CreateShaderResourceView(overlayTexture.Get(),nullptr,overlaySRV.ReleaseAndGetAddressOf()),"overlay SRV");
@@ -1050,20 +1612,26 @@ struct ResidentEffects::Impl {
    }
    GdiFlush();SetBoundsRect(uiDC,nullptr,DCB_RESET|DCB_ENABLE);}
  }
- // Keeps this composed frame in the replay ring. 16-bit slices when the device
- // renders B5G6R5 (240 x ~0.8 MB), else smaller RGBA8 ones; a failed allocation
- // just turns the replay off.
+ // Keeps this composed frame in the replay ring with full effects enabled
+ // (HDR bloom, glow, sharpen, hires fire, DXR lighting, particles and combat
+ // presentation). Prefers full-color RGBA8 to avoid banding on zoomed bloom;
+ // falls back to B5G6R5 if VRAM is tight.
  void replayCapture(const PcSettings& s){
   if(replayFailed||!output||sw<=0||sh<=0)return;
   if(!replayRing||replaySW!=sw||replaySH!=sh){
    replayRing.Reset();replaySRV.Reset();replayRTV.clear();
    clipTex.Reset();clipSRV.Reset();clipTags.clear();clipReady=false;
-   UINT support=0;const UINT need=D3D11_FORMAT_SUPPORT_TEXTURE2D|D3D11_FORMAT_SUPPORT_RENDER_TARGET|D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
-   const bool compact=SUCCEEDED(device->CheckFormatSupport(DXGI_FORMAT_B5G6R5_UNORM,&support))&&(support&need)==need;
-   replayH=std::min(sh,compact?432:324);replayW=std::max(1,int(std::lround(double(replayH)*sw/sh)));
+   replayH=std::min(sh,432);replayW=std::max(1,int(std::lround(double(replayH)*sw/sh)));
    D3D11_TEXTURE2D_DESC d{};d.Width=UINT(replayW);d.Height=UINT(replayH);d.MipLevels=1;d.ArraySize=kReplaySlots;
-   d.Format=compact?DXGI_FORMAT_B5G6R5_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
-   if(FAILED(device->CreateTexture2D(&d,nullptr,&replayRing))||FAILED(device->CreateShaderResourceView(replayRing.Get(),nullptr,&replaySRV))){
+   d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+   if(FAILED(device->CreateTexture2D(&d,nullptr,&replayRing))){
+    UINT support=0;const UINT need=D3D11_FORMAT_SUPPORT_TEXTURE2D|D3D11_FORMAT_SUPPORT_RENDER_TARGET|D3D11_FORMAT_SUPPORT_SHADER_SAMPLE;
+    if(SUCCEEDED(device->CheckFormatSupport(DXGI_FORMAT_B5G6R5_UNORM,&support))&&(support&need)==need){
+     d.Format=DXGI_FORMAT_B5G6R5_UNORM;
+     if(FAILED(device->CreateTexture2D(&d,nullptr,&replayRing))){replayFailed=true;return;}
+    }else{replayFailed=true;return;}
+   }
+   if(FAILED(device->CreateShaderResourceView(replayRing.Get(),nullptr,&replaySRV))){
     replayRing.Reset();replaySRV.Reset();replayFailed=true;return;}
    replayRTV.resize(kReplaySlots);
    for(UINT i=0;i<kReplaySlots;++i){D3D11_RENDER_TARGET_VIEW_DESC r{};r.Format=d.Format;r.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
@@ -1071,8 +1639,8 @@ struct ResidentEffects::Impl {
     if(FAILED(device->CreateRenderTargetView(replayRing.Get(),&r,&replayRTV[i]))){replayRing.Reset();replaySRV.Reset();replayRTV.clear();replayFailed=true;return;}}
    replayTags.assign(kReplaySlots,~uint64_t(0));replayHead=0;replaySW=sw;replaySH=sh;
   }
-  PcSettings cap=s;cap.filter=1;cap.curvature=0;cap.glow=cap.sharpen=0;
-  quad(replayRTV[replayHead].Get(),0,0,replayW,replayH,cap,0,0,false,false);
+  PcSettings cap=s;cap.filter=s.filter>=4?4:s.filter;cap.curvature=0;
+  quad(replayRTV[replayHead].Get(),0,0,replayW,replayH,cap,0,0,true,false);
   replayTags[replayHead]=replayTag;replayHead=(replayHead+1)%kReplaySlots;replayLast=replayTag;
  }
  // Newest kept slice at or before `tag` (the oldest when all are later).
@@ -1136,7 +1704,7 @@ struct ResidentEffects::Impl {
   }
   const float c[24]{float(r.x),float(r.y),float(r.w),float(r.h),r.u0,r.v0,r.u1,r.v1,float(a),float(b),r.mix,r.open,
                     r.seconds,r.dim,r.slow,r.calm?1.f:0.f,float(replayW),float(replayH),float(width),float(height),
-                     r.flash,r.chroma,0.f,0.f};
+                     r.flash,r.chroma,r.burst,r.pulse};
   ctx->UpdateSubresource(replayConstants.Get(),0,nullptr,c,0,0);
   unbind();auto rtv=target.Get();ctx->OMSetRenderTargets(1,&rtv,nullptr);D3D11_VIEWPORT v{0,0,float(width),float(height),0,1};ctx->RSSetViewports(1,&v);
   ctx->RSSetState(raster.Get());auto cb=replayConstants.Get();ctx->PSSetConstantBuffers(5,1,&cb);auto srv=useClip?clipSRV.Get():replaySRV.Get();ctx->PSSetShaderResources(5,1,&srv);
@@ -1147,6 +1715,21 @@ struct ResidentEffects::Impl {
  // Development review aid: STV_MENU_CHANNEL=N shows channel N on every booth
  // monitor (resident_menu.hlsl channelOf); unset in normal play.
  static float menuForcedChannel(){static const float v=[]{const char* e=std::getenv("STV_MENU_CHANNEL");return e&&*e?float(std::atoi(e)+1):0.f;}();return v;}
+ // Low-end main menu: the 3D booth is off, so one textured pass shows the
+ // static poster (cover-fitted) instead of the procedural scene.
+ void drawMenuPoster(int width,int height){
+  if(!menuPosterTried){menuPosterTried=true;UINT pw{},ph{};
+   if(loadImage({L"menu-poster.jpg",L"menu-poster.png",L"menu-poster.jpeg"},2048,menuPoster,menuPosterSRV,pw,ph))menuPosterAspect=float(pw)/float(ph);}
+  const float params[12]{menuTime,float(width),float(height),menuCalm,float(width),float(height),menuPosterSRV?1.f:0.f,0,0,0,menuPosterAspect,0};
+  ctx->UpdateSubresource(menuConstants.Get(),0,nullptr,params,0,0);
+  auto cb=menuConstants.Get();ctx->PSSetConstantBuffers(3,1,&cb);
+  auto sam=sampler.Get();ctx->PSSetSamplers(0,1,&sam);
+  ctx->VSSetShader(vs.Get(),nullptr,0);ctx->IASetInputLayout(nullptr);ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  ctx->RSSetState(raster.Get());ctx->OMSetBlendState(nullptr,nullptr,~0u);ctx->OMSetDepthStencilState(nullptr,0);
+  auto rtv=target.Get();ctx->OMSetRenderTargets(1,&rtv,nullptr);D3D11_VIEWPORT v{0,0,float(width),float(height),0,1};ctx->RSSetViewports(1,&v);
+  auto srv=menuPosterSRV.Get();ctx->PSSetShaderResources(5,1,&srv);ctx->PSSetShader(menuPosterPS.Get(),nullptr,0);ctx->Draw(3,0);
+  ID3D11ShaderResourceView* none=nullptr;ctx->PSSetShaderResources(5,1,&none);unbind();
+ }
  void drawMenuScene(int width,int height){
   if(!menuMagTried)loadMenuMagazine();
   // Read finished timings without stalling; aim the scene at ~6 ms of GPU.
@@ -1193,21 +1776,27 @@ struct ResidentEffects::Impl {
  // data folder or beside the executable (the private ready staging), decoded with WIC at most once per device. Nothing is shipped;
  // without the file the booth shows a plain procedural booklet.
  void loadMenuMagazine(){
-  menuMagTried=true;menuMagSRV.Reset();menuMag.Reset();
+  menuMagTried=true;UINT w{},h{};
+  loadImage({L"menu-magazine.png",L"menu-magazine.jpg",L"menu-magazine.jpeg"},1024,menuMag,menuMagSRV,w,h);
+ }
+ // Decodes the first readable image named in the player's data folder or beside
+ // the executable with WIC (scaled to at most maxDim), into a mipmapped texture.
+ bool loadImage(std::initializer_list<const wchar_t*> names,UINT maxDim,ComPtr<ID3D11Texture2D>& tex,ComPtr<ID3D11ShaderResourceView>& view,UINT& w,UINT& h){
+  tex.Reset();view.Reset();
   wchar_t exe[MAX_PATH]{};const DWORD en=GetModuleFileNameW(nullptr,exe,MAX_PATH);
   const std::wstring exeDir=en&&en<MAX_PATH?std::filesystem::path(exe).parent_path().wstring():std::wstring();
   const HRESULT co=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
   struct CoScope{bool on;~CoScope(){if(on)CoUninitialize();}} scope{SUCCEEDED(co)};
   ComPtr<IWICImagingFactory> wic;
-  if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))))return;
-  for(const std::wstring& dir:{g_menuMagDir,exeDir})for(const wchar_t* name:{L"menu-magazine.png",L"menu-magazine.jpg",L"menu-magazine.jpeg"}){
+  if(FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&wic))))return false;
+  for(const std::wstring& dir:{g_menuMagDir,exeDir})for(const wchar_t* name:names){
    if(dir.empty())continue;
    const std::wstring path=dir+L"\\"+name;
    ComPtr<IWICBitmapDecoder> dec;ComPtr<IWICBitmapFrameDecode> frame;
    if(FAILED(wic->CreateDecoderFromFilename(path.c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnDemand,&dec))||FAILED(dec->GetFrame(0,&frame)))continue;
-   UINT w{},h{};if(FAILED(frame->GetSize(&w,&h))||!w||!h)continue;
+   w=h=0;if(FAILED(frame->GetSize(&w,&h))||!w||!h)continue;
    ComPtr<IWICBitmapSource> src=frame;
-   if(h>1024||w>1024){const double k=1024.0/std::max(w,h);const UINT sw=std::max(1u,UINT(w*k)),sh=std::max(1u,UINT(h*k));
+   if(h>maxDim||w>maxDim){const double k=double(maxDim)/std::max(w,h);const UINT sw=std::max(1u,UINT(w*k)),sh=std::max(1u,UINT(h*k));
     ComPtr<IWICBitmapScaler> scaler;
     if(FAILED(wic->CreateBitmapScaler(&scaler))||FAILED(scaler->Initialize(frame.Get(),sw,sh,WICBitmapInterpolationModeFant)))continue;
     src=scaler;w=sw;h=sh;}
@@ -1216,11 +1805,12 @@ struct ResidentEffects::Impl {
       FAILED(conv->CopyPixels(nullptr,w*4,UINT(px.size()),px.data())))continue;
    D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.MipLevels=0;d.ArraySize=1;d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.SampleDesc.Count=1;
    d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;d.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
-   if(FAILED(device->CreateTexture2D(&d,nullptr,menuMag.ReleaseAndGetAddressOf()))||
-      FAILED(device->CreateShaderResourceView(menuMag.Get(),nullptr,menuMagSRV.ReleaseAndGetAddressOf()))){menuMag.Reset();menuMagSRV.Reset();return;}
-   ctx->UpdateSubresource(menuMag.Get(),0,nullptr,px.data(),w*4,0);ctx->GenerateMips(menuMagSRV.Get());
-   return;
+   if(FAILED(device->CreateTexture2D(&d,nullptr,tex.ReleaseAndGetAddressOf()))||
+      FAILED(device->CreateShaderResourceView(tex.Get(),nullptr,view.ReleaseAndGetAddressOf()))){tex.Reset();view.Reset();return false;}
+   ctx->UpdateSubresource(tex.Get(),0,nullptr,px.data(),w*4,0);ctx->GenerateMips(view.Get());
+   return true;
   }
+  return false;
  }
  void setMenuImage(const uint32_t* px,int w,int h){
   D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
@@ -1245,7 +1835,18 @@ struct ResidentEffects::Impl {
   if(gpuTiming)gpuDisplay.stop(ctx.Get());
   if(!swap)return true;
   lastPresentAttempt=GetTickCount64();
-  auto hr=swap->Present((syncMotion||inExclusive) && !oneShot ? 1 : 0,(oneShot ? 0u : DXGI_PRESENT_DO_NOT_WAIT)|(useTearing?DXGI_PRESENT_ALLOW_TEARING:0));retryPresent=hr==DXGI_ERROR_WAS_STILL_DRAWING;if(retryPresent)++presentRetries;if(retryPresent||hr==DXGI_STATUS_OCCLUDED)return false;check(hr,"Present");settleLatency();return true;
+  const UINT syncInterval=(syncMotion||inExclusive) && !oneShot ? 1u : 0u;
+  // When frame-latency pacing already waited on the swap chain's waitable object,
+  // do not pass DO_NOT_WAIT on a synchronized Present: a few microseconds of trailing
+  // GPU work would otherwise trigger spurious WAS_STILL_DRAWING retries and phase slip.
+  const UINT doNotWait=(!oneShot && !useTearing && !(presentPacing && frameLatency && syncInterval>0)) ? DXGI_PRESENT_DO_NOT_WAIT : 0u;
+  const UINT flags=doNotWait|(useTearing?DXGI_PRESENT_ALLOW_TEARING:0u);
+  auto hr=swap->Present(syncInterval,flags);
+  retryPresent=hr==DXGI_ERROR_WAS_STILL_DRAWING;
+  lastOccluded=hr==DXGI_STATUS_OCCLUDED;
+  if(retryPresent)++presentRetries;
+  if(retryPresent||lastOccluded)return false;
+  check(hr,"Present");settleLatency();return true;
  }
  void finish(){D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};ComPtr<ID3D11Query> q;check(device->CreateQuery(&d,&q),"completion query");ctx->End(q.Get());ctx->Flush();auto start=GetTickCount64();for(;;){auto hr=ctx->GetData(q.Get(),nullptr,0,0);check(hr,"completion");if(hr==S_OK)break;if(GetTickCount64()-start>10000)throw std::runtime_error("GPU completion timeout");SwitchToThread();}}
  void capture(std::vector<uint32_t>& pixels,bool display){auto source=display?screen.Get():output.Get();if(!source)throw std::runtime_error("No image to capture");D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;ComPtr<ID3D11Texture2D> readback;check(device->CreateTexture2D(&d,nullptr,&readback),"diagnostic readback");ctx->CopyResource(readback.Get(),source);D3D11_MAPPED_SUBRESOURCE mapped{};check(ctx->Map(readback.Get(),0,D3D11_MAP_READ,0,&mapped),"diagnostic capture");pixels.resize(size_t(d.Width)*d.Height);for(UINT y=0;y<d.Height;y++)memcpy(pixels.data()+size_t(y)*d.Width,(char*)mapped.pData+size_t(y)*mapped.RowPitch,size_t(d.Width)*4);ctx->Unmap(readback.Get(),0);if(!display)for(auto& px:pixels)px&=0xffffffu; /* top byte: blast heat tag */reads+=pixels.size()*4;}
@@ -1257,8 +1858,21 @@ const LightingFrame* ResidentEffects::dxr_frame() const{return impl_->hardware.l
 bool ResidentEffects::prepare_dxr(){return prepare() && impl_->hardware.prepare(impl_->device.Get(),impl_->ctx.Get());}
 bool ResidentEffects::prepare_dxr_async(){if(!prepare())return false;impl_->hardware.prepare_async(impl_->device.Get(),impl_->ctx.Get());return true;}
 bool ResidentEffects::prepare(){STV_RESIDENT_TRY(impl_->init())}
-void ResidentEffects::set_motion_layer(std::span<const uint16_t> tags,std::span<const uint16_t> background,std::span<const float> motion){
- impl_->pendingTags=tags;impl_->pendingBack=background;impl_->pendingMotion=motion;}
+void ResidentEffects::set_motion_layer(std::span<const uint16_t> tags,std::span<const uint16_t> background,std::span<const float> motion,std::span<const float> motion_ext){
+ impl_->pendingTags=tags;impl_->pendingBack=background;impl_->pendingMotion=motion;impl_->pendingMotionExt=motion_ext;}
+void ResidentEffects::set_show_layer(std::span<const uint32_t> pixels,int width,int height,uint64_t serial){
+ if(!impl_)return;
+ if(width<=0||height<=0||pixels.size()<size_t(width)*size_t(height)){impl_->showActive=false;return;}
+ impl_->showActive=true;
+ if(impl_->showPendingSerial!=serial || impl_->showPendingW!=width || impl_->showPendingH!=height){
+  impl_->showStaging.assign(pixels.begin(),pixels.begin()+ptrdiff_t(size_t(width)*size_t(height)));
+  impl_->showPendingW=width;impl_->showPendingH=height;impl_->showPendingSerial=serial;
+ }
+}
+void ResidentEffects::set_crosshairs(const CrosshairGpu (&ch)[2]){
+ if(!impl_)return;
+ impl_->crosshairs[0]=ch[0];impl_->crosshairs[1]=ch[1];
+}
 void ResidentEffects::set_motion_lag(float lag){impl_->motionLag=lag<0?-1.f:std::min(lag,1.f);}
 bool ResidentEffects::update(std::span<const uint32_t> p,int w,int h,const EffectPacket& packet,const PcSettings& s){STV_RESIDENT_TRY(impl_->update(p,w,h,packet,s))}
 bool ResidentEffects::update_arcade(std::span<const uint16_t> pixels,int stride,int w,int h,std::span<const uint32_t> pens,
@@ -1267,7 +1881,8 @@ bool ResidentEffects::update_arcade(std::span<const uint16_t> pixels,int stride,
  STV_RESIDENT_TRY(impl_->updateArcade(pixels,stride,w,h,pens,wide,title,packet,s,coverage,withoutBlobs))
 }
 bool ResidentEffects::recompose(const EffectPacket& packet,const PcSettings& s){STV_RESIDENT_TRY(impl_->compose(packet,s))}
-bool ResidentEffects::draw(void* window,int cw,int ch,int x,int y,int w,int h,const PcSettings& s,bool overlay,bool one_shot,float dx,float dy,int base_w,int base_h){STV_RESIDENT_TRY(impl_->draw((HWND)window,cw,ch,x,y,w,h,s,overlay,one_shot,dx,dy,base_w,base_h))}
+bool ResidentEffects::draw(void* window,int cw,int ch,int x,int y,int w,int h,const PcSettings& s,bool overlay,bool one_shot,float dx,float dy,int base_w,int base_h,float zoom,bool pan_active){STV_RESIDENT_TRY(impl_->draw((HWND)window,cw,ch,x,y,w,h,s,overlay,one_shot,dx,dy,base_w,base_h,zoom,pan_active))}
+void ResidentEffects::flush(){if(impl_&&impl_->ctx)impl_->ctx->Flush();}
 bool ResidentEffects::device_lost() const{return impl_->device && impl_->device->GetDeviceRemovedReason()!=S_OK;}
 bool ResidentEffects::recover(bool dxr){
  // TDR, driver update or adapter removal: rebuild every device object while
@@ -1281,6 +1896,7 @@ bool ResidentEffects::recover(bool dxr){
   next->menuBudget=impl_->menuBudget;
  next->menuAuto=impl_->menuAuto;
   next->menuScene=impl_->menuScene;
+  next->menuStatic=impl_->menuStatic;
   next->menuTime=impl_->menuTime;
   next->menuScale=impl_->menuScale;
   next->menuCalm=impl_->menuCalm;
@@ -1303,7 +1919,7 @@ bool ResidentEffects::set_menu_image(const uint32_t* pixels,int w,int h,int slot
 void ResidentEffects::set_fade(float level){impl_->fadeLevel=std::clamp(level,0.f,1.f);}
 void ResidentEffects::set_overlay_alpha(float alpha){if(impl_)impl_->overlayAlpha=std::clamp(alpha,0.f,1.f);}
 void ResidentEffects::set_menu_budget(float ms){impl_->menuBudget=std::clamp(ms,1.f,16.f);}
-void ResidentEffects::set_menu_scene(bool on,float seconds,float scale,bool calm){impl_->menuScene=on;impl_->menuTime=seconds;impl_->menuScale=std::clamp(scale,.2f,1.f);impl_->menuCalm=calm?1.f:0.f;}
+void ResidentEffects::set_menu_scene(bool on,float seconds,float scale,bool calm,bool static_poster){impl_->menuScene=on;impl_->menuStatic=static_poster;impl_->menuTime=seconds;impl_->menuScale=std::clamp(scale,.2f,1.f);impl_->menuCalm=calm?1.f:0.f;}
 std::string ResidentEffects::pass_timing_json() const{if(!impl_||!impl_->passes.frames)return "{}";const auto& p=impl_->passes;static const char* names[]{"","setup","bodies","spawn","particles","flow","shadow","dxr_wait","gi","composite"};std::string o="{";char t[160];for(int i=1;i<10;++i){std::snprintf(t,sizeof t,"%s\"%s\": [%.3f, %.3f, %.3f]",i>1?", ":"",names[i],p.sum[size_t(i)]/double(p.frames),p.peak[size_t(i)],p.last[size_t(i)]);o+=t;}double l=0,m=0,x=0;if(impl_->hardware.trace_ms(l,m,x)){std::snprintf(t,sizeof t,", \"dxr_trace\": [%.3f, %.3f, %.3f]",m,x,l);o+=t;}return o+"}";}
 std::string ResidentEffects::gpu_timing_json() const{if(!impl_)return "{}";char t[256];auto& c=impl_->gpuCompose;auto& d=impl_->gpuDisplay;std::snprintf(t,sizeof t,"{\"compose\": {\"count\": %llu, \"mean_ms\": %.4f, \"max_ms\": %.4f}, \"display\": {\"count\": %llu, \"mean_ms\": %.4f, \"max_ms\": %.4f}}",(unsigned long long)c.count,c.count?c.sumMs/double(c.count):0.0,c.maxMs,(unsigned long long)d.count,d.count?d.sumMs/double(d.count):0.0,d.maxMs);return t;}
 void ResidentEffects::set_exclusive_fullscreen(bool on){if(!impl_)return;impl_->wantExclusive=on;if(!on)impl_->exclusiveFailed=false;
@@ -1315,16 +1931,65 @@ bool ResidentEffects::exclusive_fullscreen() const{return impl_&&impl_->inExclus
 std::string ResidentEffects::exclusive_json() const{if(!impl_)return "{}";char t[200];std::snprintf(t,sizeof t,"{\"wanted\": %s, \"active\": %s, \"requests\": %llu, \"entries\": %llu, \"error\": \"%08lx\"}",impl_->wantExclusive?"true":"false",impl_->inExclusive?"true":"false",(unsigned long long)impl_->exclusiveRequests,(unsigned long long)impl_->exclusiveEntries,(unsigned long)impl_->exclusiveError);return t;}
 uint64_t ResidentEffects::present_retries() const{return impl_?impl_->presentRetries:0;}
 bool ResidentEffects::present_tearing() const{return impl_&&impl_->useTearing;}
+bool ResidentEffects::last_present_occluded() const{return impl_&&impl_->lastOccluded;}
+bool ResidentEffects::frame_statistics(uint64_t& sync_refresh_count,uint64_t& sync_qpc_time) const{
+ if(!impl_||!impl_->swap)return false;
+ DXGI_FRAME_STATISTICS stats{};
+ if(FAILED(impl_->swap->GetFrameStatistics(&stats))||stats.SyncQPCTime.QuadPart<=0)return false;
+ sync_refresh_count=uint64_t(stats.SyncRefreshCount);
+ sync_qpc_time=uint64_t(stats.SyncQPCTime.QuadPart);
+ return true;
+}
 bool ResidentEffects::present_ready() const{return !impl_||!impl_->presentPacing||impl_->presentReady();}
 bool ResidentEffects::wait_present(unsigned timeout_ms){
+    return wait_present_until(nullptr, double(timeout_ms) * 0.001);
+}
+bool ResidentEffects::wait_present_until(void* high_res_timer, double timeout_seconds){
     if(!impl_||!impl_->presentPacing||!impl_->frameLatency)return true;
     if(impl_->latencyCredit)return true;
-    const ULONGLONG start=GetTickCount64();
-    for(;;){
-        const ULONGLONG spent=GetTickCount64()-start;
-        if(WaitForSingleObject(impl_->frameLatency,spent<timeout_ms?DWORD(timeout_ms-spent):0)!=WAIT_OBJECT_0)break;
+    // Fast non-blocking drain of any ready waitable token (and debt repayment).
+    while(WaitForSingleObject(impl_->frameLatency,0)==WAIT_OBJECT_0){
         if(impl_->latencyDebt){--impl_->latencyDebt;continue;}
         impl_->latencyCredit=true;return true;
+    }
+    const double clamped=std::clamp(timeout_seconds,0.0,0.025);
+    if(clamped>0.0){
+        LARGE_INTEGER freq{},start{},now{};
+        QueryPerformanceFrequency(&freq);
+        QueryPerformanceCounter(&start);
+        const uint64_t limit=uint64_t(clamped*double(freq.QuadPart));
+        HANDLE timer=static_cast<HANDLE>(high_res_timer);
+        for(;;){
+            QueryPerformanceCounter(&now);
+            const uint64_t elapsed=uint64_t(now.QuadPart-start.QuadPart);
+            if(elapsed>=limit)break;
+            const double rem=double(limit-elapsed)/double(freq.QuadPart);
+            DWORD waited=WAIT_TIMEOUT;
+            if(timer && rem>=0.00025){
+                LARGE_INTEGER due{};
+                due.QuadPart=-LONGLONG(rem*1e7);
+                if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)){
+                    const HANDLE handles[]={impl_->frameLatency,timer};
+                    waited=MsgWaitForMultipleObjects(2,handles,FALSE,INFINITE,QS_ALLINPUT);
+                }else{
+                    waited=WaitForSingleObject(impl_->frameLatency,DWORD(std::ceil(rem*1000.0)));
+                }
+            }else if(!timer && rem>=0.0005){
+                waited=WaitForSingleObject(impl_->frameLatency,DWORD(std::ceil(rem*1000.0)));
+            }else{
+                // Sub-250 us final approach: poll without yielding for a full OS tick.
+                waited=WaitForSingleObject(impl_->frameLatency,0);
+                if(waited!=WAIT_OBJECT_0){
+                    YieldProcessor();
+                    continue;
+                }
+            }
+            if(waited==WAIT_OBJECT_0){
+                if(impl_->latencyDebt){--impl_->latencyDebt;continue;}
+                impl_->latencyCredit=true;return true;
+            }
+            break; // timer expired or window input arrived
+        }
     }
     // Occluded/background windows may never retire a frame; keep the game
     // presenting at a slow rate instead of freezing until it is visible again.

@@ -21,13 +21,13 @@ inline constexpr std::array<std::uint32_t, kAdjustmentCount> kRetailFactoryAdjus
     0, 1, 1, 1, 4, 0, 1, 0, 0, 4, 1, 1, 1, 3, 5000, 3, 0, 60, 0, 1, 0, 1, 0, 1};
 
 // Short names for the operator notice. ADJVIRGIN (19) and ADJ1ST6 (21) are the
-// game's own "coin block untouched" bookkeeping flags; ADJNULL (0) and the
-// unused slot 23 are not operator settings. Those four are not compared.
+// game's own "coin block untouched" bookkeeping flags; ADJNULL (0) is unused.
+// Those three are not compared; all 21 Service menu adjustments (1..18, 20, 22, 23) are.
 inline constexpr const char* kAdjustmentNames[kAdjustmentCount] = {
     nullptr, "PRICING", "LEFT COIN", "RIGHT COIN", "CENTER COIN", "4TH COIN", "CREDIT UNITS", "BONUS UNITS",
     "MINIMUM UNITS", "COIN DIVISOR", "HALF CREDITS", "START CREDITS", "CONTINUE CREDITS",
     "DIFFICULTY", "HIGH SCORE RESET", "LIVES", "ATTRACT MUSIC", "MAX CREDITS", "FREE PLAY",
-    nullptr, "VIOLENCE", nullptr, "COIN PAGE", nullptr};
+    nullptr, "VIOLENCE", nullptr, "COIN PAGE", "COIN COUNTER"};
 
 inline bool adjustment_value(const std::vector<std::uint16_t>& cmos, std::size_t index, std::uint32_t& out) {
     const std::size_t at = kAdjustmentWord + index * 4;
@@ -47,6 +47,19 @@ inline std::vector<std::size_t> non_default_adjustments(const std::vector<std::u
         if (!adjustment_value(cmos, i, v) || v != kRetailFactoryAdjustments[i]) out.push_back(i);
     }
     return out;
+}
+
+// The 24 adjustment longs as "0.1.1.1.4...", sent with each leaderboard score
+// (c=) so the server can refuse scores made with non-factory settings. Empty
+// when the CMOS image cannot hold the block.
+inline std::string adjustment_text(const std::vector<std::uint16_t>& cmos) {
+    std::string text;
+    for (std::size_t i = 0; i < kAdjustmentCount; ++i) {
+        std::uint32_t v = 0;
+        if (!adjustment_value(cmos, i, v)) return {};
+        text += (i ? "." : "") + std::to_string(v);
+    }
+    return text;
 }
 
 // "DIFFICULTY, LIVES" style list, cut to fit the notice line.

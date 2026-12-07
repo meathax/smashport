@@ -6,7 +6,8 @@
 namespace stv::host {
 struct CameraMotion {
     uint64_t frame{};
-    int x{}, y{}, width{}, dx{}, dy{};
+    int x{}, y{}, width{};
+    float dx{}, dy{};
     bool active{};
     // Picture cadence: video frames between the last two camera steps (2+
     // when the game slows down and scrolls every other frame), and video
@@ -17,9 +18,12 @@ struct CameraMotion {
     // The glide spans the frames a step lasts, so a scroll at half rate under
     // slowdown stays even instead of jumping and holding. Actor animation and
     // input feedback use the newest frame at every phase.
-    float offset(int delta, float phase) const noexcept {
+    float offset(float delta, float phase) const noexcept {
         const float f = float(std::max(frames, 1));
-        return -float(delta) * std::clamp(1.0f - (float(age) + std::clamp(phase, 0.0f, 1.0f)) / f, 0.0f, 1.0f);
+        return -delta * std::clamp(1.0f - (float(age) + std::clamp(phase, 0.0f, 1.0f)) / f, 0.0f, 1.0f);
+    }
+    bool panning() const noexcept {
+        return (dx != 0.0f || dy != 0.0f) && age < std::max(frames, 1);
     }
     void observe(const EffectScene& scene) {
         // Under load the loop can run up to four owed frames before one
@@ -30,8 +34,13 @@ struct CameraMotion {
             std::abs(scene.camera_x - x) <= reach && std::abs(scene.camera_y - y) <= reach &&
             (scene.camera_x != x || scene.camera_y != y);
         if (moved) {
-            dx = scene.camera_x - x;
-            dy = scene.camera_y - y;
+            // Preserve position continuity across cadence changes (e.g. 2-frame
+            // slowdown returning to 1-frame scroll) by carrying any un-glided
+            // remainder from the previous step into the new glide.
+            const float rem_x = -offset(dx, 1.0f);
+            const float rem_y = -offset(dy, 1.0f);
+            dx = float(scene.camera_x - x) + rem_x;
+            dy = float(scene.camera_y - y) + rem_y;
             const uint64_t since = scene.frame - changed;
             frames = since >= 1 && since <= 3 ? int(since) : int(gap);
             changed = scene.frame;
@@ -40,7 +49,7 @@ struct CameraMotion {
                    scene.camera_x == x && scene.camera_y == y) {
             age = int(std::min<uint64_t>(scene.frame - changed, 8));   // still gliding into the last step
         } else {
-            dx = dy = 0; frames = 1; age = 0; changed = scene.frame;
+            dx = dy = 0.0f; frames = 1; age = 0; changed = scene.frame;
         }
         x = scene.camera_x; y = scene.camera_y; width = scene.width;
         frame = scene.frame; active = scene.in_arena;

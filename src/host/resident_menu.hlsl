@@ -916,3 +916,15 @@ float4 menuBlitPS(V v):SV_Target{
  c+=grain*.012;
  return float4(pow(saturate(c),1/2.2),1);
 }
+
+// ---- static poster (3D booth off) --------------------------------------
+// Low-end main menu: the poster (t5) cover-fills the output with no scene
+// work. mpad1 = poster aspect, hasImage = poster loaded; without one a dark
+// studio gradient stands in. A soft vignette keeps the GDI menu readable.
+float4 menuPosterPS(V v):SV_Target{
+ float2 uv=v.uv;const float screen=ow/max(oh,1.);const float img=max(mpad1,.01);
+ if(screen>img)uv.y=(uv.y-.5)*(img/screen)+.5;else uv.x=(uv.x-.5)*(screen/img)+.5;
+ float3 c=hasImage>.5?sceneHdr.Sample(linearSampler,uv).rgb:lerp(float3(.02,.03,.08),float3(.10,.04,.06),v.uv.y);
+ float2 e=v.uv*2-1;c*=lerp(1.,.62,saturate(dot(e,e)*.35));
+ return float4(c,1);
+}

@@ -12,6 +12,7 @@
 //   - module X positions and camera X origins move by kWiden per room column;
 //   - the camera is centred on the wider arena and the right wall moves out.
 // Addresses are L8 (resolved from the translated code's source references).
+#include <cstdlib>
 #include "stv/gsp/scene.hpp"
 #include "stv/gsp/ops.hpp"
 #include "stv/gsp/sprite_ink.hpp"
@@ -237,9 +238,37 @@ void Machine::analog_velocity() {
     if(in_side_doorway(proc,rlong(*this,c.a[8]+0x60)))c.a[1]=0;
 }
 
+// Retail always plays the player death (ROBO TSPN/DIELST/TSHK) facing one way,
+// so every body lands facing left. Each death takes a coin flip here and, when
+// it lands, the torso and legs are mirrored about their animation point for the
+// whole DEAD period: the animation and the body it leaves. Draw command only;
+// the object, its flags and the simulation are untouched.
+void Machine::mirror_player_death(u32 obj) {
+    for(unsigned p=0;p<2;++p){
+        const u32 proc=rlong(*this,0x010de2b0+p*32);
+        if((proc&15) || proc<0x01000000 || proc>0x010ffd00)continue;
+        if(rlong(*this,obj+0x160)!=proc && rlong(*this,proc+0x300)!=obj)continue; // torso OPLINK / LEG2_PTR
+        // DEAD is an unaligned 16-bit field at PDATA+264.
+        if(!((rw(proc+0x200)>>8) | (rw(proc+0x210)&255))){ death_mirror[p]=0; return; }
+        if(!death_mirror[p]){
+            u32 h=u32(frame_number)*0x9E3779B1u ^ rlong(*this,obj+0x60)*0x85EBCA6Bu ^
+                  rlong(*this,obj+0x80)*0xC2B2AE35u ^ p;
+            h^=h>>15; h*=0x2C1B3C6Du; h^=h>>13;
+            death_mirror[p]=u8(1+((h>>16)&1));
+        }
+        if(death_mirror[p]!=2)return;
+        const int stride=rw(obj+0xf0);
+        const auto pivot=sprite_pivot(*this,rlong(*this,obj+0x130),stride,rw(obj+0x100),u16(c.a[12]));
+        c.a[10]=(c.a[10]&0xffff0000u)|u16(s16(c.a[10])+2*pivot.x-(stride-1));
+        c.a[12]^=0x10u; // M_FLIPH
+        return;
+    }
+}
+
 void Machine::queue_aimed_sprite() {
     const u32 obj=c.a[0];
     if(obj<0x010003a0 || obj>=0x010003a0+420*0x1f0 || (obj-0x010003a0)%0x1f0)return;
+    mirror_player_death(obj);
     const unsigned oid=rw(obj+0x150);
     if(oid==0x4201 || oid==0x4205) {
         const int slot=firing_slot(rlong(*this,obj+0x160));
@@ -307,6 +336,7 @@ void Machine::draw_aimed_sprite(u32 offset,int width,int height,int x,int y,int 
                 shadow_underlay[cell]=0;
             }
             if(!vram_tag.empty()){ vram_tag[cell]=dma_object_tag; if(!dma_object_tag)vram_back[cell]=vram[cell]; }
+            if(!vram_depth.empty()) vram_depth[cell]=dma_object_depth;
         }
     }
 }
@@ -1060,7 +1090,6 @@ bool apply_enhanced(Machine& m, int widen) {
         {0xffe12e40u, STV_ROM_POP_ffe12e40}, // FMAX
     };
     for (const auto& [base, values] : population) {
-        const bool robot=base==0xffe13018u || base==0xffe12f58u;
         const bool squad=base==0xffe13178u || base==0xffe130d8u;
         const bool opening_grunt=base==0xffe12d80u, late_grunt=base==0xffe132c8u;
         const bool orb=base==0xffe12e98u;
@@ -1072,21 +1101,26 @@ bool apply_enhanced(Machine& m, int widen) {
                 m.fault("widescreen population table mismatch",address);
                 m.stop=true; return false;
             }
-            // Ruleset 14 admission caps (tools/balance/widescreen_balance_model.py):
-            // high concurrent crowd caps sized for the 300-item arsenal while
-            // staying safely below the 240-process pool (with variant reserve)
-            // and signed-byte ceiling after +6 operator GRUNTMOD.
-            // Robots 275% (max 88), Galaga squads 275% (max 80), circuit-3
-            // grunts 260% (max 88), circuit-1 grunts 220% (max 84), orbs 180%
-            // (max 50), circuit-1 Mr. Shrapnel 180% (max 20; C2/C3 MAXFAT=8).
-            const unsigned scaled=robot||squad?(11u*original+2u)/4u:
-                                  late_grunt?(13u*original+2u)/5u:
-                                  opening_grunt?(11u*original+2u)/5u:
-                                  (9u*original+2u)/5u;
-            const unsigned cap=robot||late_grunt?88u:
-                               opening_grunt?84u:
-                               squad?80u:
-                               orb?50u:20u;
+            // Ruleset 19 admission caps (tools/balance/widescreen_balance_model.py):
+            // pushed to the signed-byte ceiling (<=120 before +6 operator GRUNTMOD) for
+            // wall-to-wall crowds against the 325-item + 25-turret arsenal, made pool-safe
+            // by native Robot CIRCL/CIRCL2 folding (2 -> 1 proc/robot) and SPWN_SNK caps.
+            // C3 robots 400% (max 120), C2 robots 380% (max 118), C3 grunts 360% (max 120),
+            // C1 grunts 320% (max 116), Galaga squads 360% (max 104), orbs 260% (max 68),
+            // C1 Mr. Shrapnel 250% (max 28; C2/C3 MAXFAT=12, MAXTNK=2..6).
+            const bool rmax3 = base == 0xffe13018u;
+            const bool rmax2 = base == 0xffe12f58u;
+            const unsigned scaled = rmax3 ? (4u * original) :
+                                    rmax2 ? ((19u * original + 2u) / 5u) :
+                                    (late_grunt || squad) ? ((18u * original + 2u) / 5u) :
+                                    opening_grunt ? ((16u * original + 2u) / 5u) :
+                                    orb ? ((13u * original + 2u) / 5u) :
+                                    ((5u * original + 1u) / 2u);
+            const unsigned cap = (rmax3 || late_grunt) ? 120u :
+                                 rmax2 ? 118u :
+                                 opening_grunt ? 116u :
+                                 squad ? 104u :
+                                 orb ? 68u : 28u;
             const u8 count=original<=2?original:u8(std::min(cap,scaled));
             r.w(aligned)=u16((r.w(aligned)&~(0xffu<<shift))|(u16(count)<<shift));
         }
@@ -1120,6 +1154,7 @@ bool apply_enhanced(Machine& m, int widen) {
         r.w(row.address+16)=row.budget;
         r.w(row.address+48)=row.release;
         r.w(row.address+64)=row.onscreen;
+        r.w(row.address+80)=row.delay;
     }
     // Widescreen movement: 30% faster, preserving directions and shoe advantage.
     {
@@ -1285,6 +1320,31 @@ constexpr u32 kWaveRam = 0x010ddef0u, kCircuitWord = 0x010eb610u;
 constexpr u32 kPScore = 0x40u, kPLives = 0x140u;
 constexpr u64 kChainWindow = 90;
 u32 player_data_of(int p) { return p ? kP2Data : kP1Data; }
+
+// ---- Ruleset 20 team scale -------------------------------------------------------
+// One model for every team: solo, 2P co-op, and either with 1 or 2 AI companions.
+// Measured with legal-input bots (tools/lockstep/balance_trial.cpp, docs/WIDESCREEN_BALANCE.md):
+// compared room for room over Circuit 1 rooms 1-9, Ruleset 19 already filled the process pool
+// for every team (85-94 enemies on a combat frame) but danger fell as the team grew: 11.0 lives
+// lost per human per 10,000 combat frames solo, 9.4 in co-op, 7.6 in co-op with two companions.
+// Ruleset 20 holds that at 9.0-10.6 for every team. Whole-run averages mislead here: teams
+// reach different rooms, so only like-for-like rooms may be compared.
+//   inflow  percent of the solo enemy arrival rate: gang sizes, mega-swarm sizes and odds,
+//           release cadence and the opening grace. Keeps the floor as crowded per gun.
+//   bots    each AI companion is worth +15% enemies and specialist armour (was +30%).
+struct TeamScale {
+    bool coop = false;
+    u32 bots = 0, inflow = 100;
+    u32 with_bots(u32 v) const { return bots ? (v * (20u + 3u * bots) + 10u) / 20u : v; }   // +15% per companion
+};
+TeamScale team_scale(Machine& m) {
+    TeamScale t;
+    const u16 status = m.rw(kStatus);
+    t.coop = status == 3;
+    t.bots = u32(std::clamp(m.companions.active_count_for_players(status), 0, kMaxCompanions));
+    t.inflow = 100u + (t.coop ? 60u : 0u) + 20u * t.bots;
+    return t;
+}
 void add_score(Machine& m, int p, u32 bcd) {
     if (!bcd) return;
     const u32 i = (player_data_of(p) + kPScore - 0x01000000u) >> 4;
@@ -1306,32 +1366,45 @@ void settle_chain(Machine& m, int p) {
     k.chain[i] = 0;
 }
 constexpr u32 kWaveWord = 0x010eb630u;
-constexpr u32 kMoneyActive = 1u << 6, kEncorePending = 1u << 20;
+constexpr u32 kRandLong = 0x01085220u;           // UTIL.ASM:RAND retail PRNG state
+constexpr u32 kMoneyActive = 1u << 6, kMoneyDone = 1u << 7, kEncorePending = 1u << 20;
 constexpr u32 kMoneySeenMask = 0x0fu;            // bits 0-3: eligible rooms visited this floor
-constexpr u32 kMoneyTargetMask = 0x30u;          // bits 4-5: money-room rank (1-3)
 constexpr u32 kMoneyLastWaveMask = 0x1fu << 21;  // bits 21-25: last eligible wave (0 = none)
-constexpr u32 kMoneyTargets = 3;                 // 1st-3rd eligible room of the floor
+constexpr u32 kMoneyTargetShift = 26u;
+constexpr u32 kMoneyTargetMask = 0x0fu << kMoneyTargetShift; // bits 26-29: target rank (2..10, 0 = unrolled)
+constexpr u32 kMoneyFloorMask = kMoneySeenMask | kMoneyActive | kMoneyDone | 0xff00u | kMoneyLastWaveMask | kMoneyTargetMask;
 bool boss_room(u32 c, u32 w) { return (c == 0 && w == 10) || (c == 1 && w == 7) || (c == 2 && (w == 7 || w == 21)); }
 bool prize_room(u32 c, u32 w) { return (c == 0 && w == 5) || (c > 0 && (w == 12 || w == 14)); }   // ROBO.ASM O_ITEMS rooms
-// Per-floor money-room rank. The floor's first-room frame, the floor, the
-// season and both live scores seed a splitmix-style hash: replays re-run the
-// same frames so the choice reproduces, while separate runs and later floors
-// land in different rooms. A later floor's scores also make it differ when its
-// entry frame happens to repeat.
-u32 money_target(Machine& m, u32 circuit, u32 season) {
+// Final eligible combat room before the stage's final boss on every legal route:
+// C1 wave 9 (before wave 10), C2 wave 6 (before wave 7), C3 wave 20 (before wave 21).
+bool stage_last_eligible_room(u32 c, u32 w) { return (c == 0 && w == 9) || (c == 1 && w == 6) || (c == 2 && w == 20); }
+// Maximum eligible-room rank reachable in each stage (non-first ranks are 2..max):
+// C1 has 5-6 eligible rooms per path, C2 has 7-8, C3 has 9-10.
+u32 money_max_rank(u32 circuit) { return circuit == 0 ? 6u : circuit == 1 ? 8u : 10u; }
+// Per-floor money-room rank, rolled when entering the first non-first eligible
+// room (seen == 2) so Room 1's live frame, CPU cycles, retail RAND, swarm RNG,
+// chosen exit wave and both live scores feed a full SplitMix64 hash. Replays
+// and online lockstep stay 100% deterministic while every run lands
+// unpredictably across all non-first eligible rooms of the stage (2..max_rank).
+u32 money_target(Machine& m, u32 circuit, u32 season, u32 wave) {
     auto score = [&](u32 data) {
         const u32 a = data + kPScore;
         return u64(bcd_to_u32(rlong(m, a)));
     };
-    u64 x = m.frame_number * 0x9e3779b97f4a7c15ull;
-    x ^= (u64(circuit) + 1) * 0xbf58476d1ce4e5b9ull;
-    x ^= (u64(season) + 1) * 0x94d049bb133111ebull;
-    x ^= score(kP1Data) * 0xd6e8feb86659fd93ull;
-    x ^= score(kP2Data) * 0xa0761d6478bd642full;
-    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ull;
-    x ^= x >> 27; x *= 0x94d049bb133111ebull;
-    x ^= x >> 31;
-    return 1 + u32(x % kMoneyTargets);
+    auto mix = [](u64 z) {
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    };
+    u64 x = mix(m.frame_number + 0x9e3779b97f4a7c15ull);
+    x ^= mix(m.c.cyc + 0x517cc1b727220a95ull);
+    x ^= mix((u64(rlong(m, kRandLong)) << 32) | u64(m.combat_wave.swarm_rng));
+    x ^= mix((u64(circuit + 1) << 40) | (u64(season + 1) << 24) | (u64(wave) << 8) |
+             u64(m.skill.continues[0] ^ (m.skill.continues[1] << 4)));
+    x ^= mix((score(kP1Data) << 32) ^ score(kP2Data));
+    x = mix(x);
+    const u32 span = money_max_rank(circuit) - 1u;  // C1: 5 (2..6), C2: 7 (2..8), C3: 9 (2..10)
+    return 2u + u32(((x >> 32) * u64(span)) >> 32);
 }
 }  // namespace
 
@@ -1350,13 +1423,64 @@ u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data) {
     }
     if (rb(m, 0x010de430u)) return amount_bcd;   // boss active: retail award
     const u32 v = bcd_to_u32(amount_bcd);
-    // Ruleset 14: 30% solo, 25% co-op (where retail SCRADD2 doubles kills) aligns
-    // full-run score extra lives with retail Smash TV (~14.6 score 1UPs).
-    const u32 paid = m.rw(kStatus) == 3 ? v / 4 : v * 3 / 10;
+    // Ruleset 19: 22% solo, 18% co-op (where retail SCRADD2 doubles kills) aligns
+    // full-run score extra lives with retail Smash TV (~12-15 score 1UPs) across
+    // the 4.33x enemy populations.
+    // Ruleset 20: the extra enemies a companion brings pay proportionally less, so the score
+    // (and its extra lives) keeps the same pace as the same team without companions.
+    const TeamScale team = team_scale(m);
+    u32 paid = team.coop ? (v * 9u / 50u) : (v * 11u / 50u);
+    if (team.bots) paid = paid * 20u / (20u + 3u * team.bots);
     return u32_to_bcd(enhanced_money_room(m) ? paid * 2 : paid);
 }
 
 unsigned enhanced_season(const Machine& m) { return (m.skill.meta >> 16) & 15u; }
+// BTOF (WAVES.ASM:3576) runs on every scroll frame and moves each on-screen room tile
+// with Z >= ZID from BAKLST to OBJLST (PUTOBJ: OID CLSNEUT|TYPNEUT|SUBNEW, Z + 128).
+// DISP_DEL walks only BAKLST, so those tiles stay allocated after they scroll away,
+// still owning their BAKBITS bit. The 16:9 view transfers more tiles per frame and a
+// long passage exhausts the 420-object pool: ADDBLOCK's GETOBJ then fails for the next
+// room's trim, and the later class purge frees tiles without clearing their bits, so
+// DISP_ADD never adds those blocks again (gaps in the top wall and door lintels).
+// At BTOF entry, before its BGND_UD1, release the plain transferred tiles that are off
+// screen exactly as DISP_DEL would (bit cleared, object to OFREE). Tiles PUTOBJ keeps a
+// pointer to (faces 244/245; gates, meters, gals and MC carry other Z) are never freed.
+void enhanced_release_offscreen_tiles(Machine& m) {
+    constexpr u32 kObjLst = 0x01000040u, kFree = 0x01000060u, kWorld = 0x01000280u;
+    constexpr u32 kBits = 0x010dadd0u, kBitCount = 10000u;
+    constexpr int kMargin = 64, kViewW = 0x218, kViewH = 256;
+    auto rl = [&](u32 a) { return u32(m.rw(a)) | (u32(m.rw(a + 16)) << 16); };
+    auto wl = [&](u32 a, u32 v) { m.ww(a, u16(v)); m.ww(a + 16, u16(v >> 16)); };
+    const int wx = int(s16(m.rw(kWorld))), wy = int(s16(m.rw(kWorld + 16)));
+    const int x0 = wx - kMargin, x1 = wx + kViewW + kMargin, y0 = wy - kMargin, y1 = wy + kViewH + kMargin;
+    // Only while the pool runs low: an early release makes the block scanner add the tile again,
+    // and that extra work lagged rightward room scrolls by five ticks (entrance landing drift).
+    constexpr u32 kLowWater = 96;
+    u32 spare = 0;
+    for (u32 f = rl(kFree); f && spare < kLowWater; f = rl(f)) ++spare;
+    if (spare >= kLowWater) return;
+    u32 prev = kObjLst;
+    for (u32 n = 0; n <= object_slots; ++n) {
+        const u32 t = rl(prev);
+        if (!t) return;
+        const u32 d = t - object_pool_base;
+        if (d >= object_slots * object_stride || d % object_stride) return;   // not a pool list: leave it alone
+        const u32 link = rl(t + 0x160);   // OPLINK: ADDBLOCK's BAKBITS pointer
+        const u16 z = m.rw(t + 0xa0);
+        if (link - kBits < kBitCount && m.rw(t + 0x150) == 0x0006u && z >= 228 && z != 244 && z != 245) {
+            const int x = int(s16(m.rw(t + 0x70))), y = int(s16(m.rw(t + 0x90)));
+            const int w = int(m.rw(t + 0xf0)), h = int(m.rw(t + 0x100));
+            if (x > x1 || y > y1 || x + w < x0 || y + h < y0) {
+                wl(prev, rl(t));                       // unlink from OBJLST
+                const u32 bit = link + 7u;             // the sign bit ADDBLOCK's MOVB sets
+                m.ww(bit & ~15u, u16(m.rw(bit & ~15u) & ~(1u << (bit & 15u))));
+                wl(t, rl(kFree)); wl(kFree, t);        // onto the free stack, as DISP_DEL
+                continue;
+            }
+        }
+        prev = t;
+    }
+}
 // Collected cash, keys, extra lives, floor items and prizes no longer fly to the
 // player's TV monitor (the pickup's cash animation is the feedback). Score, lives
 // and KOFFC2's KILL of the floor-item process have already run at these sites.
@@ -1371,7 +1495,223 @@ u32 enhanced_skip_reward_flight(Machine& m, u32 pc) {
     return 0;
 }
 
-bool enhanced_money_room(const Machine& m) { return m.enhanced && (m.skill.meta & kMoneyActive); }
+// WAVES.ASM CTP (L8 FFE7DFC0: MOVB @CANT2,A0): player-initiated skip of the
+// end-of-circuit bonus results rack-up. Gated by m.bonus_skip_enabled (false in
+// reference_l8 / MAME lockstep). When an active player presses their START bit
+// (P1 IN1 bit 2 / P2 IN1 bit 5, ignored by retail P1START/P2START once active),
+// settle every unpaid prize and cash bonus identically to RACKUP/ADDIT/SCRADD3
+// (including extra lives), cleanly retire bonus processes, prize icons and any
+// still-running boss-exit SCRIPTPLAY scripts, silence BONS1 via ONESND(YAMOFF),
+// and return into the retail CTP exit (FFE7E000 -> 40-frame fadeout -> F0
+// studio podium -> walkout -> Wave 1).
+u32 enhanced_bonus_results_skip(Machine& m) {
+    if (!m.bonus_skip_enabled) return 0;
+    if (game_scene_state(m) != 0x18u) return 0;
+    if (rb(m, 0x010eb608u) == 0) return 0; // CANT2
+    const u16 status = m.rw(0x010ee600u);  // STATUS (bit 0 = P1, bit 1 = P2)
+    if ((status & 3u) == 0) return 0;
+    const u16 pressed = u16(~m.ports[1]);  // active-low retail IN1
+    const bool p1_skip = (status & 1u) != 0 && (pressed & 0x0004u) != 0;
+    const bool p2_skip = (status & 2u) != 0 && (pressed & 0x0020u) != 0;
+    if (!p1_skip && !p2_skip) return 0;
+
+    constexpr u32 kActive = 0x01000000u, kFree = 0x01000020u;
+    constexpr u32 kObjLst = 0x01000040u, kOFree = 0x01000060u;
+    constexpr u32 kProcBase = 0x01086790u, kProcStride = 0x5a0u, kProcSlots = 240u;
+    constexpr u32 kP1Ctrl = 0x010865b0u, kP2Ctrl = 0x010865c0u;
+    constexpr u32 kP1Bon = 0x010eb4e0u, kP2Bon = 0x010eb500u;
+    constexpr u32 kP1Pz1 = 0x010ee550u, kP2Pz1 = 0x010ee578u;
+    constexpr u32 kPlyrObjs = 0x010dd780u;
+    constexpr u32 kRackupInitPc = 0xffe81570u, kRackupSleepPc = 0xffe819c0u;
+    constexpr u32 kPeed1Wake = 0xffe84460u, kPeed2Wake = 0xffe84710u;
+    constexpr u32 kArmFranimRet = 0xffe84880u;
+    constexpr u32 kCant2 = 0x010eb608u, kSoundSup = 0x010865f0u;
+    constexpr u32 kYamOff = 0xffe61db0u, kOneSnd = 0xffe609e0u, kCtpExit = 0xffe7e000u;
+
+    auto valid_proc = [&](u32 p) {
+        if (p < kProcBase) return false;
+        const u32 off = p - kProcBase;
+        return off < kProcSlots * kProcStride && (off % kProcStride) == 0;
+    };
+    auto valid_obj = [&](u32 o) {
+        if (o < object_pool_base) return false;
+        const u32 off = o - object_pool_base;
+        return off < object_slots * object_stride && (off % object_stride) == 0;
+    };
+
+    // Pass 1: inspect RACKUP processes so settlement matches retail even if skipped
+    // before RACKUP wakes from SLEEP 120 or if a 2nd player joined mid-screen.
+    bool has_rackup[2]{false, false};
+    bool bon_uninitialized[2]{false, false};
+    int unrun_rackup_init = 0;
+    for (u32 p = rlong(m, kActive), guard = 0; p && guard < kProcSlots; ++guard, p = rlong(m, p)) {
+        if (!valid_proc(p)) break;
+        if (m.rw(p + 0x20u) != 0x010du) continue; // BON1PID
+        const u32 pa9 = rlong(m, p + 0xa0u);
+        const u32 wake = rlong(m, p + 0xe0u);
+        if (pa9 == kP1Bon || pa9 == kP2Bon) {
+            const int idx = (pa9 == kP2Bon) ? 1 : 0;
+            has_rackup[idx] = true;
+            if (wake == kRackupInitPc) {
+                ++unrun_rackup_init;
+                bon_uninitialized[idx] = true;
+            } else if (wake == kRackupSleepPc) {
+                bon_uninitialized[idx] = true;
+            }
+        }
+    }
+    if (unrun_rackup_init > 0) {
+        constexpr u32 kAddAddrs[8] = {
+            0x010ee550u, 0x010ee558u, 0x010ee560u,
+            0x010ee578u, 0x010ee580u, 0x010ee588u,
+            0x010ee568u, 0x010ee590u,
+        };
+        for (int n = 0; n < unrun_rackup_init; ++n)
+            for (u32 addr : kAddAddrs)
+                wb(m, addr, u32(u8(rb(m, addr) + 10u)));
+    }
+
+    // Settle all remaining unpaid prizes & cash for every player owned by RACKUP.
+    for (int idx = 0; idx < 2; ++idx) {
+        if (!has_rackup[idx]) continue;
+        const u32 base = idx ? kP2Pz1 : kP1Pz1;
+        const u32 bon_addr = idx ? kP2Bon : kP1Bon;
+        const u32 pdata = idx ? kP2Data : kP1Data;
+        const u32 pz1 = rb(m, base + 0x00u) & 0xffu;
+        const u32 pz2 = rb(m, base + 0x08u) & 0xffu;
+        const u32 pz3 = rb(m, base + 0x10u) & 0xffu;
+        // P1CSH (0x010ee568) is byte-aligned (bit offset 8), so read via unaligned 16-bit field.
+        const u32 csh = rfield(m, base + 0x18u, 16) & 0x3ffu;
+        const u32 total_earned = pz1 * 2000u + pz2 * 2500u + pz3 * 2500u + csh * 900u;
+        const u32 paid = bon_uninitialized[idx] ? 0u : rlong(m, bon_addr);
+        const u32 remaining = total_earned > paid ? (total_earned - paid) : 0u;
+        wlong(m, bon_addr, total_earned);
+        if (remaining > 0) {
+            const u32 score_addr = pdata + kPScore;
+            const u32 old_bcd = rlong(m, score_addr);
+            const u32 new_bcd = bcd_add_clamped(old_bcd, u32_to_bcd(remaining));
+            wlong(m, score_addr, new_bcd);
+            u32 nextrep = rlong(m, pdata + 0x120u);
+            for (int guard = 0; guard < 16 && nextrep && new_bcd >= nextrep; ++guard) {
+                const u16 lives = m.rw(pdata + kPLives);
+                m.ww(pdata + kPLives, u16(lives + 1u));
+                const u32 stepped = bcd_add_clamped(nextrep, 0x01500000u);
+                wlong(m, pdata + 0x120u, stepped);
+                if (stepped == nextrep) break;
+                nextrep = stepped;
+            }
+        }
+    }
+
+    // Pass 2: unlink bonus processes and any active boss-exit SCRIPTPLAY scripts.
+    // Never unlink c.a[13] (the CTP process currently executing).
+    std::array<u32, 8> extra_del_objs{};
+    std::size_t extra_del_count = 0;
+    bool killed_scriptplay = false;
+    u32 prev = kActive;
+    for (u32 guard = 0; guard < kProcSlots; ++guard) {
+        const u32 p = rlong(m, prev);
+        if (!p || !valid_proc(p)) break;
+        const u32 next = rlong(m, p);
+        bool kill = false;
+        if (p != m.c.a[13]) {
+            const u16 pid = m.rw(p + 0x20u);
+            const u32 wake = rlong(m, p + 0xe0u);
+            if (pid == 0x010du || pid == 0x010cu || pid == 0x010bu || pid == 0x00f9u) {
+                kill = true;
+            } else if (pid == 0x0000u) {
+                if (wake >= 0xffe83900u && wake <= 0xffe84960u) {
+                    kill = true;
+                    if ((wake == kPeed1Wake || wake == kPeed2Wake) && extra_del_count < extra_del_objs.size()) {
+                        const u32 hobj = rlong(m, p + 0xa0u); // PA9 = HEDS1 object
+                        if (valid_obj(hobj)) extra_del_objs[extra_del_count++] = hobj;
+                    }
+                } else if (wake >= 0xffe9e860u && wake <= 0xffe9f3a0u) {
+                    const u32 pa8 = rlong(m, p + 0xc0u);
+                    if (pa8 == kP1Ctrl || pa8 == kP2Ctrl) {
+                        kill = true;
+                        killed_scriptplay = true;
+                    }
+                } else {
+                    const u32 psptr = rlong(m, p + 0x40u);
+                    if (psptr >= p + 0x100u && psptr <= p + kProcStride && ((psptr - p) & 0x1fu) == 0) {
+                        for (u32 sp = psptr; sp + 0x20u <= p + kProcStride; sp += 0x20u) {
+                            if (rlong(m, sp) == kArmFranimRet) { kill = true; break; }
+                        }
+                    }
+                }
+            }
+        }
+        if (kill) {
+            wlong(m, prev, next);
+            wlong(m, p, rlong(m, kFree));
+            wlong(m, kFree, p);
+            continue;
+        }
+        prev = p;
+    }
+
+    if (killed_scriptplay) {
+        m.ww(kP1Ctrl, 0);
+        m.ww(kP2Ctrl, 0);
+        for (u32 idx = 0; idx < 2; ++idx) {
+            const u32 torso = rlong(m, kPlyrObjs + idx * 0x20u);
+            if (!valid_obj(torso)) continue;
+            wlong(m, torso + 0x20u, 0); // OXVEL
+            wlong(m, torso + 0x40u, 0); // OYVEL
+            const u32 pproc = rlong(m, torso + 0x160u);
+            if (valid_proc(pproc)) {
+                const u32 legs = rlong(m, pproc + 0x120u);
+                if (valid_obj(legs)) {
+                    wlong(m, legs + 0x20u, 0);
+                    wlong(m, legs + 0x40u, 0);
+                }
+            }
+        }
+    }
+
+    // Pass 3: unlink DRWPIC prize icons (OID 0x0a/0x0b) and PEED1/PEED2 HEDS1
+    // objects that RACKUP/PEED would have removed before clearing CANT2.
+    auto want_del_obj = [&](u32 o) {
+        const u16 oid = m.rw(o + 0x150u);
+        if (oid == 0x000au || oid == 0x000bu) return true;
+        for (std::size_t i = 0; i < extra_del_count; ++i)
+            if (extra_del_objs[i] == o) return true;
+        return false;
+    };
+    u32 oprev = kObjLst;
+    for (u32 guard = 0; guard < object_slots; ++guard) {
+        const u32 o = rlong(m, oprev);
+        if (!o || !valid_obj(o)) break;
+        const u32 next = rlong(m, o);
+        if (want_del_obj(o)) {
+            if (m.on_object) m.on_object(ObjectEvent::Retire, o, 0);
+            wlong(m, oprev, next);
+            m.ww(o + 0xb0u, u16(m.rw(o + 0xb0u) & ~0x8000u)); // clear M_INUSE
+            wlong(m, o, rlong(m, kOFree));
+            wlong(m, kOFree, o);
+            continue;
+        }
+        oprev = o;
+    }
+
+    wb(m, kCant2, 0);
+    m.ww(kSoundSup, 0);
+    push(m, m.c, kCtpExit);
+    m.c.a[0] = kYamOff;
+    return kOneSnd;
+}
+
+bool enhanced_money_room(const Machine& m) {
+    if (!m.enhanced || !(m.skill.meta & kMoneyActive)) return false;
+    auto ram_w = [&](u32 a) -> u16 { return m.ram[(a - 0x01000000u) >> 4]; };
+    auto ram_b = [&](u32 a) -> u8 { return u8((ram_w(a & ~15u) >> (a & 8u)) & 0xffu); };
+    const u32 circuit = std::min<u32>(ram_w(kCircuitWord), 2u), wave = ram_w(kWaveWord);
+    if (wave <= 1 || boss_room(circuit, wave) || prize_room(circuit, wave) ||
+        (circuit == 2 && wave == 22) || ram_b(0x010de430u) != 0)
+        return false;
+    return true;
+}
 
 void enhanced_encore(Machine& m) {
     if (!m.enhanced) return;
@@ -1390,57 +1730,216 @@ void enhanced_wave_start(Machine& m) {
     if (circuit == 0 && wave == 1) {   // a new game, or the first room of an encore season
         if (!(meta & kEncorePending)) meta &= ~(0xfu << 16);
         meta &= ~kEncorePending;
-        // A new game reuses floor marker 1. Clear it (and the room count) so
-        // the first floor is re-rolled like every other floor instead of
-        // keeping the previous game's room.
-        meta &= ~0xff00u;
-        meta &= ~(kMoneySeenMask | kMoneyLastWaveMask);
+        // A new game reuses floor marker 1. Clear all floor-scoped money state
+        // so the first floor is re-rolled like every other floor.
+        meta &= ~kMoneyFloorMask;
     }
     const u32 season = enhanced_season(m);
-    // One DOUBLE MONEY room per floor: a random 1st-3rd eligible room (never a
-    // boss, prize or secret room), so every route meets it before the boss.
+    // One DOUBLE MONEY room per stage: any non-first eligible room (never room 1,
+    // never a boss, prize or secret room). The target rank is rolled when entering
+    // the first non-first eligible room (after Room 1) so live Room 1 play seeds it;
+    // on shorter prize-room routes, the stage's final eligible room guarantees it
+    // still fires if the rolled rank wasn't reached yet.
     const u32 marker = season * 3 + circuit + 1;
     if (((meta >> 8) & 0xffu) != marker) {
-        const u32 target = money_target(m, circuit, season);
-        meta = (meta & ~0xff7fu) | (marker << 8) | ((target << 4) & kMoneyTargetMask);
-        meta &= ~kMoneyLastWaveMask;
+        meta = (meta & ~kMoneyFloorMask) | (marker << 8);
     }
     meta &= ~kMoneyActive;
     if (!boss_room(circuit, wave) && !prize_room(circuit, wave) && !(circuit == 2 && wave == 22)) {
         const u32 last = (meta & kMoneyLastWaveMask) >> 21;
+        u32 target = (meta & kMoneyTargetMask) >> kMoneyTargetShift;
         if (wave == last) {
             // A death/continue reloads the same room: it keeps its rank, and a
-            // money room stays a money room when it is replayed.
-            if ((meta & kMoneySeenMask) == ((meta >> 4) & 3u)) meta |= kMoneyActive;
+            // money room stays a money room when it is replayed (never room 1).
+            const u32 seen = meta & kMoneySeenMask;
+            if (wave > 1 && seen >= 2 && target != 0 && seen == target) meta |= kMoneyActive;
         } else {
             const u32 seen = std::min<u32>((meta & kMoneySeenMask) + 1, 15u);
             meta = (meta & ~kMoneySeenMask) | seen;
             meta = (meta & ~kMoneyLastWaveMask) | (std::min<u32>(wave, 0x1fu) << 21);
-            if (seen == ((meta >> 4) & 3u)) meta |= kMoneyActive;
+            if (wave > 1 && seen >= 2) {
+                if (target == 0) {
+                    target = money_target(m, circuit, season, wave);
+                    meta = (meta & ~kMoneyTargetMask) | ((target << kMoneyTargetShift) & kMoneyTargetMask);
+                }
+                if (!(meta & kMoneyDone) && (seen == target || stage_last_eligible_room(circuit, wave))) {
+                    if (seen != target) {
+                        meta = (meta & ~kMoneyTargetMask) | ((seen << kMoneyTargetShift) & kMoneyTargetMask);
+                    }
+                    meta |= kMoneyActive | kMoneyDone;
+                }
+            }
         }
     }
     m.score_report.chain_room = {};
+    const TeamScale team = team_scale(m);
+    const u32 bots = team.bots;
+    // Ruleset 19: scale specialist HP, tank fire cadence, MAXTNK (was stuck at 1!)
+    // and C2/C3 MAXFAT cleanly from the operator's CMOS difficulty (never compounding).
+    {
+        u32 diff = 3u;
+        if (m.cmos.size() >= 0x1400u + 16u * 4u) {
+            u32 lives_adj = 0u, diff_adj = 0u;
+            for (int i = 0; i < 4; ++i) {
+                lives_adj = (lives_adj << 8) | (m.cmos[0x1400u + 15u * 4u + u32(i)] & 0xffu);
+                diff_adj  = (diff_adj  << 8) | (m.cmos[0x1400u + 13u * 4u + u32(i)] & 0xffu);
+            }
+            if (lives_adj > 0u && lives_adj <= 10u && diff_adj <= 10u) diff = diff_adj;
+        }
+        static constexpr u16 kHitFat[11]   = {1, 3, 6, 8, 9, 10, 12, 15, 18, 20, 20};
+        static constexpr u16 kHitTnk[11]   = {3, 6, 12, 17, 20, 25, 30, 35, 45, 50, 50};
+        static constexpr s16 kTankDiff[11] = {-3, -2, -1, -1, 0, 0, 1, 2, 3, 4, 4};
+        static constexpr s16 kTankDly2[11] = {12, 11, 10, 9, 8, 8, 7, 6, 5, 4, 4};
+        u32 fat_hp = u32(kHitFat[diff]) * (circuit == 0u ? 150u : circuit == 1u ? 175u : 200u) / 100u;
+        u32 tnk_hp = u32(kHitTnk[diff]) * (circuit == 0u ? 145u : circuit == 1u ? 165u : 190u) / 100u;
+        if (coop)   { fat_hp = fat_hp * 5u / 4u; tnk_hp = tnk_hp * 5u / 4u; }
+        if (season) { fat_hp = fat_hp * (5u + season) / 5u; tnk_hp = tnk_hp * (5u + season) / 5u; }
+        fat_hp = team.with_bots(fat_hp); tnk_hp = team.with_bots(tnk_hp);   // +15% per AI companion
+        m.ww(0x010de360u, u16(std::clamp<u32>(fat_hp, 1u, 42u)));  // FATHITS
+        m.ww(0x010de350u, u16(std::clamp<u32>(tnk_hp, 3u, 75u)));  // TNKHITS
+        const int td1 = std::clamp<int>(int(kTankDiff[diff]) + (circuit == 0u ? 2 : circuit == 1u ? 4 : 6) + int(season), -2, 10);
+        const int td2 = std::clamp<int>(int(kTankDly2[diff]) - (circuit == 0u ? 2 : circuit == 1u ? 3 : 4) - (season ? 1 : 0), 4, 12);
+        m.ww(0x010de320u, u16(s16(td1))); // TANKDIFF (added to tank burst shots)
+        m.ww(0x010de330u, u16(s16(td2))); // TANKDIFF2 (frames between tank cannonballs)
+        if (!boss_room(circuit, wave) && !(circuit == 2u && wave == 22u)) {
+            u32 max_tnk = circuit == 0u ? ((wave >= 8u) ? 3u : 2u) :
+                          circuit == 1u ? 3u :
+                          ((wave == 1u || wave == 11u) ? 5u : 4u);
+            if (coop) ++max_tnk;
+            if (season > 0u || bots >= 2u) ++max_tnk;
+            wb(m, 0x010ee908u, u8(std::min<u32>(max_tnk, 6u))); // MAXTNK
+            if (circuit >= 1u && (coop || season > 0u || bots > 0u)) {
+                const u32 cur_fat = rb(m, 0x010ee958u);
+                const u32 boosted = std::min<u32>(18u, std::max<u32>(cur_fat, 12u) + (coop ? 2u : 0u) + season + bots);
+                wb(m, 0x010ee958u, u8(boosted)); // MAXFAT
+            }
+        }
+    }
     u32 budget = 0;
     for (u32 r = 0; r < 8; ++r) {
         const u32 rec = kWaveRam + r * 96;
         const u16 type = m.rw(rec);
         if (!type) break;
-        const bool ordinary = type == 6 || type == 10 || type == 2;   // grunts, robots, orbs
-        const bool specialist = type == 3 || type == 4;               // tanks, Mr. Shrapnel
-        if (!ordinary && !specialist) continue;
+        const bool ordinary = type == 6 || type == 10 || type == 2 || type == 16;  // grunts, robots, orbs, snakes
+        const bool squad = type == 12 || type == 13 || type == 14;                 // Galaga flyers, spiders, saucers
+        const bool specialist = type == 3 || type == 4;                            // tanks, Mr. Shrapnel
+        if (!ordinary && !squad && !specialist) continue;
         u32 n = m.rw(rec + 16);
-        if (coop || season) {
-            // Ruleset 14: co-op scales ordinary waves x1.45 and tanks/Shrapnel
-            // x1.25; each encore season adds +20%. ROBOTS.ASM:929 is widened to
-            // 0x7fff in Widescreen so robots scale cleanly past 1023.
-            const u32 num = coop ? (ordinary ? 29u : 25u) : 20u;
-            n = n * num / 20u * (10u + 2u * season) / 10u;
+        if (coop || season || bots) {
+            // Ruleset 19: co-op scales ordinary & Galaga squads x1.50 and tanks/Shrapnel x1.35;
+            // each encore season adds +25%. Both ROBOTS.ASM:929 and SNAKE.ASM:392 are widened
+            // to 0x7fff in Widescreen so counts scale cleanly past 1023.
+            // Ruleset 20: each AI companion adds +15% enemies (1 = 1.15x, 2 = 1.30x), its
+            // measured share of a team's kills; the arrival rate scales separately (TeamScale::inflow).
+            const u32 num = coop ? (specialist ? 27u : 30u) : 20u;
+            n = n * num / 20u * (4u + season) / 4u;
+            n = team.with_bots(n);
             n = std::min<u32>(n, 0x7fffu);
             m.ww(rec + 16, u16(n));
         }
-        // Weighted room budget for the par timer: grunts/robots 1, orbs 2,
-        // Mr. Shrapnel 8, tanks 15 (keeps specialist showcase rooms fair).
-        budget += type == 2 ? n * 2u : type == 4 ? n * 8u : type == 3 ? n * 15u : n;
+        if (team.inflow > 100u) {
+            // Ruleset 20: a bigger team is fed faster (shorter release cycle), co-op included.
+            const u32 rate = m.rw(rec + 48);
+            const u32 min_rate = (type == 16u) ? 5u : 2u;
+            if (rate > min_rate) {
+                const u32 faster = std::max<u32>(min_rate, rate * 100u / team.inflow);
+                m.ww(rec + 48, u16(faster));
+                const u32 cntr = m.rw(rec + 80);
+                if (cntr > faster) m.ww(rec + 80, u16(faster));
+            }
+        }
+        // Weighted room budget for the par timer: grunts/robots/snakes 1, orbs 2,
+        // Galaga squads 2, Mr. Shrapnel 8, tanks 15.
+        budget += (type == 2 || squad) ? n * 2u : type == 4 ? n * 8u : type == 3 ? n * 15u : n;
+    }
+    // Configure per-room combat Spinning Razor (CHASER) director and swarm PRNG.
+    // Retail ENDWAVE.ASM:1056 sets @SCRL (0x010ee7e0) = 1 when scrolling out of a
+    // room and only clears it after the NEXT room clears (ENDWAVE.ASM:722). Clear it
+    // here at wave start so combat Spinning Razors (CHASER.ASM:225) are never frozen
+    // in their spawn doorway on Room 2+.
+    wb(m, 0x010ee7e0u, 0u);
+    m.combat_wave = {};
+    m.combat_wave.swarm_rng = u32((m.frame_number ^ (circuit * 0x9e3779b9u) ^ (wave * 0x85ebca6bu) ^ (season * 0xc2b2ae35u)) | 1u);
+    if (!boss_room(circuit, wave) && !(circuit == 2 && wave == 22) && !prize_room(circuit, wave)) {
+        // Crafted per-room Spinning Razor roster across Circuits 1-3 (Ruleset 19):
+        // - Skips warm-up (C1 W1-W2), short specialist showcases (C1 W4 Fatmen, C2 W1 Orbs),
+        //   post-Scarface breather (C2 W8), prize rooms, bosses, and Pleasure Dome.
+        // - Ramps earlier and harder across C1-C3 to flush corner campers against 325 weapons!
+        // - Timings are in OVERLORD RLSE ticks (3 frames = 50ms each).
+        struct RazorRoomPlan { u8 budget, max_active; u16 first_cd, interval; };
+        auto plan_for = [](u32 c, u32 w) -> RazorRoomPlan {
+            if (c == 0) {
+                switch (w) {
+                case 3:  return {2, 1, 130, 200}; // First sustained pressure (Razor debut)
+                case 6:  return {2, 1, 115, 185}; // Mid-circuit ambush
+                case 7:  return {3, 2, 120, 175}; // First twin-razor marathon
+                case 8:  return {3, 2, 115, 165}; // Tank + twin razor squeeze
+                case 9:  return {4, 2, 105, 150}; // Pre-Mutoid climax gauntlet
+                default: return {};
+                }
+            }
+            if (c == 1) {
+                switch (w) {
+                case 2:  return {2, 1, 120, 180};
+                case 3:  return {2, 1, 125, 180};
+                case 4:  return {3, 2, 115, 170};
+                case 5:  return {3, 2, 110, 165};
+                case 6:  return {3, 2, 110, 165}; // Orb/Tank flusher
+                case 9:  return {4, 2, 105, 155};
+                case 11: return {4, 2, 105, 155};
+                case 13: return {4, 2, 100, 150};
+                case 15: return {3, 2, 105, 160}; // Orb/Tank pressure cooker
+                case 16: return {5, 3, 95,  145};
+                case 17: return {5, 3, 95,  140}; // Pure robot marathon
+                case 18: return {6, 3, 90,  135}; // Circuit 2 finale
+                default: return {};
+                }
+            }
+            switch (w) {
+            case 1:  return {2, 1, 115, 175}; // Stalker in tank gauntlet
+            case 2:  return {4, 2, 100, 150};
+            case 3:  return {5, 3, 95,  140};
+            case 4:  return {5, 3, 95,  140};
+            case 5:  return {4, 2, 100, 145};
+            case 6:  return {6, 3, 90,  135}; // Pre-Cobra showdown
+            case 8:  return {4, 2, 110, 150}; // Post-Cobra resurgence
+            case 9:  return {6, 3, 90,  135};
+            case 11: return {3, 2, 105, 155}; // Tight tank arena
+            case 13: return {5, 3, 90,  140};
+            case 15: return {6, 3, 85,  130};
+            case 16: return {5, 3, 90,  135};
+            case 17: return {7, 4, 85,  125};
+            case 18: return {7, 4, 80,  125};
+            case 19: return {5, 3, 90,  135}; // Orb/Tank/Fatman crossfire
+            case 20: return {8, 4, 75,  120}; // Final gauntlet before Mutoid
+            default: return {};
+            }
+        };
+        const RazorRoomPlan p = plan_for(circuit, wave);
+        u8 ch_budget = p.budget, ch_max = p.max_active;
+        u16 ch_first = p.first_cd, ch_interval = p.interval;
+        if (ch_budget > 0) {
+            if (coop) {
+                ch_budget = u8(std::min<unsigned>(ch_budget + (ch_budget >= 3 ? 2u : 1u), 12u));
+                ch_max = u8(std::min<unsigned>(ch_max + 1u, 5u));
+                ch_interval = u16(std::max<u32>(55u, u32(ch_interval) * 7u / 8u));
+            }
+            if (season) {
+                ch_budget = u8(std::min<unsigned>(ch_budget + season, 12u));
+                ch_first = u16(std::max<u32>(50u, ch_first > season * 8u ? ch_first - season * 8u : 50u));
+            }
+            if (bots) {   // Ruleset 20: +1 razor per companion (was x1.5 / x2), a little sooner
+                ch_budget = u8(std::min<u32>(u32(ch_budget) + bots, 14u));
+                ch_max = u8(std::min<u32>(u32(ch_max) + (bots + 1u) / 2u, 6u));
+                ch_first = u16(std::max<u32>(30u, u32(ch_first) * 6u / (6u + bots)));
+                ch_interval = u16(std::max<u32>(40u, u32(ch_interval) * 6u / (6u + bots)));
+            }
+            m.combat_wave.chasers_budget = ch_budget;
+            m.combat_wave.chasers_max_active = ch_max;
+            m.combat_wave.chaser_cd = ch_first;        // RLSE ticks (3 frames each)
+            m.combat_wave.chaser_interval = ch_interval;
+            budget += u32(ch_budget) * 10u;            // fair par weight per Spinning Razor
+        }
     }
     auto& k = m.skill;
     k.room_budget = budget;
@@ -1474,6 +1973,9 @@ void enhanced_room_clear(Machine& m) {
     r.clear_frame = m.frame_number ? m.frame_number : 1;
     k.room_start = 0; k.room_lives = {};
     k.meta &= ~kMoneyActive;
+    // Combat razors are already cleared before DRW_ARW (gated by ENDWAVE GO1);
+    // mark budget exhausted so no new combat razors spawn during exit.
+    m.combat_wave.chasers_spawned = m.combat_wave.chasers_budget;
 }
 
 // Widescreen fair contact for KILL_PLYR (COLL2.ASM SHORT_PLYR / SHORT2).
@@ -1526,6 +2028,965 @@ bool enhanced_contact_hit(Machine& m, int kind) {
     }
     return enemy_x.lo < band_x.hi && band_x.lo < enemy_x.hi &&
            enemy_y.lo < band_y.hi && band_y.lo < enemy_y.hi;
+}
+
+// ============================================================================
+// Widescreen Mega-Swarm Escalation & Killable Combat Spinning Razors (CHASER)
+// ============================================================================
+namespace {
+constexpr u32 kProcFirst = 0x01086790u, kProcStride = 0x5a0u, kProcSlots = 240u;
+constexpr u32 kObjFirst  = 0x010003a0u, kObjStride  = 0x1f0u, kObjSlots  = 420u;
+constexpr u32 kPFree = 0x01000020u, kOFree = 0x01000060u, kActive = 0x01000000u;
+constexpr u32 kPlyrObjs = 0x010dd780u, kPlyrPrcs = 0x010de2b0u;
+constexpr u32 kTram1 = 0x010ee7a0u, kScrl = 0x010ee7e0u, kTram2 = 0x010ee7e8u;
+constexpr u32 kGateLeft = 0x010ee9b8u, kGateRight = 0x010ee9c0u, kGateTop = 0x010ee9c8u;
+constexpr u32 kGateKeepLeft = 0x010dd810u, kGateKeepRight = 0x010dd830u, kGateKeepTop = 0x010dd850u;
+constexpr u32 kBDir = 0x010de480u, kShkOn = 0x010eea48u;
+constexpr u32 kHaltWord = 0x010eb7f0u, kWorldTL = 0x01000280u;
+constexpr u16 kChsrPid = 0x00e5u, kKchasPid = 0x0110u, kBulPid = 0x011eu, kOidChaser = 0x0b00u;
+constexpr u32 kStrtChsrPc = 0xffec1340u, kKchs1Pc = 0xffec0f90u, kFlashmePc = 0xffee1fd0u;
+constexpr u32 kWpn3Pc = 0xffe36370u, kShakeCallPc = 0xfff06540u;
+constexpr u32 kHitChsrKc2Pc = 0xffec0e90u, kHitChsrRetPc = 0xffec0c70u;
+constexpr u32 kCombatDoorTag = 0x525a0000u;
+// Unused PDATA offsets inside CHASER process (stack top is at +0x5a0):
+constexpr u32 kChsrCdelayOff = 0x108u, kChsrDlyOff = 0x110u, kChsrGdieOff = 0x130u;
+constexpr u32 kChsrHpOff = 0x140u, kChsrFlagOff = 0x150u, kChsrHitFrameOff = 0x158u;
+constexpr u32 kChsrMaxHpOff = 0x160u, kChsrKnockFrameOff = 0x170u, kChsrFlashFrameOff = 0x178u;
+constexpr u32 kChsrAgeTicksOff = 0x180u, kChsrTingFrameOff = 0x188u;
+// kChsrFlagOff bit masks:
+constexpr u8 kChsrFlagCombat  = 0x01u;
+constexpr u8 kChsrFlagHpInit  = 0x02u;
+constexpr u8 kChsrFlagScored  = 0x04u;
+constexpr u8 kChsrFlagInArena = 0x08u;
+
+bool valid_proc(u32 p) {
+    return p >= kProcFirst && p < kProcFirst + kProcSlots * kProcStride && (p - kProcFirst) % kProcStride == 0;
+}
+bool valid_obj(u32 o) {
+    return o >= kObjFirst && o < kObjFirst + kObjSlots * kObjStride && (o - kObjFirst) % kObjStride == 0;
+}
+int proc_slot_index(u32 p) {
+    return valid_proc(p) ? int((p - kProcFirst) / kProcStride) : -1;
+}
+u32 isqrt32(u64 n) {
+    u64 r = 0, b = 1ull << 62;
+    while (b > n) b >>= 2;
+    while (b) {
+        if (n >= r + b) { n -= r + b; r = (r >> 1) + b; } else r >>= 1;
+        b >>= 2;
+    }
+    return u32(r);
+}
+u32 count_free_list(Machine& m, u32 head_addr, u32 limit) {
+    u32 n = 0;
+    for (u32 p = rlong(m, head_addr); p && n < limit; p = rlong(m, p)) ++n;
+    return n;
+}
+void flash_chaser_white(Machine& m, u32 obj, u32 proc, bool force = false) {
+    if (!valid_obj(obj) || !valid_proc(proc)) return;
+    const u8 now = u8(m.frame_number & 0xffu);
+    if (!force && u8(now - rb(m, proc + kChsrFlashFrameOff)) < 3u) return;
+    if (count_free_list(m, kPFree, 32u) < 24u) return;
+    wb(m, proc + kChsrFlashFrameOff, now);
+    const u32 prev = valid_proc(m.c.a[13]) ? m.c.a[13] : kActive;
+    // Retail Williams FLASHME (TANK.ASM:957): solid bright white for 2 ticks,
+    // identical to shooting Tanks and Mr. Shrapnel.
+    m.variant_spawn(prev, 0, kFlashmePc, obj, 0x18180000u, 0, 0);
+}
+void spawn_razor_mine_blast(Machine& m, s32 rx, s32 ry, unsigned player) {
+    // Spawns a genuine 1-tick retail WPN3 (SUBSPEW2 SMLEXP) mine blast at (rx, ry).
+    // Works identically whether Weapon Variants are ON or OFF (H_POD_DOME consumes
+    // VariantChild::Blast whenever m.enhanced is true) so collateral kills use
+    // 100% authentic retail COLL2 rules, gore, explosions and scoring.
+    if (!m.enhanced || count_free_list(m, kPFree, 48u) < 32u) return;
+    const u32 torso = rlong(m, kPlyrObjs + u32(player & 1u) * 32u);
+    const u32 a8 = valid_obj(torso) ? torso : object_pool_base;
+    if (m.rw(kBDir) == 0u || m.rw(kBDir) > 9u) m.ww(kBDir, 1u);
+    const u32 proc = m.variant_spawn(kActive, kBulPid, kWpn3Pc, a8, 0, 0, u32((player & 1u) + 1u));
+    const int k = proc_slot_index(proc);
+    if (k < 0) return;
+    auto& vs = m.variants;
+    vs.proc_var[k] = 0u;
+    vs.proc_kind[k] = u8(VariantChild::Blast);
+    vs.proc_owner[k] = u8((player & 1u) + 1u);
+    vs.proc_flags[k] = 1u; // kVarSecondary: never triggers secondary chains
+    vs.proc_pad[k] = 0u;
+    vs.proc_aux[k] = 1u;   // AGE = 1 -> immediate SUBSPEW2 mine detonation
+    vs.proc_x[k] = s16(rx);
+    vs.proc_y[k] = s16(ry);
+    vs.proc_vx[k] = 0;
+    vs.proc_vy[k] = 0;
+    m.shot_aim[std::size_t(k)] = 0u;
+}
+void trigger_razor_shake(Machine& m, u32 ticks) {
+    if (!m.enhanced || rb(m, kShkOn) != 0u) return;
+    if (count_free_list(m, kPFree, 32u) < 28u) return;
+    m.variant_spawn(kActive, 0, kShakeCallPc, 0, 0, ticks, 0);
+}
+u32 next_swarm_rng(Machine& m) {
+    u32 x = m.combat_wave.swarm_rng;
+    if (!x) x = u32((m.frame_number ^ 0x9e3779b9u) | 1u);
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    m.combat_wave.swarm_rng = x ? x : 1u;
+    return m.combat_wave.swarm_rng;
+}
+u32 find_wave_record(Machine& m, u16 type) {
+    for (u32 r = 0; r < 8; ++r) {
+        const u32 rec = kWaveRam + r * 96u;
+        const u16 t = m.rw(rec);
+        if (!t) break;
+        if (t == type) return rec;
+    }
+    return 0;
+}
+u32 wave_remaining_enemies(Machine& m) {
+    u32 total = 0;
+    for (u32 r = 0; r < 8; ++r) {
+        const u32 rec = kWaveRam + r * 96u;
+        const u16 t = m.rw(rec);
+        if (!t) break;
+        if (t != 7u) total += m.rw(rec + 16u); // exclude floor mines
+    }
+    return total;
+}
+u16 chaser_max_hp(Machine& m, bool combat) {
+    if (!combat) return 28u;
+    const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u);
+    const u32 season = enhanced_season(m);
+    const bool coop = m.rw(kStatus) == 3u;
+    const u32 bots = u32(std::clamp(m.companions.active_count_for_players(m.rw(kStatus)), 0, kMaxCompanions));
+    u32 hp = (circuit == 0u ? 16u : circuit == 1u ? 22u : 28u) + season * 3u;
+    hp = std::min<u32>(hp, 38u);
+    if (coop) hp = std::min<u32>((hp * 5u + 2u) / 4u, 46u);                        // +25% co-op
+    if (bots) hp = std::min<u32>((hp * (20u + 3u * bots) + 10u) / 20u, 60u);       // +15% per AI companion
+    return u16(hp);
+}
+struct FloorBounds { s32 x0, y0, x1, y1; };
+FloorBounds arena_floor_bounds(Machine& m) {
+    const s32 tlx = s16(m.rw(kWorldTL));
+    const s32 tly = s16(m.rw(kWorldTL + 16u));
+    FloorBounds b{tlx + 44, tly + 46, tlx + (enhanced_scene(m) ? 488 : 352), tly + 214};
+    for (int i = 0; i < 2; ++i) {
+        const u32 pp = rlong(m, kPlyrPrcs + u32(i) * 32u);
+        if (!valid_proc(pp)) continue;
+        const s32 l0 = s16(rlong(m, pp + 0x280u) >> 16) + 8;
+        const s32 l1 = s16(rlong(m, pp + 0x2a0u) >> 16) + 8;
+        const s32 u0 = s16(rlong(m, pp + 0x240u) >> 16) + 18;
+        const s32 u1 = s16(rlong(m, pp + 0x260u) >> 16) + 18;
+        if (l1 - l0 >= 120 && l1 - l0 < 600) { b.x0 = l0; b.x1 = l1; }
+        if (u1 - u0 >= 80 && u1 - u0 < 300)  { b.y0 = u0; b.y1 = u1; }
+        break;
+    }
+    return b;
+}
+bool player_is_targetable(Machine& m, int idx, u32& out_obj, bool& out_invuln) {
+    out_obj = 0;
+    out_invuln = false;
+    const u32 obj = rlong(m, kPlyrObjs + u32(idx) * 32u);
+    if (!valid_obj(obj) || !(m.rw(obj + 0xb0u) & 0x8000u)) return false;
+    const u32 proc = rlong(m, kPlyrPrcs + u32(idx) * 32u);
+    if (valid_proc(proc)) {
+        // Retail DEAD / death animation flags (matches companions.cpp:428)
+        const bool dead = ((m.rw(proc + 0x200u) >> 8) | (m.rw(proc + 0x210u) & 0xffu)) != 0u;
+        if (dead) return false;
+        if (m.in_side_doorway(proc, rlong(m, obj + 0x60u))) return false;
+        // Player spawn invulnerability / flashing timer (PCNT/DELYDET) or active Ring
+        if (m.rw(proc + 0x160u) != 0u) out_invuln = true;
+    }
+    out_obj = obj;
+    return true;
+}
+void sync_chaser_targets(Machine& m) {
+    u32 p1 = rlong(m, kPlyrObjs);
+    u32 p2 = rlong(m, kPlyrObjs + 32u);
+    if (!valid_obj(p1) || !(m.rw(p1 + 0xb0u) & 0x8000u)) p1 = 0;
+    if (!valid_obj(p2) || !(m.rw(p2 + 0xb0u) & 0x8000u)) p2 = 0;
+    if (!p1 && !p2) {
+        wlong(m, kTram1, 0u);
+        wlong(m, kTram2, 0u);
+        return;
+    }
+    wlong(m, kTram1, p1 ? p1 : p2);
+    wlong(m, kTram2, p2 ? p2 : p1);
+}
+unsigned count_active_chasers(Machine& m) {
+    unsigned n = 0;
+    for (u32 p = rlong(m, kActive), guard = 0; valid_proc(p) && guard < kProcSlots; p = rlong(m, p), ++guard) {
+        if (m.rw(p + 0x20u) == kChsrPid && !rb(m, p + kChsrGdieOff)) ++n;
+    }
+    return n;
+}
+u32 pick_safe_chaser_door(Machine& m) {
+    // Door world coords: 1=left, 2=right, 3=top, 4=bottom
+    const FloorBounds fb = arena_floor_bounds(m);
+    const s32 mid_x = (fb.x0 + fb.x1) / 2;
+    const s32 mid_y = (fb.y0 + fb.y1) / 2;
+    const s32 dx[4] = { fb.x0 - 20, fb.x1 + 20, mid_x, mid_x };
+    const s32 dy[4] = { mid_y, mid_y, fb.y0 - 20, fb.y1 + 20 };
+    // Never pick a gate that is currently closing (KP_LS/KP_RS/KP_TS == 1, retail HULKS.ASM:142)
+    // or whose gate object is absent in this room.
+    const bool closing[4] = {
+        rb(m, kGateLeft) == 1u || !valid_obj(rlong(m, kGateKeepLeft)),
+        rb(m, kGateRight) == 1u || !valid_obj(rlong(m, kGateKeepRight)),
+        rb(m, kGateTop) == 1u || !valid_obj(rlong(m, kGateKeepTop)),
+        false
+    };
+    s32 px[6]{}, py[6]{};
+    int pr2[6]{}; // per-entity exclusion radius squared (88px players, 60px companions)
+    int pn = 0;
+    for (int i = 0; i < 2; ++i) {
+        const u32 po = rlong(m, kPlyrObjs + u32(i) * 32u);
+        if (!valid_obj(po)) continue;
+        px[pn] = s16(m.rw(po + 0x70u)) + s16(m.rw(po + 0xf0u)) / 2;
+        py[pn] = s16(m.rw(po + 0x90u)) + s16(m.rw(po + 0x100u)) / 2;
+        pr2[pn] = 88 * 88;
+        ++pn;
+    }
+    for (int i = 0; i < kMaxCompanions && pn < 6; ++i) {
+        const auto& a = m.companions.actors[std::size_t(i)];
+        if (!m.companions.config[std::size_t(i)].enabled || a.state != u8(CompanionPhase::Active)) continue;
+        px[pn] = a.wx_q8 >> 8;
+        py[pn] = a.wy_q8 >> 8;
+        pr2[pn] = 60 * 60;
+        ++pn;
+    }
+    const u32 last_door = (m.combat_wave.swarm_bonus_done >> 4) & 7u;
+    u32 fresh[4], fallback[4];
+    int nf = 0, nb = 0;
+    for (int d = 0; d < 4; ++d) {
+        if (closing[d]) continue;
+        bool safe = true;
+        for (int i = 0; i < pn; ++i) {
+            const s32 ex = dx[d] - px[i], ey = dy[d] - py[i];
+            if (ex * ex + ey * ey < pr2[i]) { safe = false; break; }
+        }
+        if (!safe) continue;
+        const u32 door = u32(d + 1);
+        fallback[nb++] = door;
+        if (door != last_door) fresh[nf++] = door;
+    }
+    u32 chosen = 4u;
+    if (nf > 0) chosen = fresh[next_swarm_rng(m) % u32(nf)];
+    else if (nb > 0) chosen = fallback[next_swarm_rng(m) % u32(nb)];
+    else {
+        // Every open door has someone nearby: pick the non-closing door farthest from players.
+        s64 best_d2 = -1;
+        for (int d = 0; d < 4; ++d) {
+            if (closing[d]) continue;
+            s64 min_d2 = 0x7fffffffLL;
+            for (int i = 0; i < pn; ++i) {
+                const s64 ex = dx[d] - px[i], ey = dy[d] - py[i];
+                const s64 d2 = ex * ex + ey * ey;
+                if (d2 < min_d2) min_d2 = d2;
+            }
+            if (min_d2 > best_d2) { best_d2 = min_d2; chosen = u32(d + 1); }
+        }
+    }
+    m.combat_wave.swarm_bonus_done = u8((m.combat_wave.swarm_bonus_done & 0x0fu) | ((chosen & 7u) << 4));
+    return chosen;
+}
+void award_chaser_kill_points(Machine& m, unsigned player) {
+    if (player > 1u) return;
+    const u32 pdata = player_data_of(int(player));
+    // 3,500 pts base (ROBO.EQU: Orb=2500, Fatman=2750, Wallman=5500, Tank=7500).
+    // Widescreen solo 30% -> 1,050 pts (2,100 in Double Money rooms) + extends kill chain!
+    const u32 award = enhanced_kill_award(m, 0x00003500u, pdata);
+    add_score(m, int(player), award);
+}
+unsigned nearest_player_to(Machine& m, s32 rx, s32 ry) {
+    unsigned best = 0u;
+    s64 best_d2 = 0x7fffffffffffffffLL;
+    for (unsigned i = 0; i < 2u; ++i) {
+        const u32 po = rlong(m, kPlyrObjs + i * 32u);
+        if (!valid_obj(po)) continue;
+        const s64 dx = (s16(m.rw(po + 0x70u)) + s16(m.rw(po + 0xf0u)) / 2) - rx;
+        const s64 dy = (s16(m.rw(po + 0x90u)) + s16(m.rw(po + 0x100u)) / 2) - ry;
+        const s64 d2 = dx * dx + dy * dy;
+        if (d2 < best_d2) { best_d2 = d2; best = i; }
+    }
+    return best;
+}
+void ensure_chaser_hp_init(Machine& m, u32 proc, bool default_combat) {
+    u8 flags = rb(m, proc + kChsrFlagOff);
+    if (!(flags & kChsrFlagHpInit)) {
+        const u16 max_hp = chaser_max_hp(m, default_combat);
+        m.ww(proc + kChsrHpOff, max_hp);
+        m.ww(proc + kChsrMaxHpOff, max_hp);
+        flags |= kChsrFlagHpInit | (default_combat ? kChsrFlagCombat : 0u);
+        wb(m, proc + kChsrFlagOff, flags);
+    } else if (m.rw(proc + kChsrMaxHpOff) == 0u) {
+        m.ww(proc + kChsrMaxHpOff, std::max<u16>(m.rw(proc + kChsrHpOff), 12u));
+    }
+}
+bool chaser_is_enraged(Machine& m, u32 proc) {
+    if (!(rb(m, proc + kChsrFlagOff) & kChsrFlagCombat)) return false;
+    const u32 hp = m.rw(proc + kChsrHpOff);
+    const u32 max_hp = m.rw(proc + kChsrMaxHpOff);
+    return hp > 0u && max_hp > 0u && hp * 10u <= max_hp * 4u;
+}
+void check_chaser_blade_clash(Machine& m, u32 cobj) {
+    if (!valid_obj(cobj) || m.rw(cobj + 0x150u) != kOidChaser || !(m.rw(cobj + 0xb0u) & 0x8000u)) return;
+    const s32 rx = s16(m.rw(cobj + 0x70u)) + s16(m.rw(cobj + 0xf0u)) / 2;
+    const s32 ry = s16(m.rw(cobj + 0x90u)) + s16(m.rw(cobj + 0x100u)) / 2;
+    for (u32 b = 0; b < kObjSlots; ++b) {
+        const u32 bobj = kObjFirst + b * kObjStride;
+        const u16 boid = m.rw(bobj + 0x150u);
+        if ((boid & 0x1f00u) != 0x0d00u || !(m.rw(bobj + 0xb0u) & 0x8000u)) continue;
+        const s32 bx = s16(m.rw(bobj + 0x70u)) + s16(m.rw(bobj + 0xf0u)) / 2;
+        const s32 by = s16(m.rw(bobj + 0x90u)) + s16(m.rw(bobj + 0x100u)) / 2;
+        const s32 dx = rx - bx, dy = ry - by;
+        if (dx * dx + dy * dy <= 25 * 25) {
+            // Gently deflect the razor outward on blade clash so steel parries steel!
+            if (dx || dy) {
+                const s32 dist = std::max<s32>(1, s32(isqrt32(u64(s64(dx) * dx + s64(dy) * dy))));
+                m.ww(cobj + 0x70u, u16(s16(m.rw(cobj + 0x70u)) + s16(dx * 5 / dist)));
+                m.ww(cobj + 0x90u, u16(s16(m.rw(cobj + 0x90u)) + s16(dy * 5 / dist)));
+            }
+            const unsigned pl = (boid & 0x0002u) ? 1u : 0u;
+            enhanced_chaser_damage_obj(m, cobj, 3, pl);
+            break;
+        }
+    }
+}
+}  // namespace
+
+void enhanced_swarm_boost(Machine& m, unsigned kind) {
+    if (!m.enhanced || !enhanced_combat(m) || m.rw(kHaltWord) != 0u) return;
+    const TeamScale team = team_scale(m);
+    const u32 fp = count_free_list(m, kPFree, kProcSlots);
+    const u32 fo = count_free_list(m, kOFree, kObjSlots);
+    const u32 rec = find_wave_record(m, u16(kind));
+    const u32 rem = rec ? m.rw(rec + 16u) : 0u;
+    // Account for queued GHULK/GRBTA processes that have not run SETUP_HULK yet so
+    // back-to-back swarms + pincers can never underflow WAVE_RAM+16 past 0 -> 0xFFFF.
+    u32 queued = 0u;
+    if (kind == 6u || kind == 10u) {
+        const u32 qwake = (kind == 6u) ? 0xffe3beb0u : 0xfff2d1c0u;
+        for (u32 p = rlong(m, kActive), g = 0; valid_proc(p) && g < kProcSlots; p = rlong(m, p), ++g) {
+            if (rlong(m, p + 0xe0u) == qwake) ++queued;
+        }
+    }
+    const u32 avail_rem = rem > queued + 4u ? (rem - queued - 4u) : 0u;
+    // Ruleset 20, every ordinary gang (retail RANGRAND(B0, B1)):
+    //  - a bigger team meets proportionally bigger gangs while both pools are comfortable;
+    //  - no gang, solo included, takes the process pool under 20 free or the object pool
+    //    under 40 (Ruleset 19 reached 0-8 free processes in the trials).
+    {
+        u32 lo = m.c.b[0], hi = m.c.b[1];
+        // A thin floor (132+ free processes: under ~70 enemies) refills faster for everyone,
+        // so the crowd's low points rise without raising its pool-bound peaks.
+        const u32 scale = team.inflow + ((fp >= 132u && fo >= 236u) ? 25u : 0u);
+        if (scale > 100u && fp >= 76u && fo >= 124u && lo <= hi && hi <= 64u) {
+            const u32 big = (hi * scale + 50u) / 100u;
+            if (avail_rem >= big + 8u) { lo = (lo * scale + 50u) / 100u; hi = big; }
+        }
+        const u32 room = std::max<u32>(2u, std::min<u32>(fp > 20u ? fp - 20u : 0u, fo > 40u ? (fo - 40u) / 2u : 0u));
+        if (hi > room) { hi = room; lo = std::min(lo, hi); }
+        if (lo != m.c.b[0] || hi != m.c.b[1]) { m.c.b[0] = lo; m.c.b[1] = hi; }
+    }
+    // Give players a crisp 3.5-second opening after entering a room before mega-swarms hit (sooner for a bigger team).
+    const u32 grace = 210u * 100u / team.inflow;
+    if (m.skill.room_start && m.frame_number < m.skill.room_start + grace) return;
+    if (!rec) return;
+    if (avail_rem < 28u) return;
+    // Always preserve generous headroom in the 240-process / 420-object pools.
+    if (fp < 56u || fo < 92u) return;
+    const u32 roll = next_swarm_rng(m) % 100u;
+    const u32 base_chance = (kind == 16u) ? 36u : (kind == 6u) ? 34u : 30u;
+    const u32 chance = std::min<u32>(85u, base_chance + (team.inflow - 100u) / 4u);   // co-op +15, each companion +5
+    if (roll >= chance) return;
+    // Escalate RANGRAND(B0, B1) into a massive swarm wave (scaled by the team's inflow, strictly pool-capped)!
+    u32 lo = 34u, hi = 52u;
+    if (kind == 16u) { lo = 38u; hi = 58u; }       // Huge Snake Swarm!
+    else if (kind == 10u) { lo = 32u; hi = 50u; }  // Huge Robot Swarm (1 proc/robot)!
+    lo = (lo * team.inflow + 50u) / 100u;
+    hi = (hi * team.inflow + 50u) / 100u;
+    const u32 pool_cap = std::min<u32>(fp > 44u ? fp - 44u : 0u, fo > 76u ? (fo - 76u) / 2u : 0u);
+    const u32 max_safe = std::min<u32>({avail_rem, pool_cap, std::min<u32>(96u, 64u + (team.inflow - 100u) / 2u)});
+    if (max_safe <= m.c.b[1]) return;
+    lo = std::min<u32>(lo, max_safe);
+    hi = std::min<u32>(hi, max_safe);
+    if (lo > hi) lo = hi;
+    m.c.b[0] = lo;
+    m.c.b[1] = hi;
+
+    // Multi-Door Pincer Flank Assault (Grunts & Robots): simultaneously open the opposite
+    // non-closing doorway and spill a flank gang of 12-22 enemies from the other side of the room!
+    if ((kind == 6u || kind == 10u) && fp >= 84u && fo >= 132u && avail_rem >= hi + 16u && (next_swarm_rng(m) % 100u) < 55u) {
+        static constexpr u32 kGateAddr[3]   = { kGateLeft, kGateRight, kGateTop };
+        static constexpr u32 kGateKeep[3]   = { 0x010dd810u, 0x010dd830u, 0x010dd850u }; // KEEP_LFT/RGT/TOPL_GATE
+        static constexpr u16 kGatePid[3]    = { 225u, 226u, 227u };                      // DRLPID/DRRPID/DRTOPID
+        static constexpr u32 kGateOpenPc[3] = { 0xffed0720u, 0xffed0d90u, 0xffed1dd0u }; // OPENLSIDE/OPENRSIDE/OPENTOP
+        const u32 main_door = m.c.a[8] & 3u;
+        u32 flank = main_door ^ 1u; // Left<->Right or Top<->Bottom pincer!
+        if (flank < 3u && (rb(m, kGateAddr[flank]) == 1u || !valid_obj(rlong(m, kGateKeep[flank])))) {
+            flank = (main_door != 3u) ? 3u : 4u; // fall back to always-open Bottom door
+        }
+        if (flank <= 3u) {
+            const u32 prev = valid_proc(m.c.a[13]) ? m.c.a[13] : kActive;
+            bool door_ready = (flank == 3u);
+            if (flank < 3u) {
+                const u8 kp = rb(m, kGateAddr[flank]);
+                if (kp > 1u) {
+                    if (kp < 58u) wb(m, kGateAddr[flank], 58u);
+                    door_ready = true;
+                } else if (kp == 0u) {
+                    bool proc_exists = false;
+                    for (u32 p = rlong(m, kActive), g = 0; valid_proc(p) && g < kProcSlots; p = rlong(m, p), ++g) {
+                        if (m.rw(p + 0x20u) == kGatePid[flank]) { proc_exists = true; break; }
+                    }
+                    if (!proc_exists && m.variant_spawn(prev, kGatePid[flank], kGateOpenPc[flank], 0, 0, 58u, 0)) {
+                        door_ready = true;
+                    }
+                }
+            }
+            if (door_ready) {
+                const u32 flank_headroom = std::min<u32>({avail_rem - hi, fp > 60u ? fp - 60u : 0u, fo > 100u ? (fo - 100u) / 2u : 0u});
+                const u32 want = 12u + (next_swarm_rng(m) % 11u); // 12..22 flankers
+                const u32 flank_n = std::min<u32>(want, flank_headroom);
+                const u16 pid = (kind == 6u) ? 236u : 276u;                         // HULKPID / RBTAPID
+                const u32 gang_pc = (kind == 6u) ? 0xffe3beb0u : 0xfff2d1c0u;       // GHULK / GRBTA
+                for (u32 i = 0; i < flank_n; ++i) {
+                    const u32 sp = m.variant_spawn(prev, pid, gang_pc, flank, 0, 0, 0);
+                    if (!sp) break;
+                    if (pid == 276u) wb(m, sp + 0x208u, 0u);
+                }
+            }
+        }
+    }
+}
+
+void enhanced_enemy_speed(Machine& m) {
+    // At HULKS.ASM:745 DO_DIFF/DO_DIFF2 (0xffe3ecd0), immediately before A1 is stored to HSPD.
+    // Shared by Grunts, Robots, Snakes, Tanks, and Fatmen. Closes the 130% Widescreen player
+    // speed advantage so players must actively shoot and leverage powerups instead of kiting.
+    if (s32(m.c.a[1]) <= 0) return;
+    const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u);
+    const u32 season = enhanced_season(m);
+    const u32 proc = m.c.a[13];
+    const bool is_tank = valid_proc(proc) && m.rw(proc + 0x20u) == 239u; // TNKPID
+    const u32 boost = is_tank
+        ? (110u + circuit * 4u + std::min<u32>(season * 2u, 8u))
+        : ((circuit == 0u ? 118u : circuit == 1u ? 124u : 128u) + std::min<u32>(season * 3u, 8u));
+    const u32 cap = (circuit < 2u && season == 0u) ? 114000u : 122000u; // ~1.74 / 1.86 px/f
+    const u32 scaled = u32(u64(m.c.a[1]) * boost / 100u);
+    m.c.a[1] = std::min<u32>(scaled, cap);
+}
+
+bool enhanced_snake_spawn_blocked(Machine& m) {
+    // At SNAKE.ASM:157 SPWN_SNK entry (0xfff456b0): enforce a pool-safe active-snake cap
+    // (retail SMAX was unused, so high unlocked snake waves could otherwise starve NPROC=240).
+    if (count_free_list(m, kPFree, 64u) < 56u || count_free_list(m, kOFree, 96u) < 88u) return true;
+    const bool coop = m.rw(kStatus) == 3u;
+    const u32 season = enhanced_season(m);
+    const u32 bots = u32(std::clamp(m.companions.active_count_for_players(m.rw(kStatus)), 0, kMaxCompanions));
+    const u32 cap = std::min<u32>(104u, 72u + (coop ? 12u : 0u) + season * 8u + bots * 6u);
+    u32 active = 0u;
+    for (u32 p = rlong(m, kActive), guard = 0; valid_proc(p) && guard < kProcSlots; p = rlong(m, p), ++guard) {
+        if (m.rw(p + 0x20u) == 284u) { // SNKPID
+            if (++active >= cap) return true;
+        }
+    }
+    return false;
+}
+
+void enhanced_robot_fold_circl(Machine& m, unsigned period) {
+    // Fold ROBOTS.ASM CIRCL (period 3) / CIRCL2 (period 2) child process into the parent
+    // robot process's unused PDATA bytes (0x208 = period, 0x210 = countdown), leaving
+    // CIRCPTR (0x220) zero so KILL_RBT/KILL_R1 cleanly skip KILL. Cuts Robot proc cost 2 -> 1!
+    const u32 p = m.c.a[13];
+    if (!valid_proc(p)) return;
+    if (valid_obj(m.c.a[8])) wlong(m, p + 0xc0u, m.c.a[8]);
+    wlong(m, p + 0x220u, 0u);          // CIRCPTR = 0
+    wb(m, p + 0x208u, u8(period));     // folded wobble period (2 or 3)
+    wb(m, p + 0x210u, u8(period));     // initial countdown matching retail SLEEP 2/3
+}
+
+void enhanced_robot_wobble_tick(Machine& m) {
+    // Runs once per PRCDSP dispatch pass (0xffe0a440) in Widescreen combat. Reproduces
+    // retail ROBOTS.ASM CIRCL/CIRCL2 bit-exact ADX2/ADY2 (0xfff2fb30 / 0xfff2fe30) wobble
+    // without allocating 100+ extra TMS34010 child processes.
+    if (m.rw(kHaltWord) != 0u) return;
+    // Safety net for retail WAVES.ASM DO_BND (3139): if BNDTYP < PRVBND across a room
+    // transition (e.g. Blades -> Ring powerup), DO_BND skips SETBND and leaves the player
+    // with the previous room's bounds (locking movement to a single direction). Re-apply
+    // the current room's BNDTBL entry whenever a live player's bounds fall outside WORLDTL.
+    if (m.enhanced && !m.enhanced_data.empty() && enhanced_scene(m) &&
+        m.rw(L8_GAME_STATE) == 0x0010u && rb(m, 0x010eb600u) == 0u) {
+        const s32 tlx = s16(m.rw(kWorldTL));
+        const s32 tly = s16(m.rw(kWorldTL + 16u));
+        for (int p = 0; p < 2; ++p) {
+            const u32 pp = rlong(m, kPlyrPrcs + u32(p) * 32u);
+            if (!valid_proc(pp)) continue;
+            const s32 lft = s32(rlong(m, pp + 0x280u)) >> 16;
+            const s32 rgt = s32(rlong(m, pp + 0x2a0u)) >> 16;
+            const s32 up  = s32(rlong(m, pp + 0x240u)) >> 16;
+            const s32 dn  = s32(rlong(m, pp + 0x260u)) >> 16;
+            if (rgt < tlx + 200 || lft > tlx + 340 || dn < tly + 100 || up > tly + 150) {
+                const u32 bndtyp = std::min<u32>(rb(m, pp + 0x230u), 2u);
+                const u32 bnd_ptr = rlong(m, enhanced_data_address(kBndTbl) + bndtyp * 32u);
+                if (bnd_ptr >= ENHANCED_DATA_BASE && bnd_ptr + 128u <= ENHANCED_DATA_END) {
+                    const u32 tl = rlong(m, kWorldTL);
+                    const u32 wy = tl & 0xffff0000u;
+                    const u32 wx = (tl & 0xffffu) << 16;
+                    wb(m, pp + 0x238u, u8(bndtyp)); // PRVBND = BNDTYP
+                    wlong(m, pp + 0x240u, wy + rlong(m, bnd_ptr + 0u));
+                    wlong(m, pp + 0x260u, wy + rlong(m, bnd_ptr + 32u));
+                    wlong(m, pp + 0x280u, wx + rlong(m, bnd_ptr + 64u));
+                    wlong(m, pp + 0x2a0u, wx + rlong(m, bnd_ptr + 96u));
+                }
+            }
+        }
+    }
+    constexpr u32 kAdx2 = 0xfff2fb30u, kAdy2 = 0xfff2fe30u;
+    for (u32 p = rlong(m, kActive), guard = 0; valid_proc(p) && guard < kProcSlots; p = rlong(m, p), ++guard) {
+        if (m.rw(p + 0x20u) != 276u) continue; // RBTAPID
+        const u8 period = rb(m, p + 0x208u);
+        if (period != 2u && period != 3u) continue;
+        const u32 obj = rlong(m, p + 0xc0u);   // PA8
+        if (!valid_obj(obj) || !(m.rw(obj + 0xb0u) & 0x8000u) || rlong(m, obj + 0x160u) != p) continue;
+        const u8 cd = rb(m, p + 0x210u);
+        if (cd > 1u) {
+            wb(m, p + 0x210u, u8(cd - 1u));
+            continue;
+        }
+        wb(m, p + 0x210u, period);
+        u8 idx = u8(rb(m, p + 0x218u) + 1u);   // CNTRXY
+        if (idx >= 24u) idx = 0u;
+        wb(m, p + 0x218u, idx);
+        const u32 dx = rlong(m, kAdx2 + u32(idx) * 32u);
+        const u32 dy = rlong(m, kAdy2 + u32(idx) * 32u);
+        wlong(m, obj + 0x60u, rlong(m, obj + 0x60u) + dx); // OXVAL
+        wlong(m, obj + 0x80u, rlong(m, obj + 0x80u) + dy); // OYVAL
+    }
+}
+
+void enhanced_chaser_rlse_tick(Machine& m) {
+    if (!m.enhanced || !enhanced_combat(m)) return;
+    if (m.rw(kHaltWord) != 0) return;
+
+    // 1. Keep TRAM1/TRAM2 pointed at live player objects while any chaser exists.
+    //    (Spinning Blade clash runs in enhanced_chaser_tick so it keeps working even
+    //    after OVERLORD RLSE finishes and ENDWAVE GO1 waits for the last razor.)
+    const unsigned active_chasers = count_active_chasers(m);
+    if (active_chasers > 0) {
+        sync_chaser_targets(m);
+    }
+
+    // 2. Multi-phase BONUS SWARM SURGES (Grunts/Robots, Snakes/Orbs, and Climax Last-Stand).
+    if (m.skill.room_start && m.frame_number > m.skill.room_start + 270u) {
+        const u32 fp = count_free_list(m, kPFree, kProcSlots);
+        const u32 fo = count_free_list(m, kOFree, kObjSlots);
+        if (fp >= 68u && fo >= 112u) {
+            const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u);
+            // Phase A (bit 0): Mid-room Grunt (6) or Robot (10) surge!
+            if (!(m.combat_wave.swarm_bonus_done & 1u)) {
+                const u32 rec = find_wave_record(m, 6u) ? find_wave_record(m, 6u) : find_wave_record(m, 10u);
+                if (rec) {
+                    const u32 rem = m.rw(rec + 16u);
+                    if (rem >= 40u && rem <= 1200u && (next_swarm_rng(m) % 35u) == 0u) {
+                        const u32 extra = 60u + circuit * 20u + (next_swarm_rng(m) % 26u);
+                        m.ww(rec + 16u, u16(std::min<u32>(rem + extra, 0x7fffu)));
+                        m.ww(rec + 80u, 1u); // immediate release next tick!
+                        m.combat_wave.swarm_bonus_done |= 1u;
+                    }
+                }
+            }
+            // Phase B (bit 1): Mid-room Snake (16) or Orb (2) surge!
+            if (!(m.combat_wave.swarm_bonus_done & 2u)) {
+                if (const u32 srec = find_wave_record(m, 16u)) {
+                    const u32 rem = m.rw(srec + 16u);
+                    if (rem >= 30u && rem <= 1400u && (next_swarm_rng(m) % 32u) == 0u) {
+                        const u32 extra = 70u + (next_swarm_rng(m) % 46u);
+                        m.ww(srec + 16u, u16(std::min<u32>(rem + extra, 0x7fffu)));
+                        m.ww(srec + 80u, 1u);
+                        m.combat_wave.swarm_bonus_done |= 2u;
+                    }
+                } else if (const u32 orec = find_wave_record(m, 2u)) {
+                    const u32 rem = m.rw(orec + 16u);
+                    if (rem >= 20u && rem <= 260u && (next_swarm_rng(m) % 32u) == 0u) {
+                        const u32 extra = 20u + (next_swarm_rng(m) % 17u);
+                        m.ww(orec + 16u, u16(std::min<u32>(rem + extra, 0x7fffu)));
+                        m.ww(orec + 80u, 1u);
+                        m.combat_wave.swarm_bonus_done |= 2u;
+                    }
+                }
+            }
+            // Phase C (bit 2): Climax Last-Stand Surge + kick any delayed Tank/Fatman!
+            if (!(m.combat_wave.swarm_bonus_done & 4u) && m.frame_number > m.skill.room_start + 720u) {
+                const u32 rec = find_wave_record(m, 6u) ? find_wave_record(m, 6u) :
+                                find_wave_record(m, 10u) ? find_wave_record(m, 10u) : find_wave_record(m, 16u);
+                if (rec) {
+                    const u32 rem = m.rw(rec + 16u);
+                    if (rem >= 25u && rem <= 240u && (next_swarm_rng(m) % 28u) == 0u) {
+                        const u32 extra = 50u + circuit * 15u + (next_swarm_rng(m) % 21u);
+                        m.ww(rec + 16u, u16(std::min<u32>(rem + extra, 0x7fffu)));
+                        m.ww(rec + 80u, 1u);
+                        for (u16 stype : {u16(3u), u16(4u)}) {
+                            if (const u32 srec = find_wave_record(m, stype)) {
+                                if (m.rw(srec + 16u) > 0u && m.rw(srec + 80u) > 20u) m.ww(srec + 80u, 10u);
+                            }
+                        }
+                        m.combat_wave.swarm_bonus_done |= 4u;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Combat Spinning Razor (CHASER) wave spawner with adaptive pacing & wave-tail cutoff.
+    auto& cw = m.combat_wave;
+    if (cw.chasers_budget == 0 || cw.chasers_spawned >= cw.chasers_budget) return;
+    const u32 rem_wave = wave_remaining_enemies(m);
+    // Avoid spawning a stray late razor right as the final handful of grunts die,
+    // while still letting short rooms spawn their first razor if remaining > 0.
+    if (rem_wave == 0u || (cw.chasers_spawned > 0u && rem_wave <= 4u)) return;
+    if (cw.chaser_cd > 1u) {
+        // Adaptive cadence: when the arena has 0 active razors and cooldown is still long
+        // (player killed the last razor briskly), tick down at 2x until ~3s remain.
+        const u16 step = (active_chasers == 0u && cw.chasers_spawned > 0u && cw.chaser_cd > 60u) ? 2u : 1u;
+        cw.chaser_cd = (cw.chaser_cd > step) ? u16(cw.chaser_cd - step) : 1u;
+        return;
+    }
+    if (active_chasers >= cw.chasers_max_active) { cw.chaser_cd = 15u; return; }
+    if (count_free_list(m, kPFree, kProcSlots) < 36u || count_free_list(m, kOFree, kObjSlots) < 64u) {
+        cw.chaser_cd = 20u;
+        return;
+    }
+    u32 p1_obj = 0, p2_obj = 0;
+    bool p1_inv = false, p2_inv = false;
+    const bool p1_live = player_is_targetable(m, 0, p1_obj, p1_inv) || valid_obj(rlong(m, kPlyrObjs));
+    const bool p2_live = player_is_targetable(m, 1, p2_obj, p2_inv) || valid_obj(rlong(m, kPlyrObjs + 32u));
+    if (!p1_live && !p2_live) { cw.chaser_cd = 15u; return; }
+    u32 target_a9 = 0u;
+    if (p1_live && p2_live) target_a9 = ((cw.chasers_spawned & 1u) != 0u) ? 32u : 0u;
+    else if (p2_live) target_a9 = 32u;
+    const u32 door = pick_safe_chaser_door(m);
+    const u32 prev = valid_proc(m.c.a[13]) ? m.c.a[13] : kActive;
+    if (m.variant_spawn(prev, 0, kStrtChsrPc, 0, target_a9, kCombatDoorTag | door, 0)) {
+        ++cw.chasers_spawned;
+        cw.chaser_cd = cw.chaser_interval ? cw.chaser_interval : 180u;
+    } else {
+        cw.chaser_cd = 20u;
+    }
+}
+
+void enhanced_chaser_door_override(Machine& m) {
+    if ((m.c.a[10] & 0xffff0000u) == kCombatDoorTag) {
+        if (valid_proc(m.c.a[13])) wb(m, m.c.a[13] + kChsrFlagOff, kChsrFlagCombat);
+        const u32 door = m.c.a[10] & 0xfu;
+        if (door >= 1u && door <= 4u) m.c.a[0] = door;
+    }
+}
+
+void enhanced_chaser_init_hp(Machine& m) {
+    const u32 chaser_proc = m.c.a[0];
+    if (!valid_proc(chaser_proc)) return;
+    const bool combat = valid_proc(m.c.a[13]) && ((rb(m, m.c.a[13] + kChsrFlagOff) & kChsrFlagCombat) != 0u);
+    if (combat) wb(m, kScrl, 0u); // guarantee @SCRL is clear so CHASER.ASM:225 never freezes in doorway
+    const u16 max_hp = chaser_max_hp(m, combat);
+    m.ww(chaser_proc + kChsrHpOff, max_hp);
+    m.ww(chaser_proc + kChsrMaxHpOff, max_hp);
+    wb(m, chaser_proc + kChsrFlagOff, u8(kChsrFlagHpInit | (combat ? kChsrFlagCombat : 0u)));
+    wb(m, chaser_proc + kChsrHitFrameOff, 0u);
+    wb(m, chaser_proc + kChsrKnockFrameOff, 0u);
+    wb(m, chaser_proc + kChsrFlashFrameOff, 0u);
+    wb(m, chaser_proc + kChsrAgeTicksOff, 0u);
+    wb(m, chaser_proc + kChsrTingFrameOff, 0u);
+}
+
+u32 enhanced_chaser_hit(Machine& m) {
+    // At CHASER.ASM:75 (0xffec0c10): A8 = chaser obj, A0 = chaser proc, A10 = bullet proc.
+    // Retail just stored A10 into *proc(DLY). Return:
+    //   0             -> continue retail TING sound + RETS
+    //   0xffec0c70u   -> skip redundant TING sound (already rang within 3 frames) -> RETS
+    //   0xffec0e90u   -> jump to KC2 CREATE 0, KCHS1 -> EXP1 + BLOW mine explosion!
+    const u32 proc = m.c.a[0];
+    if (!valid_proc(proc)) return 0u;
+    if (rb(m, proc + kChsrGdieOff) != 0u) return kHitChsrRetPc;
+    ensure_chaser_hp_init(m, proc, false);
+
+    // Exact retail ROBO.EQU bullet subtypes (0x4201..0x4206):
+    //   0x01 SUBLZR   (rifle)        -> 1 dmg
+    //   0x02 SUBSPRY  (3-way spray)  -> 1 dmg per pellet
+    //   0x03 SUBSPEW  (green bubble) -> 1 dmg (fires every 2 ticks!)
+    //   0x04 SUBGRND  (grenade)      -> 5 dmg (3-frame dedup)
+    //   0x05 SUBNOSTP (pierce/patch) -> 2 dmg (4-frame throttle: bullet does not die on hit)
+    //   0x06 SUBSPEW2 (blast/SMLEXP) -> 4 dmg (4-frame throttle: explosion spans several frames)
+    int dmg = 1;
+    unsigned player = 0u;
+    const u8 now = u8(m.frame_number & 0xffu);
+    bool heavy_knock = false;
+    if (valid_proc(m.c.a[10])) {
+        const u8 mp = rb(m, m.c.a[10] + 0x138u); // MYPLYR: 1=P1, 2=P2
+        if (mp == 2u) player = 1u;
+        const u32 bobj = rlong(m, m.c.a[10] + 0x0c0u);
+        if (valid_obj(bobj)) {
+            const u16 sub = m.rw(bobj + 0x150u) & 0x00ffu;
+            const u8 since = u8(now - rb(m, proc + kChsrHitFrameOff));
+            if (sub == 0x04u) {          // SUBGRND grenade
+                if (since < 3u) { wlong(m, proc + kChsrDlyOff, 0u); return kHitChsrRetPc; }
+                wb(m, proc + kChsrHitFrameOff, now);
+                dmg = 5;
+                heavy_knock = true;
+            } else if (sub == 0x05u) {   // SUBNOSTP non-stopping laser / burning floor patch
+                if (since < 4u) { wlong(m, proc + kChsrDlyOff, 0u); return kHitChsrRetPc; }
+                wb(m, proc + kChsrHitFrameOff, now);
+                dmg = 2;
+            } else if (sub == 0x06u) {   // SUBSPEW2 pod/variant blast
+                if (since < 4u) { wlong(m, proc + kChsrDlyOff, 0u); return kHitChsrRetPc; }
+                wb(m, proc + kChsrHitFrameOff, now);
+                dmg = 4;
+                heavy_knock = true;
+            }
+        }
+    }
+
+    // Prevent rapid spray/companion fire from infinitely juggling a razor backwards,
+    // skip knockback while emerging from its spawn doorway (so bullets cannot push it
+    // back behind a closing gate), and guard BLTDIR <= 8 before retail CHSX/CHSY lookup.
+    const u8 cflags = rb(m, proc + kChsrFlagOff);
+    const bool in_arena = (cflags & kChsrFlagInArena) != 0u;
+    const bool valid_bltdir = valid_proc(m.c.a[10]) && m.rw(m.c.a[10] + 0x100u) <= 8u;
+    const u8 knock_gap = chaser_is_enraged(m, proc) ? 7u : 5u;
+    if (!in_arena || !valid_bltdir || (!heavy_knock && u8(now - rb(m, proc + kChsrKnockFrameOff)) < knock_gap)) {
+        wlong(m, proc + kChsrDlyOff, 0u);
+    } else {
+        wb(m, proc + kChsrKnockFrameOff, now);
+    }
+
+    const u16 hp = m.rw(proc + kChsrHpOff);
+    if (hp > u16(dmg)) {
+        m.ww(proc + kChsrHpOff, u16(hp - u16(dmg)));
+        flash_chaser_white(m, m.c.a[8], proc);
+        // Throttle metallic TING SFX to avoid flooding the Williams sound queue under spray/companions.
+        if (u8(now - rb(m, proc + kChsrTingFrameOff)) < 3u) return kHitChsrRetPc;
+        wb(m, proc + kChsrTingFrameOff, now);
+        return 0u;
+    }
+
+    m.ww(proc + kChsrHpOff, 0u);
+    wb(m, proc + kChsrGdieOff, 1u);
+    wb(m, proc + kChsrFlagOff, u8(rb(m, proc + kChsrFlagOff) | kChsrFlagScored));
+    award_chaser_kill_points(m, player);
+    return kHitChsrKc2Pc; // redirects to KC2 -> CREATE 0, KCHS1 -> EXP1 + mine blast + BLOW BOOM3
+}
+
+void enhanced_chaser_tick(Machine& m) {
+    // At CHASER.ASM:253 LPO (0xffec1bf0): A8 = chaser obj, A13 = chaser proc, A11 = TRAM1/TRAM2.
+    // Runs every 3 frames right after bullet knockback (CHSX/CHSY) and right before CDELAY/PLTLINE.
+    const u32 obj = m.c.a[8];
+    const u32 proc = m.c.a[13];
+    if (!valid_obj(obj) || !valid_proc(proc)) return;
+    if (rb(m, proc + kChsrGdieOff) != 0u) return;
+
+    u8 age = rb(m, proc + kChsrAgeTicksOff);
+    if (age < 255u) { ++age; wb(m, proc + kChsrAgeTicksOff, age); }
+
+    // 0. Player Spinning Blades (CHAINSAW, OID 0x0dxx) clash/parry against this razor.
+    //    Runs here (every 3 frames) so blades keep working even after RLSE ends in ENDWAVE GO1.
+    check_chaser_blade_clash(m, obj);
+    if (rb(m, proc + kChsrGdieOff) != 0u) return;
+
+    // 1. Arena wall bounds clamping: once a razor enters the playable floor (or after 45 ticks = 2.25s
+    //    failsafe), strictly clamp OXPOS/OYPOS inside the walls so sustained gunfire knockback can
+    //    NEVER push a combat razor off-screen and softlock ENDWAVE GO1!
+    const FloorBounds fb = arena_floor_bounds(m);
+    const s32 w = std::max<s32>(16, s16(m.rw(obj + 0xf0u)));
+    const s32 h = std::max<s32>(16, s16(m.rw(obj + 0x100u)));
+    const s32 min_x = fb.x0 - 4;
+    const s32 max_x = std::max<s32>(min_x, fb.x1 - w + 4);
+    const s32 min_y = fb.y0 - 6;
+    const s32 max_y = std::max<s32>(min_y, fb.y1 - h + 4);
+    const s32 x = s16(m.rw(obj + 0x70u));
+    const s32 y = s16(m.rw(obj + 0x90u));
+    u8 flags = rb(m, proc + kChsrFlagOff);
+    if (x >= min_x && x <= max_x && y >= min_y && y <= max_y) {
+        if (!(flags & kChsrFlagInArena)) {
+            flags |= kChsrFlagInArena;
+            wb(m, proc + kChsrFlagOff, flags);
+        }
+    } else if ((flags & kChsrFlagInArena) || age >= 45u) {
+        const s32 cx = std::clamp(x, min_x, max_x);
+        const s32 cy = std::clamp(y, min_y, max_y);
+        if (cx != x) wlong(m, obj + 0x60u, u32(cx) << 16);
+        if (cy != y) wlong(m, obj + 0x80u, u32(cy) << 16);
+        if (!(flags & kChsrFlagInArena)) {
+            flags |= kChsrFlagInArena;
+            wb(m, proc + kChsrFlagOff, flags);
+        }
+    } else {
+        // Still emerging from its spawn doorway: never allow knockback to push it off-world.
+        const s32 cx = std::clamp(x, min_x - 56, max_x + 56);
+        const s32 cy = std::clamp(y, min_y - 44, max_y + 44);
+        if (cx != x) wlong(m, obj + 0x60u, u32(cx) << 16);
+        if (cy != y) wlong(m, obj + 0x80u, u32(cy) << 16);
+    }
+
+    // 2. Enraged visual tell (< 40% HP): subtle bright metallic glint every 6 ticks (18 frames)
+    //    so players immediately read that the razor is critical and about to detonate!
+    if (chaser_is_enraged(m, proc) && (age % 6u) == 0u) {
+        flash_chaser_white(m, obj, proc, true);
+    }
+
+    // 3. Smart target selection right before CDELAY triggers PLTLINE ((CDELAY & 7) == 1).
+    if ((rb(m, proc + kChsrCdelayOff) & 7u) == 1u) {
+        sync_chaser_targets(m);
+        u32 p1 = 0, p2 = 0;
+        bool inv1 = false, inv2 = false;
+        const bool ok1 = player_is_targetable(m, 0, p1, inv1);
+        const bool ok2 = player_is_targetable(m, 1, p2, inv2);
+        if ((flags & kChsrFlagCombat) && (ok1 || ok2)) {
+            const s32 rx = x + w / 2, ry = y + h / 2;
+            auto score_target = [&](u32 po, bool inv) -> s64 {
+                const s64 dx = (s16(m.rw(po + 0x70u)) + s16(m.rw(po + 0xf0u)) / 2) - rx;
+                const s64 dy = (s16(m.rw(po + 0x90u)) + s16(m.rw(po + 0x100u)) / 2) - ry;
+                s64 d = s64(isqrt32(u64(dx * dx + dy * dy)));
+                // Deprioritize freshly respawned flashing players when another target is available.
+                if (inv) d += 180;
+                return d;
+            };
+            if (ok1 && ok2) {
+                m.c.a[11] = (score_target(p1, inv1) <= score_target(p2, inv2)) ? kTram1 : kTram2;
+            } else {
+                m.c.a[11] = ok1 ? kTram1 : kTram2;
+            }
+        }
+        // Guard retail LPTP2 infinite loop if both TRAM1 and TRAM2 are temporarily null (both dead).
+        if (!valid_obj(rlong(m, m.c.a[11]))) {
+            wb(m, proc + kChsrCdelayOff, 2u); // skip PLTLINE this tick
+            wlong(m, obj + 0x20u, 0u);
+            wlong(m, obj + 0x40u, 0u);
+        }
+    }
+}
+
+void enhanced_chaser_tune_vel(Machine& m) {
+    // At CHASER.ASM:268 (0xffec1d50), immediately after CALLR PLTLINE returns (A5=vx, A6=vy).
+    // A8 = chaser obj, A0 = target player obj, A13 = chaser proc.
+    const u32 obj = m.c.a[8];
+    const u32 target = m.c.a[0];
+    const u32 proc = m.c.a[13];
+    if (!valid_obj(obj) || !valid_obj(target) || !valid_proc(proc)) return;
+
+    const bool combat = (rb(m, proc + kChsrFlagOff) & kChsrFlagCombat) != 0u;
+    const bool enraged = chaser_is_enraged(m, proc);
+
+    // Center-to-center Euclidean pursuit (eliminates retail Manhattan diagonal slowdown and DIVS/0).
+    const s32 rx = s16(m.rw(obj + 0x70u)) + s16(m.rw(obj + 0xf0u)) / 2;
+    const s32 ry = s16(m.rw(obj + 0x90u)) + s16(m.rw(obj + 0x100u)) / 2;
+    const s32 tx = s16(m.rw(target + 0x70u)) + s16(m.rw(target + 0xf0u)) / 2;
+    const s32 ty = s16(m.rw(target + 0x90u)) + s16(m.rw(target + 0x100u)) / 2;
+    const s32 dx = tx - rx;
+    const s32 dy = ty - ry;
+    const u32 dist = isqrt32(u64(s64(dx) * dx + s64(dy) * dy));
+
+    // Speed in 16.16 fixed point (65536 = 1.0 px/frame; Widescreen player walk ~1.79 px/f):
+    //   End-of-wave chaser: 1.56 px/f (102236)
+    //   Combat C1/C2/C3:    1.50 / 1.64 / 1.78 px/f (+0.06/Encore, cap 1.96)
+    //   Enraged (<40% HP):  +18% surge (C1 1.77, C2 1.94, C3 2.10, cap 2.20 px/f)
+    s32 speed = 102236;
+    if (combat) {
+        const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u);
+        const u32 season = enhanced_season(m);
+        speed = (circuit == 0u ? 98304 : circuit == 1u ? 107479 : 116654) + s32(season) * 3932;
+        if (speed > 128450) speed = 128450;
+        if (enraged) speed = std::min<s32>(speed * 118 / 100, 144179);
+        // Tighter tracking cadence than retail's 21 frames: 18 frames normal, 12 frames enraged!
+        wb(m, proc + kChsrCdelayOff, enraged ? 4u : 6u);
+    }
+
+    if (dist > 0u) {
+        m.c.a[5] = u32(s32(s64(dx) * speed / s64(dist)));
+        m.c.a[6] = u32(s32(s64(dy) * speed / s64(dist)));
+    } else {
+        m.c.a[5] = 0u;
+        m.c.a[6] = 0u;
+    }
+}
+
+bool enhanced_chaser_blocks_clear(Machine& m) {
+    if (!m.enhanced) return false;
+    for (u32 slot = 0; slot < kObjSlots; ++slot) {
+        const u32 obj = kObjFirst + slot * kObjStride;
+        if (m.rw(obj + 0x150u) != kOidChaser || !(m.rw(obj + 0xb0u) & 0x8000u)) continue;
+        const u32 proc = rlong(m, obj + 0x160u);
+        if (!valid_proc(proc)) continue;
+        if ((rb(m, proc + kChsrFlagOff) & kChsrFlagCombat) != 0u && rb(m, proc + kChsrGdieOff) == 0u) return true;
+    }
+    // Also guard the 1-frame window while a combat STRT_CHSR process is queued before spawning CHASER.
+    for (u32 p = rlong(m, kActive), guard = 0; valid_proc(p) && guard < kProcSlots; p = rlong(m, p), ++guard) {
+        if (rlong(m, p + 0xe0u) == kStrtChsrPc && (rlong(m, p + 0x80u) & 0xffff0000u) == kCombatDoorTag) return true;
+    }
+    return false;
+}
+
+bool enhanced_chaser_skip_again(Machine& m) {
+    // Unified explosion handler at CHASER.ASM:111 (0xffec1040) inside KCHS1:
+    // A8 = exploding chaser obj, A13 = KCHS1 (PROCID 0) or KCHS (PROCID 0x0110 KCHAS after player death).
+    const u32 obj = m.c.a[8];
+    if (!valid_obj(obj)) return false;
+    const u32 proc = rlong(m, obj + 0x160u);
+    const u8 flags = valid_proc(proc) ? rb(m, proc + kChsrFlagOff) : 0u;
+    const bool combat = (flags & kChsrFlagCombat) != 0u;
+    const bool killed_by_player_death = valid_proc(m.c.a[13]) && m.rw(m.c.a[13] + 0x20u) == kKchasPid;
+
+    const s32 rx = s16(m.rw(obj + 0x70u)) + s16(m.rw(obj + 0xf0u)) / 2;
+    const s32 ry = s16(m.rw(obj + 0x90u)) + s16(m.rw(obj + 0x100u)) / 2;
+    const unsigned pl = nearest_player_to(m, rx, ry);
+
+    if (!killed_by_player_death) {
+        // Award points if destroyed via Player Force-Field Ring (KC2) where HIT_CHSR didn't run.
+        if (!(flags & kChsrFlagScored)) {
+            if (valid_proc(proc)) wb(m, proc + kChsrFlagOff, u8(flags | kChsrFlagScored));
+            award_chaser_kill_points(m, pl);
+        }
+        // Subtle 8-tick mine detonation thump + genuine retail WPN3 collateral blast (works in all modes!).
+        trigger_razor_shake(m, 8u);
+        spawn_razor_mine_blast(m, rx, ry, pl);
+        // Chain-detonate nearby Spinning Razors within 66 px!
+        for (u32 slot = 0; slot < kObjSlots; ++slot) {
+            const u32 other = kObjFirst + slot * kObjStride;
+            if (other == obj || m.rw(other + 0x150u) != kOidChaser || !(m.rw(other + 0xb0u) & 0x8000u)) continue;
+            const s32 ox = s16(m.rw(other + 0x70u)) + s16(m.rw(other + 0xf0u)) / 2;
+            const s32 oy = s16(m.rw(other + 0x90u)) + s16(m.rw(other + 0x100u)) / 2;
+            const s32 ddx = ox - rx, ddy = oy - ry;
+            if (ddx * ddx + ddy * ddy <= 66 * 66) {
+                enhanced_chaser_damage_obj(m, other, 12, pl);
+            }
+        }
+    }
+    return combat;
+}
+
+bool enhanced_chaser_damage_obj(Machine& m, u32 obj, int dmg, unsigned player) {
+    if (!m.enhanced || !valid_obj(obj) || m.rw(obj + 0x150u) != kOidChaser) return false;
+    if (!(m.rw(obj + 0xb0u) & 0x8000u)) return false;
+    const u32 proc = rlong(m, obj + 0x160u);
+    if (!valid_proc(proc) || rb(m, proc + kChsrGdieOff) != 0u) return false;
+    ensure_chaser_hp_init(m, proc, false);
+    const u16 hp = m.rw(proc + kChsrHpOff);
+    if (hp > u16(dmg)) {
+        m.ww(proc + kChsrHpOff, u16(hp - u16(dmg)));
+        flash_chaser_white(m, obj, proc);
+        return false;
+    }
+    m.ww(proc + kChsrHpOff, 0u);
+    wb(m, proc + kChsrGdieOff, 1u);
+    wb(m, proc + kChsrFlagOff, u8(rb(m, proc + kChsrFlagOff) | kChsrFlagScored));
+    award_chaser_kill_points(m, player);
+    const u32 prev = valid_proc(m.c.a[13]) ? m.c.a[13] : kActive;
+    m.variant_spawn(prev, 0, kKchs1Pc, obj, 0, 0, 0);
+    return true;
+}
+
+void enhanced_chaser_smart_bomb(Machine& m, unsigned player) {
+    if (!m.enhanced) return;
+    for (u32 slot = 0; slot < kObjSlots; ++slot) {
+        const u32 obj = kObjFirst + slot * kObjStride;
+        if (m.rw(obj + 0x150u) != kOidChaser) continue;
+        enhanced_chaser_damage_obj(m, obj, 999, player);
+    }
 }
 
 }  // namespace stv::gsp

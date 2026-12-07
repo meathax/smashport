@@ -29,6 +29,7 @@
 // POSSIBILITY OF SUCH DAMAGE.
 
 #include "stv/host/pc_menu.hpp"
+#include "stv/host/service_adjust.hpp"
 
 #include <algorithm>
 
@@ -95,6 +96,7 @@ const char* PcMenu::title() const {
     case PcMenuPage::Controls: return "CONTROLS";
     case PcMenuPage::Connections: return "LAN AND DIRECT CONNECTIONS";
     case PcMenuPage::Multiplayer: return "MULTIPLAYER";
+    case PcMenuPage::Service: return "SERVICE";
     }
     return "SMASH T.V.";
 }
@@ -113,6 +115,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     switch (page_) {
     case PcMenuPage::Main:
         add(Item::Resume, in_game_ ? "Resume" : "Play", Kind::Command, true, "", true);
+        if (in_game_) add(Item::Character, "Character", Kind::Command);
         add(Item::Options, "Options", Kind::Submenu);
         add(Item::MainMenu, "Return to main menu", Kind::Command, true, "", true);
         break;
@@ -124,6 +127,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::Enhance, "Enhance", Kind::Submenu);
         add(Item::Audio, "Audio", Kind::Submenu);
         add(Item::Controls, "Controls", Kind::Submenu);
+        add(Item::Service, "Service", Kind::Submenu);
         add(Item::UpdateCheck, "Check for updates", Kind::Adjustment);
         if (in_game_) offline(Item::RestartGame, "Restart game", Kind::Command);
         if (!context.title_options) offline(Item::OperatorMenu, "Operator menu", Kind::Command);
@@ -142,6 +146,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::Glow, "Bloom / light spill", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
         add(Item::Sharpen, "Adaptive sharpening", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
         add(Item::Curvature, "Tube curvature", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
+        add(Item::MenuBackground, "Main menu background", Kind::Adjustment);
 
         break;
     case PcMenuPage::Game:   // in-game notifications, HUD show elements and contestant outfits
@@ -155,7 +160,6 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         break;
     case PcMenuPage::Enhance:
         add(Item::VisualPreset, "PRESETS", Kind::Adjustment);
-        add(Item::EnableAllEffects, "Enable all effects", Kind::Command);
         add(Item::EnhanceAll, "Enhancements", Kind::Adjustment);
         add(Item::HardwareRT, "Hardware ray tracing", Kind::Adjustment);
         add(Item::RtBounce, "Ray-traced bounce light", Kind::Adjustment);
@@ -175,13 +179,24 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::MuzzleFlash, "Weapon muzzle flash", Kind::Adjustment);
         add(Item::Brass, "Ejected brass", Kind::Adjustment);
         add(Item::Atmosphere, "Room haze / light cones", Kind::Adjustment);
-        add(Item::SpriteRim, "Sprite rim lighting", Kind::Adjustment);
+        add(Item::SpriteRim, "Character rim lighting", Kind::Adjustment);
         add(Item::ContactShadows, "Contact shadows", Kind::Adjustment);
         add(Item::WetMaterials, "Wet surface response", Kind::Adjustment);
         add(Item::HeatDistortion, "Localized heat", Kind::Adjustment);
         add(Item::EmissiveSpill, "Emissive light spill", Kind::Adjustment);
         add(Item::CinematicGrade, "Room color grade", Kind::Adjustment);
         add(Item::RoomCinema, "Room cinema", Kind::Adjustment);
+        add(Item::PostPrismaticWaves, "Post: prismatic shockwaves", Kind::Adjustment,
+            !context.reduce_flashing, "Disabled by Reduce flashing");
+        add(Item::PostHeatHaze, "Post: 4K thermal heat haze", Kind::Adjustment,
+            !context.reduce_motion, "Disabled by Reduce motion");
+        add(Item::PostRadialBlur, "Post: blast radial zoom blur", Kind::Adjustment,
+            !context.reduce_motion && !context.reduce_flashing,
+            context.reduce_motion ? "Disabled by Reduce motion" : "Disabled by Reduce flashing");
+        add(Item::PostBroadcastGlitch, "Post: broadcast EMP glitch", Kind::Adjustment,
+            !context.reduce_flashing, "Disabled by Reduce flashing");
+        add(Item::PostHalationGrain, "Post: halation & film grain", Kind::Adjustment);
+        add(Item::PostRoomGrade, "Post: broadcast room grade", Kind::Adjustment);
         add(Item::CombatFeedback, "Combat feedback (cosmetic)", Kind::Adjustment);
         add(Item::CameraShake, "Camera trauma / shake", Kind::Adjustment,
             context.combat_feedback && !context.reduce_shake && !context.reduce_motion,
@@ -239,6 +254,16 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         offline(Item::DirectJoin, "Join online by address", Kind::Command);
 
         break;
+    case PcMenuPage::Service: {   // factory reset, original GAME ADJUSTMENT, then CUSTOM PRICING
+        add(Item::ServiceFactoryReset, "Restore factory settings", Kind::Command, !context.online && context.service_ready,
+            context.online ? "Available offline" : "Arcade is still starting");
+        for (std::size_t i = 0; i < service::kAdjusts.size(); ++i)
+            add(static_cast<Item>(static_cast<std::size_t>(Item::ServicePricing) + i), service::kAdjusts[i].name, Kind::Adjustment,
+                !context.online && context.service_ready,
+                context.online ? "Available offline" : "Arcade is still starting");
+        if (!context.title_options) offline(Item::OperatorMenu, "Full arcade service menu", Kind::Command);
+        break;
+    }
     }
     if (page_ != PcMenuPage::Main)
         add(Item::Back, "Back", Kind::Back, true, "", true);
@@ -337,6 +362,7 @@ PcMenuEvent PcMenu::handle(PcMenuAction action, const PcMenuContext& context) {
         case Item::Video: enter(PcMenuPage::Video); break;
         case Item::Audio: enter(PcMenuPage::Audio); break;
         case Item::Controls: enter(PcMenuPage::Controls); break;
+        case Item::Service: enter(PcMenuPage::Service); break;
         case Item::Connections: enter(PcMenuPage::Connections); break;
         case Item::Multiplayer: enter(PcMenuPage::Multiplayer); break;
         default: return {};

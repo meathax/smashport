@@ -185,14 +185,21 @@ bool parse_page(const std::string& body, Page& out) {
     page.generated = std::int64_t(generated);
     for (std::size_t i = 1; i < lines.size(); ++i) {
         const auto c = split(lines[i], '\t');
-        if (c.size() != 5 && c.size() != 6) return false;
+        if (c.size() != 5 && c.size() != 6 && c.size() != 9 && c.size() != 10) return false;
         Row row;
         std::uint64_t ts = 0;
         if (!to_int(c[0], row.rank) || !to_u64(c[1], row.score) || !to_u64(c[3], ts)) return false;
         row.name = c[2];
         row.ts = std::int64_t(ts);
         row.pid = c[4];
-        row.verified = c.size() == 6 && c[5] == "1";
+        row.verified = c.size() >= 6 && c[5] == "1";
+        if (c.size() >= 9) {
+            std::uint64_t id = 0;
+            if (to_u64(c[6], id)) row.replay_id = id;
+            if (!to_int(c[7], row.kills)) row.kills = -1;
+            if (!to_int(c[8], row.character)) row.character = -1;
+        }
+        if (c.size() == 10 && c[9] != "-") row.version = c[9];
         page.rows.push_back(std::move(row));
     }
     out = std::move(page);
@@ -293,6 +300,12 @@ void Client::stop() {
 
 std::string Client::pid() const { return pid_; }
 
+namespace {
+bool valid_settings(const std::string& s) {
+    return !s.empty() && s.size() <= 256 && s.find_first_not_of("0123456789.") == std::string::npos;
+}
+}  // namespace
+
 void Client::load_disk() {
     std::lock_guard<std::mutex> lock(mutex_);
     pending_.clear();
@@ -301,9 +314,11 @@ void Client::load_disk() {
         for (const auto& line : lines_of(text)) {
             const auto c = split(line, '\t');
             Pending p;
-            if ((c.size() == 3 || c.size() == 5) && valid_name(c[1]) && to_u64(c[2], p.score)) {
+            if ((c.size() == 3 || c.size() == 5 || c.size() == 7 || c.size() == 8) && valid_name(c[1]) && to_u64(c[2], p.score)) {
                 p.board = c[0]; p.name = c[1];
-                if (c.size() == 5 && c[3] != "-" && c[3].size() == 64) { p.replay = c[3]; p.sent = c[4] == "1"; }
+                if (c.size() >= 5 && c[3] != "-" && c[3].size() == 64) { p.replay = c[3]; p.sent = c[4] == "1"; }
+                if (c.size() >= 7 && (!to_int(c[5], p.kills) || !to_int(c[6], p.character))) p.kills = p.character = -1;
+                if (c.size() == 8 && valid_settings(c[7])) p.settings = c[7];
                 pending_.push_back(std::move(p));
             }
         }
@@ -315,7 +330,9 @@ void Client::save_pending_locked() const {
     std::string text;
     for (const auto& p : pending_)
         text += p.board + "\t" + p.name + "\t" + std::to_string(p.score) + "\t" + (p.replay.empty() ? "-" : p.replay) +
-                "\t" + (p.sent ? "1" : "0") + "\n";
+                "\t" + (p.sent ? "1" : "0") + "\t" + (p.kills >= 0 && p.character >= 0 ? std::to_string(p.kills) : "-") +
+                "\t" + (p.kills >= 0 && p.character >= 0 ? std::to_string(p.character) : "-") +
+                "\t" + (p.settings.empty() ? "-" : p.settings) + "\n";
     write_file(config_.data_dir + L"\\pending.txt", text);
 }
 
@@ -324,7 +341,8 @@ std::wstring Client::replay_file(const std::string& hash) const {
 }
 
 void Client::submit(const std::string& board, const std::string& name, std::uint64_t score,
-                    const std::vector<std::uint8_t>& replay) {
+                    const std::vector<std::uint8_t>& replay, int kills, int character,
+                    const std::string& settings) {
     if (!started_ || !valid_name(name) || score == 0) return;
     std::string hash;
     if (!replay.empty() && replay.size() <= (1u << 20)) {
@@ -336,7 +354,10 @@ void Client::submit(const std::string& board, const std::string& name, std::uint
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& p : pending_) if (p.board == board && p.name == name && p.score == score) return;
-        pending_.push_back({board, name, score, hash, false});
+        Pending p{board, name, score, hash, false};
+        if (kills >= 0 && character >= 0) { p.kills = kills; p.character = character; }
+        if (valid_settings(settings)) p.settings = settings;
+        pending_.push_back(std::move(p));
         save_pending_locked();
         retry_at_ = 0;
         backoff_ = 15;
@@ -390,6 +411,118 @@ void Client::request_rank(const std::string& board, const std::string& period, b
     wake_.notify_all();
 }
 
+void Client::request_replay(std::uint64_t replay_id) {
+    if (!configured() || replay_id == 0) return;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto& d = downloads_[replay_id];
+        d.used = ++download_clock_;
+        if (d.state == ReplayFetch::Loading || d.state == ReplayFetch::Ready) return;
+        d.state = ReplayFetch::Loading;
+        replay_jobs_.push_back(replay_id);
+        // Keep memory bounded: forget the least recently requested finished downloads.
+        while (downloads_.size() > 4) {
+            auto oldest = downloads_.end();
+            for (auto it = downloads_.begin(); it != downloads_.end(); ++it)
+                if (it->second.state != ReplayFetch::Loading && (oldest == downloads_.end() || it->second.used < oldest->second.used))
+                    oldest = it;
+            if (oldest == downloads_.end()) break;
+            downloads_.erase(oldest);
+        }
+    }
+    ++revision_;
+    wake_.notify_all();
+}
+
+ReplayFetch Client::replay(std::uint64_t replay_id, std::vector<std::uint8_t>* out) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = downloads_.find(replay_id);
+    if (it == downloads_.end()) return ReplayFetch::None;
+    if (out && it->second.state == ReplayFetch::Ready) *out = it->second.bytes;
+    return it->second.state;
+}
+
+// Downloaded replays are cached on disk: the server keeps one proof per score and never
+// changes it, so WATCH again (or after a restart, or offline) needs no network.
+namespace {
+constexpr std::size_t kMaxReplayDownload = 1u << 20;   // the upload limit; anything larger is refused
+constexpr int kReplayCacheFiles = 16;
+}  // namespace
+
+std::wstring Client::download_file(std::uint64_t replay_id) const {
+    return config_.data_dir + L"\\replays\\dl-" + std::to_wstring(replay_id) + L".bin";
+}
+
+// Keeps the newest kReplayCacheFiles downloads (by write time).
+void Client::prune_download_cache() const {
+    struct File { std::wstring path; ULONGLONG written = 0; };
+    std::vector<File> files;
+    WIN32_FIND_DATAW fd{};
+    const std::wstring dir = config_.data_dir + L"\\replays\\";
+    HANDLE h = FindFirstFileW((dir + L"dl-*.bin").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        files.push_back({dir + fd.cFileName, (ULONGLONG(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime});
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (files.size() <= std::size_t(kReplayCacheFiles)) return;
+    std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return a.written > b.written; });
+    for (std::size_t i = std::size_t(kReplayCacheFiles); i < files.size(); ++i) DeleteFileW(files[i].path.c_str());
+}
+
+void Client::forget_replay(std::uint64_t replay_id) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = downloads_.find(replay_id);
+        if (it != downloads_.end() && it->second.state != ReplayFetch::Loading) downloads_.erase(it);
+    }
+    DeleteFileW(download_file(replay_id).c_str());
+    ++revision_;
+}
+
+bool Client::has_cached_replay(std::uint64_t replay_id) const {
+    if (!started_ || replay_id == 0) return false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = downloads_.find(replay_id);
+        if (it != downloads_.end() && it->second.state == ReplayFetch::Ready) return true;
+    }
+    const DWORD attrs = GetFileAttributesW(download_file(replay_id).c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+void Client::download_replay(std::uint64_t replay_id) {
+    std::string body, etag;
+    int status = 0;
+    const auto cached = download_file(replay_id);
+    if (read_file(cached, body) && !body.empty() && body.size() <= kMaxReplayDownload) {
+        status = 200;
+    } else {
+        body.clear();
+        status = http(L"GET", "/v1/replay?id=" + std::to_string(replay_id), {}, {}, body, etag);
+        if (status == 200 && (body.empty() || body.size() > kMaxReplayDownload)) status = 0x7fff;   // refused, not offline
+        if (status == 200) {
+            CreateDirectoryW((config_.data_dir + L"\\replays").c_str(), nullptr);
+            if (write_file(cached, body)) prune_download_cache();
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = downloads_.find(replay_id);
+        if (it != downloads_.end()) {
+            if (status == 200) {
+                it->second.bytes.assign(body.begin(), body.end());
+                it->second.state = ReplayFetch::Ready;
+            } else {
+                it->second.state = ReplayFetch::Failed;
+            }
+        }
+        if (status <= 0) { offline_ = true; error_ = "OFFLINE"; }
+    }
+    ++revision_;
+}
+
 bool Client::page(const std::string& board, const std::string& period, int offset, Page& out,
                   std::int64_t* fetched_unix) const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -431,6 +564,14 @@ std::vector<Submitted> Client::take_submitted() {
 void Client::run() {
     std::unique_lock<std::mutex> lock(mutex_);
     while (!stop_) {
+        if (!replay_jobs_.empty()) {   // a replay the player is waiting for goes first
+            const auto id = replay_jobs_.front();
+            replay_jobs_.pop_front();
+            lock.unlock();
+            download_replay(id);
+            lock.lock();
+            continue;
+        }
         if (!jobs_.empty()) {
             const Job job = jobs_.front();
             jobs_.pop_front();
@@ -459,7 +600,7 @@ void Client::fetch(const Job& job) {
     std::string path = job.kind ? "/v1/rank?" : "/v1/top?";
     path += "g=" + form_escape(config_.game) + "&b=" + form_escape(job.board) + "&p=" + form_escape(job.period);
     if (job.kind) path += "&pid=" + pid_;
-    else path += "&o=" + std::to_string(job.offset) + "&n=" + std::to_string(config_.page_size) + "&ext=1";
+    else path += "&o=" + std::to_string(job.offset) + "&n=" + std::to_string(config_.page_size) + "&ext=3";
     std::string body, new_etag;
     const int status = http(L"GET", path, {}, etag, body, new_etag);
     {
@@ -493,8 +634,11 @@ void Client::flush() {
     }
     if (batch.empty()) { upload_replay(); return; }
     std::string body = "g=" + form_escape(config_.game) + "&id=" + install_id_ + "&v=" + form_escape(config_.version);
+    // Every e= carries an x= at the same position ("-" = unknown) so the server can pair them.
     for (const auto& p : batch)
-        body += "&e=" + form_escape(p.board + ":" + p.name + ":" + std::to_string(p.score));
+        body += "&e=" + form_escape(p.board + ":" + p.name + ":" + std::to_string(p.score)) + "&x=" +
+                (p.kills >= 0 && p.character >= 0 ? form_escape(std::to_string(p.kills) + ":" + std::to_string(p.character)) : "-") +
+                "&c=" + (p.settings.empty() ? "-" : p.settings);   // operator settings, paired like x=
     if (!config_.key.empty()) body += "&h=" + hmac_sha256_hex(config_.key, body);
     std::string reply, etag;
     const int status = http(L"POST", "/v1/submit", body, {}, reply, etag);
@@ -573,6 +717,11 @@ void Client::upload_replay() {
             bool shared = false;
             for (const auto& q : pending_) if (q.replay == item.replay) shared = true;
             if (!shared) DeleteFileW(replay_file(item.replay).c_str());
+            if (status == 200) {
+                // The server now exposes this score's replay_id; refresh this board next view.
+                for (auto& [k, c] : cache_)
+                    if (k.find("_" + item.board + "_") != std::string::npos) c.fetched = 0;
+            }
             save_pending_locked();
             backoff_ = 15;
             retry_at_ = 0;

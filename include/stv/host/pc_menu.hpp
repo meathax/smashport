@@ -38,7 +38,7 @@
 
 namespace stv::host {
 
-enum class PcMenuPage : std::uint8_t { Main, Video, Audio, Controls, Multiplayer, Enhance, Options, Connections, Game };
+enum class PcMenuPage : std::uint8_t { Main, Video, Audio, Controls, Multiplayer, Enhance, Options, Connections, Game, Service };
 enum class PcMenuAction : std::uint8_t { Up, Down, Left, Right, Accept, Back };
 enum class PcMenuRowKind : std::uint8_t { Submenu, Command, Adjustment, Back };
 
@@ -57,7 +57,17 @@ enum class PcMenuItem : std::uint8_t {
     SoundChannels, Reverb, StereoWidth, HiFiAudio, HiResAudio, KillTick,
     CombatFeedback, CameraShake, ZoomPunch, HitFlash, EdgeEffects, WeaponSignatures,
     ReduceShake, ReduceFlashing, ReduceMotion, FrameRate, WeaponVariants, VariantNotify, Crosshair,
-    ScorePopups, RoomClearShow, PrizeBursts, InstantReplay, UpdateCheck, Announcer, ItemNames, OutfitP1, OutfitP2, Game, Character, ButtonPrompts, Count
+    ScorePopups, RoomClearShow, PrizeBursts, InstantReplay, UpdateCheck, Announcer, ItemNames, OutfitP1, OutfitP2, Game, Character, ButtonPrompts,
+    // Options > Service: the original GAME ADJUSTMENT and CUSTOM PRICING rows,
+    // in service_adjust.hpp kAdjusts order (ServicePricing + index).
+    Service, ServicePricing, ServiceCounter, ServiceDifficulty, ServiceLives, ServiceAttractSound,
+    ServiceHighScoreReset, ServiceViolence, ServiceChute1, ServiceChute2, ServiceChute3, ServiceChute4,
+    ServiceUnitsCredit, ServiceUnitsBonus, ServiceMinUnits, ServiceStartCredits, ServiceContinueCredits,
+    ServiceCoinPageHelp, ServiceCreditFractions, ServiceCoinsPerDollar, ServiceFreePlay, ServiceMaxCredits,
+    MenuBackground,
+    ServiceFactoryReset,   // Options > Service top row: every adjustment back to retail factory
+    PostPrismaticWaves, PostHeatHaze, PostRadialBlur, PostBroadcastGlitch, PostHalationGrain, PostRoomGrade,
+    Count
 };
 
 constexpr std::size_t PcMenuItemCount = static_cast<std::size_t>(PcMenuItem::Count);
@@ -76,6 +86,7 @@ struct PcMenuContext {
     bool reduce_flashing = false;
     bool reduce_motion = false;
     bool development_profile_chooser = false;  // false for the fixed 16:9 player build
+    bool service_ready = true;   // the game has initialised its operator adjustments
     std::array<bool, PcMenuItemCount> available{};
 
     PcMenuContext();

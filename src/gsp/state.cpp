@@ -17,7 +17,16 @@ constexpr char kMagic[8] = {'S', 'T', 'V', 'M', 'S', '0', '0', '3'};   // 003: o
 constexpr char kVariantTag[4] = {'V', 'A', 'R', '1'};
 // Optional enhanced trailer: Widescreen scoring owner (Machine::EnhancedScore, non-empty only).
 constexpr char kSkillTag[4] = {'S', 'K', 'L', '1'};
+// Optional enhanced trailer: Widescreen deployable turrets (TurretState, non-empty only).
+constexpr char kTurretTag[4] = {'T', 'U', 'R', '1'};
+// Optional enhanced trailer: Widescreen local AI companions (CompanionState, non-empty only).
+constexpr char kCompanionTag[4] = {'C', 'M', 'P', '1'};
+// Optional enhanced trailer: Widescreen combat wave director (CombatWaveState, non-empty only).
+constexpr char kCombatWaveTag[4] = {'C', 'W', 'V', '1'};
 static_assert(std::is_trivially_copyable_v<VariantState>);
+static_assert(std::is_trivially_copyable_v<TurretState>);
+static_assert(std::is_trivially_copyable_v<CompanionState>);
+static_assert(std::is_trivially_copyable_v<Machine::CombatWaveState>);
 
 struct SizeCalc {
     std::size_t n = 0;
@@ -128,6 +137,9 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         sz.pod(aim_inputs); sz.pod(shot_aim); sz.pod(shot_muzzles); sz.pod(move_inputs);
         if (variant_mode || !variant_state_empty()) { sz.raw(kVariantTag, sizeof kVariantTag); sz.pod(variants); }
         if (!skill.empty()) { sz.raw(kSkillTag, sizeof kSkillTag); sz.pod(skill); }
+        if (!turrets.empty()) { sz.raw(kTurretTag, sizeof kTurretTag); sz.pod(turrets); }
+        if (!companions.empty()) { sz.raw(kCompanionTag, sizeof kCompanionTag); sz.pod(companions); }
+        if (!combat_wave.empty()) { sz.raw(kCombatWaveTag, sizeof kCombatWaveTag); sz.pod(combat_wave); }
     }
     out.reserve(sz.n);
     Out o{out};
@@ -140,6 +152,9 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         // Variants off and never used: the snapshot keeps its previous layout.
         if (variant_mode || !variant_state_empty()) { o.raw(kVariantTag, sizeof kVariantTag); o.pod(variants); }
         if (!skill.empty()) { o.raw(kSkillTag, sizeof kSkillTag); o.pod(skill); }
+        if (!turrets.empty()) { o.raw(kTurretTag, sizeof kTurretTag); o.pod(turrets); }
+        if (!companions.empty()) { o.raw(kCompanionTag, sizeof kCompanionTag); o.pod(companions); }
+        if (!combat_wave.empty()) { o.raw(kCombatWaveTag, sizeof kCombatWaveTag); o.pod(combat_wave); }
     }
 }
 
@@ -203,6 +218,21 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 chk.at += sizeof kSkillTag;
                 chk.skip(sizeof(skill));
             }
+            if (chk.ok && in.size() - chk.at >= sizeof kTurretTag + sizeof(turrets) &&
+                std::memcmp(in.data() + chk.at, kTurretTag, sizeof kTurretTag) == 0) {
+                chk.at += sizeof kTurretTag;
+                chk.skip(sizeof(turrets));
+            }
+            if (chk.ok && in.size() - chk.at >= sizeof kCompanionTag + sizeof(companions) &&
+                std::memcmp(in.data() + chk.at, kCompanionTag, sizeof kCompanionTag) == 0) {
+                chk.at += sizeof kCompanionTag;
+                chk.skip(sizeof(companions));
+            }
+            if (chk.ok && in.size() - chk.at >= sizeof kCombatWaveTag + sizeof(combat_wave) &&
+                std::memcmp(in.data() + chk.at, kCombatWaveTag, sizeof kCombatWaveTag) == 0) {
+                chk.at += sizeof kCombatWaveTag;
+                chk.skip(sizeof(combat_wave));
+            }
             if (chk.ok && in.size() - chk.at == 24) chk.at += 24;
         }
         if (!chk.ok || chk.at != in.size()) return false;
@@ -213,8 +243,14 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         // in a frame that already holds the slow path's Machine (stack overflow).
         static const VariantState kNoVariants{};
         static const EnhancedScore kNoSkill{};
+        static const TurretState kNoTurrets{};
+        static const CompanionState kNoCompanions{};
+        static const CombatWaveState kNoCombatWave{};
         variants = kNoVariants;
         skill = kNoSkill;
+        turrets = kNoTurrets;
+        companions = kNoCompanions;
+        combat_wave = kNoCombatWave;
         if (enhanced && i.at < in.size()) {
             i.pod(aim_inputs); i.pod(shot_aim);
             if (i.at < in.size()) i.pod(shot_muzzles);
@@ -228,6 +264,21 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 std::memcmp(in.data() + i.at, kSkillTag, sizeof kSkillTag) == 0) {
                 i.at += sizeof kSkillTag;
                 i.pod(skill);
+            }
+            if (i.ok && in.size() - i.at >= sizeof kTurretTag + sizeof(turrets) &&
+                std::memcmp(in.data() + i.at, kTurretTag, sizeof kTurretTag) == 0) {
+                i.at += sizeof kTurretTag;
+                i.pod(turrets);
+            }
+            if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof(companions) &&
+                std::memcmp(in.data() + i.at, kCompanionTag, sizeof kCompanionTag) == 0) {
+                i.at += sizeof kCompanionTag;
+                i.pod(companions);
+            }
+            if (i.ok && in.size() - i.at >= sizeof kCombatWaveTag + sizeof(combat_wave) &&
+                std::memcmp(in.data() + i.at, kCombatWaveTag, sizeof kCombatWaveTag) == 0) {
+                i.at += sizeof kCombatWaveTag;
+                i.pod(combat_wave);
             }
         }
         ++palette_epoch;
@@ -264,6 +315,21 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.at += sizeof kSkillTag;
                 i.pod(staged.skill);
             }
+            if (i.ok && in.size() - i.at >= sizeof kTurretTag + sizeof staged.turrets &&
+                std::memcmp(in.data() + i.at, kTurretTag, sizeof kTurretTag) == 0) {
+                i.at += sizeof kTurretTag;
+                i.pod(staged.turrets);
+            }
+            if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof staged.companions &&
+                std::memcmp(in.data() + i.at, kCompanionTag, sizeof kCompanionTag) == 0) {
+                i.at += sizeof kCompanionTag;
+                i.pod(staged.companions);
+            }
+            if (i.ok && in.size() - i.at >= sizeof kCombatWaveTag + sizeof staged.combat_wave &&
+                std::memcmp(in.data() + i.at, kCombatWaveTag, sizeof kCombatWaveTag) == 0) {
+                i.at += sizeof kCombatWaveTag;
+                i.pod(staged.combat_wave);
+            }
             // Older widescreen snapshots appended two 12-byte movement records.
             if (i.ok && in.size() - i.at == 24) i.at += 24;
         }
@@ -295,21 +361,26 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         aim_inputs=staged.aim_inputs; shot_aim=staged.shot_aim; shot_muzzles=staged.shot_muzzles;
         variants=staged.variants;
         skill=staged.skill;
+        turrets=staged.turrets;
+        companions=staged.companions;
+        combat_wave=staged.combat_wave;
         ++palette_epoch;
         sprite_coverage.swap(staged.sprite_coverage);
         display_queue_coverage.swap(staged.display_queue_coverage);
         display_queue_torso.swap(staged.display_queue_torso);
+        display_queue_depth.swap(staged.display_queue_depth);
         presentation_frame.swap(staged.presentation_frame);
         shadow_underlay.swap(staged.shadow_underlay);
         presentation_without_blobs.swap(staged.presentation_without_blobs);
-        vram_tag.swap(staged.vram_tag); vram_back.swap(staged.vram_back);
-        presentation_tag.swap(staged.presentation_tag); presentation_back.swap(staged.presentation_back);
+        vram_tag.swap(staged.vram_tag); vram_back.swap(staged.vram_back); vram_depth.swap(staged.vram_depth);
+        presentation_tag.swap(staged.presentation_tag); presentation_back.swap(staged.presentation_back); presentation_depth.swap(staged.presentation_depth);
         muzzle_markers.clear(); visible_muzzles.clear();
         vanish_fx.clear(); vanish_now.clear();
         icon_capture_ok.clear();
         clear_motion_layer();
         pc = next_pc;
         run_until_cycle = ~0ull;
+        update_crowd();
         return true;
     } catch (const std::bad_alloc&) {
         return false;

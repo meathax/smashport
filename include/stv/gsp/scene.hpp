@@ -71,6 +71,15 @@ inline bool enhanced_combat(const Machine& m) {
     return m.enhanced && game_scene_state(m) == 0x10 && !fixed_page_background(scene_background(m));
 }
 
+// A Widescreen live arena holding a crowd of retail enemies (Machine::update_crowd, >=44 live
+// enemies, once per frame). Only then do the ordinary enemies, shots, pickups and list walks
+// run at the discounted cycle cost, so normal cleared-room entrances (<44 enemies) and light
+// rooms keep the timing they always had while 100+ enemy crowds stay 60 FPS across transitions
+// and Continue screens too.
+inline bool enhanced_crowd(const Machine& m) {
+    return m.crowd && enhanced_scene(m);
+}
+
 // The widened TV studio owns contestants placed and scripted while a native
 // page (the bonus tally) is still on screen. Attract mode and diagnostics keep
 // their native studio; reference_l8 is never affected.
@@ -139,6 +148,30 @@ inline void close_orphan_buyin_window(Machine& m) {
 // the width belonging to the completed image, not a newer simulation state.
 inline u32 scene_view_width(const Machine& m) {
     return L8_NATIVE_VIEW_WIDTH + m.frame_vis_extra;
+}
+
+// True while the end-of-circuit bonus results rack-up is on screen and CTP
+// (WAVES.ASM:1369, L8 FFE7DFC0) is waiting for CANT2 to clear. Works in both
+// Widescreen 16:9 and Classic 4:3; read-only RAM inspection.
+inline bool in_bonus_results_screen(const Machine& m) {
+    if (game_scene_state(m) != 0x18u) return false;
+    constexpr u32 kCant2 = 0x010eb608u;
+    const u32 cant2 = (m.ram[(kCant2 - 0x01000000u) >> 4] >> (kCant2 & 15u)) & 0xffu;
+    if (!cant2) return false;
+    const u16 status = m.ram[(0x010ee600u - 0x01000000u) >> 4];
+    if ((status & 3u) == 0) return false;
+    auto rl = [&](u32 a) -> u32 {
+        const u32 i = (a - 0x01000000u) >> 4;
+        return u32(m.ram[i]) | (u32(m.ram[i + 1]) << 16);
+    };
+    constexpr u32 kProcBase = 0x01086790u, kProcStride = 0x5a0u, kProcSlots = 240u;
+    for (u32 p = rl(0x01000000u), guard = 0; p && guard < kProcSlots; ++guard, p = rl(p)) {
+        if (p < kProcBase) return false;
+        const u32 off = p - kProcBase;
+        if (off >= kProcSlots * kProcStride || (off % kProcStride) != 0) return false;
+        if (rl(p + 0xe0u) == 0xffe7dfc0u) return true;
+    }
+    return false;
 }
 
 } // namespace stv::gsp

@@ -44,6 +44,17 @@ public:
         }
         return true;
     }
+    // Native pixel width of plain text (no prompt tokens) in the 9- or 16-high bank.
+    int text_width(const char* text, bool large) const {
+        int width=0;
+        for(const char* p=text; p && *p; ++p) {
+            char c=*p;
+            if(c>='a' && c<='z') c=char(c-'a'+'A');
+            if(c<32 || c>125) c='?';
+            width+=c==' '?5:banks_[large][c-33].width+1;
+        }
+        return width;
+    }
     void draw(HDC dc, RECT rect, std::string text, bool large, COLORREF ink, COLORREF paper,
               UINT align=DT_LEFT) const {
         if(text.empty() || rect.right<=rect.left || rect.bottom<=rect.top) return;
@@ -149,25 +160,28 @@ inline ArcadeTitleLayout arcade_title_layout(int client_width, int client_height
 struct MainMenuEntry { const char* label; BoardIcon icon; const char* pitch; };
 // Selection 0 is the game-mode card; rows 1..kMainMenuRows are the entries below.
 // QUICK JOIN is greyed and skipped while no joinable public game is detected.
-inline constexpr int kMainMenuRows = 9;
-inline constexpr int kRowStart = 1, kRowCharacter = 2, kRowMultiplayer = 3, kQuickJoinRow = 4, kRowOptions = 5,
-                     kRowLeaderboards = 6, kRowAchievements = 7, kRowCompendium = 8, kRowExit = 9;
+inline constexpr int kMainMenuRows = 11;
+inline constexpr int kRowStart = 1, kRowCharacter = 2, kRowCompanions = 3, kRowMultiplayer = 4, kQuickJoinRow = 5,
+                     kRowOptions = 6, kRowLeaderboards = 7, kRowAchievements = 8, kRowCompendium = 9,
+                     kRowEncyclopedia = 10, kRowExit = 11;
 inline constexpr MainMenuEntry kMainMenu[kMainMenuRows] = {
     {"START", BoardIcon::Play, "STEP INTO THE ARENA"},
     {"CHARACTER", BoardIcon::Head, "PICK YOUR CONTESTANT AND STYLE"},
+    {"COMPANIONS", BoardIcon::Companions, "UP TO 2 AI BODYGUARDS (LOCAL WIDESCREEN)"},
     {"MULTIPLAYER", BoardIcon::People, "ONLINE ROOMS, LAN AND LOCAL CO-OP"},
     {"QUICK JOIN", BoardIcon::Antenna, "JOIN THE FASTEST OPEN GAME NOW"},
     {"OPTIONS", BoardIcon::Gear, "GAME, VIDEO, AUDIO AND CONTROLS"},
-    {"GLOBAL LEADERBOARDS", BoardIcon::Trophy, "WORLD RANKINGS FOR BOTH MODES"},
+    {"LEADERBOARDS", BoardIcon::Trophy, "WORLD RANKINGS FOR BOTH MODES"},
     {"ACHIEVEMENTS", BoardIcon::Star, "YOUR HALL OF FAME"},
     {"COMPENDIUM", BoardIcon::Book, "EVERY PRIZE ON THE WALL"},
+    {"ENCYCLOPEDIA", BoardIcon::Encyclopedia, "EVERY ENEMY AND BOSS ON FILE"},
     {"EXIT", BoardIcon::Door, "LEAVE THE STUDIO"}};
 
 // Shared body of both main-menu styles, drawn into the panel (x, y, w, h). paper is the panel
 // face (dark board, or the translucent glass key over the live arena).
 inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int w, int h, int selection, bool enhanced,
                            unsigned long long ms, COLORREF paper, const char* title, bool pitch_line,
-                           bool quick_join = false) {
+                           bool quick_join = false, int active_companions = 0) {
     auto fill = [&](int l, int t, int r, int b, COLORREF c) {
         RECT box{l, t, r, b}; SetDCBrushColor(dc, c); FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
@@ -179,48 +193,107 @@ inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int
     fill(x, y, x + w, y + unit, steel); fill(x, y + h - unit, x + w, y + h, steel);
     fill(x, y, x + unit, y + h, steel); fill(x + w - unit, y, x + w, y + h, steel);
     // Marquee header with chasing bulbs.
-    const int pad = w / 16, head = h * 13 / 100;
-    fill(x + unit, y + unit, x + w - unit, y + head, red);
-    fill(x + unit, y + head, x + w - unit, y + head + unit, gold);
-    const int bulb = std::max(2, head / 11), step = bulb * 3, chase = int(ms / 110);
-    for (int i = 0, bx = x + 2 * unit + bulb; bx < x + w - 2 * unit - bulb; ++i, bx += step) {
-        fill(bx, y + unit + bulb / 2, bx + bulb, y + unit + bulb / 2 + bulb, (i + chase) % 3 == 0 ? bulb_on : bulb_off);
-        fill(bx, y + head - bulb - bulb / 2, bx + bulb, y + head - bulb / 2, (i + chase + 1) % 3 == 0 ? bulb_on : bulb_off);
+    // An empty title drops the marquee (the scene menu sits under the poster's own logo).
+    const bool marquee = title && *title;
+    const int pad = w / 16, head = marquee ? h * 13 / 100 : 0;
+    if (marquee) {
+        fill(x + unit, y + unit, x + w - unit, y + head, red);
+        fill(x + unit, y + head, x + w - unit, y + head + unit, gold);
+        const int bulb = std::max(2, head / 11), step = bulb * 3, chase = int(ms / 110);
+        for (int i = 0, bx = x + 2 * unit + bulb; bx < x + w - 2 * unit - bulb; ++i, bx += step) {
+            fill(bx, y + unit + bulb / 2, bx + bulb, y + unit + bulb / 2 + bulb, (i + chase) % 3 == 0 ? bulb_on : bulb_off);
+            fill(bx, y + head - bulb - bulb / 2, bx + bulb, y + head - bulb / 2, (i + chase + 1) % 3 == 0 ? bulb_on : bulb_off);
+        }
+        font.draw(dc, {x + pad, y + head * 3 / 10, x + w - pad, y + head * 7 / 10}, title, true, gold, red, DT_CENTER);
     }
-    font.draw(dc, {x + pad, y + head * 3 / 10, x + w - pad, y + head * 7 / 10}, title, true, gold, red, DT_CENTER);
     const bool blink = (ms / 450) & 1;
-    // Game mode selector: a card with the monitor icon and the mode between arrows.
-    const int top = y + head + h * 3 / 100, mode_h = h * 15 / 100;
+    // Game mode selector: a small caption over a framed well that holds the
+    // mode on two lines (kind over format) between a pair of chevrons.
+    const int top = y + head + h * 3 / 100, cap_h = std::max(9, h * 3 / 100);
     const bool mode_on = selection == 0;
-    const COLORREF mpaper = mode_on ? (blink ? hot : red) : paper;
-    if (mode_on) { fill(x + unit, top, x + w - unit, top + mode_h, mpaper); fill(x + unit, top, x + 4 * unit, top + mode_h, gold); }
-    const int msz = std::max(9, (mode_h * 6 / 10) / 9 * 9);
-    draw_board_icon(dc, BoardIcon::Monitor, x + pad, top + (mode_h - msz) / 2, msz, mode_on ? gold : steel, mode_on ? RGB(255, 240, 180) : cyan);
-    const int ml = x + pad + msz + pad / 2;
-    font.draw(dc, {ml, top + unit * 2, x + w - pad, top + mode_h * 2 / 5}, "GAME MODE", false, mode_on ? RGB(255, 190, 170) : steel, mpaper);
-    font.draw(dc, {ml, top + mode_h / 2, x + w - pad, top + mode_h - unit * 2},
-              std::string("< ") + game_mode_label(enhanced) + " >", true, gold, mpaper);
+    const int csz = std::max(9, (cap_h * 12 / 10) / 9 * 9);
+    draw_board_icon(dc, BoardIcon::Monitor, x + pad, top + (cap_h - csz) / 2, csz, mode_on ? gold : steel, mode_on ? RGB(255, 240, 180) : cyan);
+    font.draw(dc, {x + pad + csz + pad / 2, top, x + w - pad, top + cap_h}, "GAME MODE", false, mode_on ? gold : cyan, paper);
+    const int box_t = top + cap_h + h * 15 / 1000, box_h = h * 10 / 100, box_b = box_t + box_h;
+    const int box_l = x + pad, box_r = x + w - pad;
+    const COLORREF well = mode_on ? (blink ? hot : red) : RGB(9, 21, 30);
+    fill(box_l, box_t, box_r, box_b, mode_on ? gold : steel);
+    fill(box_l + unit, box_t + unit, box_r - unit, box_b - unit, well);
+    {
+        const int a = std::max(3, box_h / 6), cy = box_t + box_h / 2, dot = std::max(unit, 2);
+        const COLORREF arrow = mode_on ? gold : steel;
+        const int lx = box_l + unit + pad / 2, rx = box_r - unit - pad / 2;
+        for (int k = 0; k < a; ++k) {
+            fill(lx + a - k, cy - a + k, lx + a - k + dot, cy - a + k + dot, arrow); fill(lx + a - k, cy + a - k, lx + a - k + dot, cy + a - k + dot, arrow);
+            fill(rx - a + k - dot, cy - a + k, rx - a + k, cy - a + k + dot, arrow); fill(rx - a + k - dot, cy + a - k, rx - a + k, cy + a - k + dot, arrow);
+        }
+        const std::string label = game_mode_label(enhanced);
+        const auto cut = label.find(' ');
+        const int tl = lx + a + dot + pad / 2, tr = rx - a - dot - pad / 2;
+        font.draw(dc, {tl, box_t + box_h * 14 / 100, tr, box_t + box_h * 36 / 100}, label.substr(0, cut), false,
+                  mode_on ? RGB(255, 190, 170) : cyan, well, DT_CENTER);
+        font.draw(dc, {tl, box_t + box_h * 46 / 100, tr, box_t + box_h * 86 / 100},
+                  cut == std::string::npos ? label : label.substr(cut + 1), true, gold, well, DT_CENTER);
+    }
+    const int rule = box_b + h * 2 / 100;
+    fill(x + pad, rule, x + w - pad, rule + std::max(1, unit / 2), RGB(40, 74, 78));
     // Actions: icon + label plates.
     const int foot = h * 8 / 100, pitch = pitch_line ? h * 6 / 100 : 0;
-    const int first = top + mode_h + h * 2 / 100, avail = y + h - foot - pitch - unit * 2 - first;
+    const int first = rule + h * 15 / 1000, avail = y + h - foot - pitch - unit * 2 - first;
     const int row = avail / kMainMenuRows;
     const int isz = std::max(9, (row * 6 / 10) / 9 * 9);
     const COLORREF dim = RGB(70, 84, 88);
+    // Every label is drawn at one size: the longest one sets the scale, so no
+    // row looks squeezed next to its neighbours.
+    const int label_l = x + pad + isz + pad / 2, chev = std::max(3, row / 6);
+    int label_max = 1;
+    for (const auto& e : kMainMenu) label_max = std::max(label_max, font.text_width(e.label, true));
+    const int lab_h = std::max(1, std::min(row * 52 / 100, (x + w - pad - 2 * chev - pad / 3 - label_l) * 16 / label_max));
     for (int i = 0; i < kMainMenuRows; ++i) {
         const int t = first + i * row;
         const bool live = i + 1 != kQuickJoinRow || quick_join;
         const bool on = selection == i + 1;
         const COLORREF plate = on ? (blink ? hot : red) : paper;
-        if (on) {
-            fill(x + unit, t, x + w - unit, t + row - unit, plate);
-            fill(x + unit, t, x + 4 * unit, t + row - unit, gold);
+        // A joinable online game turns QUICK JOIN into a live studio feed: a
+        // glowing plate, flashing edge and an ON AIR pill so nobody misses it.
+        const bool feed = i + 1 == kQuickJoinRow && quick_join;
+        const bool lit = ((ms / 400) & 1) == 0;
+        const COLORREF row_plate = !on && feed ? RGB(70, 12, 14) : plate;
+        if (on || feed) {
+            fill(x + unit, t, x + w - unit, t + row - unit, row_plate);
+            fill(x + unit, t, x + 4 * unit, t + row - unit, feed && !on && !lit ? RGB(228, 32, 30) : gold);
         }
-        draw_board_icon(dc, kMainMenu[i].icon, x + pad, t + (row - unit - isz) / 2, isz, on ? gold : live ? steel : dim,
-                        on ? RGB(255, 240, 180) : live ? cyan : dim);
-        font.draw(dc, {x + pad + isz + pad / 2, t + row / 5, x + w - pad, t + row * 4 / 5}, kMainMenu[i].label, true,
-                  on ? gold : live ? white : dim, plate);
+        int label_right = x + w - pad;
+        if (feed) {
+            const int a = std::max(3, row / 6), ph = row * 58 / 100, pw = ph * 3;
+            const int pr = x + w - pad - (on ? 2 * a + pad / 2 : 0), pl = pr - pw, pt = t + (row - unit - ph) / 2;
+            const COLORREF pill = lit ? RGB(228, 32, 30) : RGB(84, 14, 16);
+            fill(pl - unit, pt - unit, pr + unit, pt + ph + unit, lit ? gold : RGB(120, 60, 30));
+            fill(pl, pt, pr, pt + ph, pill);
+            const int dot = std::max(2, ph / 4);
+            fill(pl + ph / 4, pt + (ph - dot) / 2, pl + ph / 4 + dot, pt + (ph + dot) / 2, lit ? RGB(255, 246, 220) : RGB(130, 40, 40));
+            font.draw(dc, {pl + ph / 4 + dot + ph / 5, pt + ph / 5, pr - ph / 5, pt + ph * 4 / 5}, "ON AIR", true,
+                      lit ? RGB(255, 244, 220) : RGB(160, 70, 66), pill, DT_CENTER);
+            label_right = pl - pad / 2;
+        } else if (i + 1 == kRowCompanions && active_companions > 0) {
+            const int a = std::max(3, row / 6), ph = row * 58 / 100, pw = ph * 3;
+            const int pr = x + w - pad - (on ? 2 * a + pad / 2 : 0), pl = pr - pw, pt = t + (row - unit - ph) / 2;
+            const COLORREF pill = enhanced ? RGB(22, 92, 54) : RGB(68, 56, 32);
+            const COLORREF rim = enhanced ? RGB(92, 238, 136) : RGB(180, 150, 80);
+            fill(pl - unit, pt - unit, pr + unit, pt + ph + unit, rim);
+            fill(pl, pt, pr, pt + ph, pill);
+            const std::string tag = enhanced ? (std::to_string(active_companions) + "/2 ON") : "16:9";
+            font.draw(dc, {pl + ph / 5, pt + ph / 5, pr - ph / 5, pt + ph * 4 / 5}, tag, false,
+                      enhanced ? RGB(230, 255, 236) : RGB(220, 200, 140), pill, DT_CENTER);
+            label_right = pl - pad / 2;
+        }
+        draw_board_icon(dc, kMainMenu[i].icon, x + pad, t + (row - unit - isz) / 2, isz, on || feed ? gold : live ? steel : dim,
+                        on || feed ? RGB(255, 240, 180) : live ? cyan : dim);
+        const int lt = t + (row - unit - lab_h) / 2;
+        font.draw(dc, {label_l, lt, label_right, lt + lab_h}, kMainMenu[i].label, true,
+                  on || feed ? gold : live ? white : dim, row_plate);
         if (on) {   // chevron at the right edge
-            const int cx = x + w - pad, cy = t + (row - unit) / 2, a = std::max(3, row / 6);
+            const int cx = x + w - pad, cy = t + (row - unit) / 2, a = chev;
             for (int k = 0; k < a; ++k) { fill(cx - a + k, cy - a + k, cx - a + k + unit, cy - a + k + unit, gold); fill(cx - a + k, cy + a - k, cx - a + k + unit, cy + a - k + unit, gold); }
         }
     }
@@ -230,99 +303,136 @@ inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int
                   : kMainMenu[std::clamp(selection - 1, 0, kMainMenuRows - 1)].pitch, false, cyan, paper, DT_CENTER);
     fill(x + unit, y + h - foot, x + w - unit, y + h - unit, ink);
     fill(x + unit, y + h - foot, x + w - unit, y + h - foot + unit, gold);
-    font.draw(dc, {x + pad, y + h - foot + foot / 5, x + w - pad, y + h - foot / 5}, selection == 0 ? "{LR} CHANGE MODE   {UD} MOVE" : "{UD} MOVE   {A} SELECT",
+    font.draw(dc, {x + pad, y + h - foot + foot * 3 / 10, x + w - pad, y + h - foot * 3 / 10}, selection == 0 ? "{LR} CHANGE MODE   {UD} MOVE" : "{UD} MOVE   {A} SELECT",
               false, white, ink, DT_CENTER);
 }
 
 inline void arcade_title_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& font,int selection,bool enhanced,unsigned long long ms=0,
-                                  bool quick_join=false) {
+                                  bool quick_join=false,int active_companions=0) {
     const auto layout=arcade_title_layout(cw,ch);
     const int x=layout.controls.left,w=layout.controls.right-layout.controls.left;
     const int h=layout.controls.bottom-layout.controls.top,y=layout.controls.top;
     const int unit=std::max(1,h/130);
     RECT shadow{x+3*unit,y+3*unit,x+w+3*unit,y+h+3*unit};
     SetDCBrushColor(dc,RGB(4,8,12));FillRect(dc,&shadow,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    main_menu_body(dc,font,x,y,w,h,selection,enhanced,ms,RGB(9,21,30),"MAIN MENU",true,quick_join);
+    main_menu_body(dc,font,x,y,w,h,selection,enhanced,ms,RGB(9,21,30),"MAIN MENU",true,quick_join,active_companions);
 }
 
 // GPU live-arena main menu. RGB(255,0,255) is a transparent overlay key and
 // RGB(255,0,128) a translucent dark glass key (resident_display.hlsl overlayPS).
 constexpr COLORREF kOverlayClear=RGB(255,0,255), kOverlayGlass=RGB(255,0,128);
 inline RECT arcade_scene_panel(int cw,int ch) {
-    // A compact card in the bottom-left corner: the booth behind it is the show.
-    // Sized from the client height so the ROM lettering stays readable (about
-    // 1.2x the native 16-pixel font at 1080 lines) while covering little of it.
+    // A column down the left side over the 16:9 poster's empty blue wall
+    // (left ~27%): the arena, logo and host stay clear. Top to bottom it is
+    // the ON AIR strip, the menu card, then the online box (arcade_online_badge)
+    // in the space reserved under it. The top 7% stays free for the update
+    // banner. Width is 46% of the client height, at most 26% of its width.
     const int margin=std::max(10,ch/36);
-    const int h=std::clamp(ch*32/100,std::min(190,ch-2*margin),std::max(1,ch-2*margin));
-    const int w=std::clamp(h*95/100,std::min(200,cw-2*margin),std::max(1,cw-2*margin));
-    return {margin,ch-margin-h,margin+w,ch-margin};
+    const int w=std::clamp(std::min(ch*46/100,cw*26/100),std::min(200,cw-2*margin),std::max(1,cw-2*margin));
+    const int top=ch*7/100, below=std::max(14,ch/22)*3+std::max(8,ch/60);
+    const int h=std::max(std::min(240,ch-top-margin),ch-margin-below-top);
+    return {margin,top,margin+w,top+h};
 }
 inline void arcade_scene_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& font,int selection,bool enhanced,
-                                  unsigned long long ms,bool quick_join=false) {
+                                  unsigned long long ms,bool quick_join=false,int active_companions=0) {
     const RECT panel=arcade_scene_panel(cw,ch);
     const int x=panel.left,y=panel.top,w=panel.right-panel.left,h=panel.bottom-panel.top;
-    const int unit=std::max(1,h/240);
     auto fill=[&](int l,int t,int r,int b,COLORREF c) {
         RECT box{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
-    const COLORREF red=RGB(127,26,28), gold=RGB(255,212,78), glass=kOverlayGlass;
-    main_menu_body(dc,font,x,y,w,h,selection,enhanced,ms,glass,"SMASH T.V.",false,quick_join);
-    // broadcast bug: blinking ON AIR light, top right
-    const int bh=std::max(14,ch/22),bw=bh*4,bx=cw-std::max(12,cw/28)-bw,by=ch*8/100;
-    fill(bx,by,bx+bw,by+bh,red);
-    if((ms/600)%2==0)fill(bx+bh/4,by+bh/3,bx+bh/4+bh/3,by+bh/3+bh/3,RGB(255,236,200));
-    font.draw(dc,{bx+bh*3/4,by+bh/5,bx+bw-bh/5,by+bh*4/5},"ON AIR",true,gold,red,DT_CENTER);
-    font.draw(dc,{bx-bw/2,by+bh+unit*3,bx+bw,by+bh+bh*3/5},"ARENA CAM 1",false,RGB(221,235,233),glass,DT_RIGHT);
+    const COLORREF steel=RGB(84,159,158), red=RGB(127,26,28), gold=RGB(255,212,78), glass=kOverlayGlass;
+    // Broadcast strip capping the card: blinking ON AIR lamp left, camera tag right.
+    const int strip=std::clamp(ch/24,14,std::max(14,h/6)), unit=std::max(1,(h-strip)/200), pad=w/16;
+    fill(x,y,x+w,y+strip,steel);
+    fill(x+unit,y+unit,x+w-unit,y+strip,red);
+    const int dot=strip/3;
+    if((ms/600)%2==0)fill(x+pad,y+(strip-dot)/2,x+pad+dot,y+(strip+dot)/2,RGB(255,236,200));
+    font.draw(dc,{x+pad+dot*2,y+strip/4,x+w/2,y+strip*3/4},"ON AIR",true,gold,red,DT_LEFT);
+    font.draw(dc,{x+w/2,y+strip*32/100,x+w-pad,y+strip*68/100},"ARENA CAM 1",false,RGB(255,236,200),red,DT_RIGHT);
+    main_menu_body(dc,font,x,y+strip,w,h-strip,selection,enhanced,ms,glass,"",false,quick_join,active_companions);
+    fill(x+unit,y+strip,x+w-unit,y+strip+unit,gold);
 }
-// Online "now showing" board under the ON AIR bug: live shows, open seats and a
-// call to join. Small and right-aligned so the booth stays the picture. Off
-// (no online service in this build) draws nothing; offline is one quiet card.
+// Online "now showing" box, directly under the menu card at the same width
+// (arcade_scene_panel reserves the space): games online, how many can be joined, and a loud call to QUICK JOIN
+// whenever one can. A newly joinable game fires a short strobe (calm mode keeps
+// it to the slow pulse). Off (no online service in this build) draws nothing.
+// census.open counts joinable games (a lobby with a free seat for this build).
 inline void arcade_online_badge(HDC dc,int cw,int ch,const ArcadeMenuFont& font,const net::OnlineCensus& census,
-                                unsigned long long ms) {
+                                unsigned long long ms,bool calm=false) {
     using S=net::OnlineCensus::State;
     if(census.state==S::Off) return;
     auto fill=[&](int l,int t,int r,int b,COLORREF c) {
         RECT box{l,t,r,b};SetDCBrushColor(dc,c);FillRect(dc,&box,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
-    const COLORREF steel=RGB(84,159,158), red=RGB(127,26,28), gold=RGB(255,212,78), glass=kOverlayGlass;
-    const COLORREF white=RGB(221,235,233), dim=RGB(60,92,92);
-    const int bh=std::max(14,ch/22),bw=bh*4,right=cw-std::max(12,cw/28),by=ch*8/100;
-    const int w=bh*5, x=right-w, y=by+bh*2, unit=std::max(1,bh/14);
+    const COLORREF steel=RGB(84,159,158), red=RGB(127,26,28), hotred=RGB(228,32,30), gold=RGB(255,212,78), glass=kOverlayGlass;
+    const COLORREF white=RGB(221,235,233), dim=RGB(60,92,92), cream=RGB(255,246,220);
     const bool live=census.state==S::Live, offline=census.state==S::Offline;
-    const int head=bh*7/10, h=live?bh*27/10:bh*17/10;
-    (void)bw;
+    const bool ready=live&&census.open>0;
+    // Arrival strobe: a joinable game just appeared.
+    static int last_open=0; static unsigned long long burst_until=0;
+    if(live){ if(census.open>last_open) burst_until=ms+1800; last_open=census.open; }
+    const bool burst=ready&&ms<burst_until&&!calm, strobe=burst&&((ms/90)&1);
+    const bool pulse=(ms/450)%2==0;
+
+    const RECT panel=arcade_scene_panel(cw,ch);
+    const int bh=std::max(14,ch/22), gap=std::max(8,ch/60), unit=std::max(1,bh/14);
+    const int w=int(panel.right-panel.left);
+    const int h=live?bh*3:bh*3/2;
+    const int x=int(panel.left), y=int(panel.bottom)+gap;
+    const int head=bh*6/10, pad=bh/3;
+
+    // frame: steel normally, gold when a game is ready, white strobe on arrival
+    const COLORREF edge=offline?dim:strobe?cream:ready?(pulse?gold:hotred):steel;
+    const int t2=ready?unit*2:unit;
     fill(x,y,x+w,y+h,glass);
-    const COLORREF edge=offline?dim:steel, band=offline?dim:red;
-    fill(x,y,x+w,y+unit,edge);fill(x,y+h-unit,x+w,y+h,edge);fill(x,y,x+unit,y+h,edge);fill(x+w-unit,y,x+w,y+h,edge);
-    fill(x+unit,y+unit,x+w-unit,y+head,band);
-    if(!offline) fill(x+unit,y+head,x+w-unit,y+head+unit,gold);
-    const int pad=bh/4, dot=head/3;
-    // the signal lamp: blinks while live, steady grey when the feed is down
-    const bool lamp=offline?true:(ms/500)%2==0;
-    if(lamp) fill(x+pad,y+(head-dot)/2,x+pad+dot,y+(head+dot)/2,offline?RGB(150,150,150):RGB(255,236,200));
-    font.draw(dc,{x+pad+dot*2,y+head/5,x+w-pad,y+head*4/5},offline?"ONLINE  OFF AIR":"ONLINE NOW",false,
-              offline?white:gold,band);
+    fill(x,y,x+w,y+t2,edge);fill(x,y+h-t2,x+w,y+h,edge);fill(x,y,x+t2,y+h,edge);fill(x+w-t2,y,x+w,y+h,edge);
+    // header band with the signal lamp
+    const COLORREF band=offline?dim:strobe?hotred:red;
+    fill(x+t2,y+t2,x+w-t2,y+head,band);
+    if(!offline) fill(x+t2,y+head,x+w-t2,y+head+unit,gold);
+    const int dot=head/3;
+    const bool lamp=offline||((ms/(ready?250:500))%2==0);
+    if(lamp) fill(x+pad,y+(head-dot)/2,x+pad+dot,y+(head+dot)/2,offline?RGB(150,150,150):cream);
+    const char* title=offline?"ONLINE  OFF AIR":burst?"NEW GAME ON AIR!":ready?"ONLINE NOW  -  GAME READY":"ONLINE NOW";
+    font.draw(dc,{x+pad+dot*2,y+head/5,x+w-pad,y+head*4/5},title,false,offline?white:gold,band,DT_CENTER);
     const int body=y+head+unit*2;
     if(offline) {
-        font.draw(dc,{x+pad,body+bh/8,x+w-pad,body+bh*9/20},"NO SIGNAL FROM THE NETWORK",false,white,glass);
-        font.draw(dc,{x+pad,body+bh*11/20,x+w-pad,body+bh*17/20},"LAN SHOWS STILL WORK",false,steel,glass);
+        font.draw(dc,{x+pad,body+bh/8,x+w-pad,y+h-bh/8},"NO SIGNAL  -  LAN SHOWS STILL WORK",false,white,glass,DT_CENTER);
         return;
     }
     if(!live) {
         static const char* tune[]={"TUNING IN","TUNING IN.","TUNING IN..","TUNING IN..."};
-        font.draw(dc,{x+pad,body+bh/5,x+w-pad,body+bh*3/4},tune[(ms/350)%4],true,white,glass);
+        font.draw(dc,{x+pad,body+bh/8,x+w-pad,y+h-bh/8},tune[(ms/350)%4],false,white,glass,DT_CENTER);
         return;
     }
+    // two stat cells: GAMES ONLINE | JOINABLE
     auto count=[](int n){return n>99?std::string("99+"):std::to_string(std::max(0,n));};
-    const int half=(w-2*pad)/2, num_h=bh*9/10;
-    const bool seats=census.open>0, pulse=(ms/450)%2==0;
-    font.draw(dc,{x+pad,body,x+pad+half,body+num_h},count(census.games),true,white,glass,DT_CENTER);
-    font.draw(dc,{x+pad+half,body,x+w-pad,body+num_h},count(census.open),true,seats&&pulse?gold:white,glass,DT_CENTER);
-    font.draw(dc,{x+pad,body+num_h,x+pad+half,body+num_h+bh*2/5},census.games==1?"LIVE SHOW":"LIVE SHOWS",false,steel,glass,DT_CENTER);
-    font.draw(dc,{x+pad+half,body+num_h,x+w-pad,body+num_h+bh*2/5},census.open==1?"OPEN SEAT":"OPEN SEATS",false,steel,glass,DT_CENTER);
-    const int msg=y+h-bh*13/20;
-    const char* call=seats?"JOIN THE FUN!  MULTIPLAYER":census.games?"ALL SEATS TAKEN - HOST A SHOW!":"BE THE FIRST - HOST A SHOW!";
-    if(seats) fill(x+unit,msg-unit,x+w-unit,y+h-unit,red);
-    font.draw(dc,{x+pad,msg+bh/10,x+w-pad,y+h-bh/6},call,false,seats?(pulse?gold:white):white,seats?red:glass,DT_CENTER);
+    const int num_h=ready?bh*8/10:bh*11/10, lab_h=ready?bh*3/10:bh*45/100, mid=x+w/2, cell=w/2-pad*2;
+    fill(mid,body+unit*2,mid+unit,body+num_h+lab_h,ready?gold:dim);
+    font.draw(dc,{x+pad,body+unit*2,x+pad+cell,body+num_h},count(census.games),true,census.games?white:dim,glass,DT_CENTER);
+    font.draw(dc,{mid+pad,body+unit*2,mid+pad+cell,body+num_h},count(census.open),true,ready?(pulse||strobe?gold:cream):dim,glass,DT_CENTER);
+    font.draw(dc,{x+pad,body+num_h+unit,x+pad+cell,body+num_h+lab_h},census.games==1?"GAME ONLINE":"GAMES ONLINE",false,steel,glass,DT_CENTER);
+    font.draw(dc,{mid+pad,body+num_h+unit,mid+pad+cell,body+num_h+lab_h},"JOINABLE",false,ready?gold:steel,glass,DT_CENTER);
+    const int msg=body+num_h+lab_h+unit*3;
+    if(!ready) {
+        font.draw(dc,{x+pad,msg,x+w-pad,y+h-unit*3},census.games?"ALL FULL - HOST YOUR OWN SHOW!":"BE THE FIRST - HOST A SHOW!",
+                  false,steel,glass,DT_CENTER);
+        return;
+    }
+    // call bar: flashing QUICK JOIN with marching chevrons
+    const COLORREF bar=strobe?cream:pulse?hotred:red, ink=strobe?red:pulse?cream:gold;
+    fill(x+t2,msg,x+w-t2,y+h-t2,bar);
+    // marching chevrons drawn as shapes either side so the text never resizes
+    const int bar_h=y+h-t2-msg, a=std::max(3,bar_h/5), cy=msg+bar_h/2, lane=a*5;
+    const int phase=int((ms/140)%3);
+    for(int side=0;side<2;++side) for(int n=0;n<3;++n) {
+        const bool on=n<=phase; if(!on) continue;
+        const int tip=side==0?x+pad+a+n*(a+a/2)+a:x+w-pad-a-n*(a+a/2)-a;   // left set points right, right set points left
+        for(int k=0;k<a;++k) {
+            const int px=side==0?tip-a+k:tip+a-k;
+            fill(px,cy-a+k,px+unit*2,cy-a+k+unit*2,ink); fill(px,cy+a-k-unit*2,px+unit*2,cy+a-k,ink);
+        }
+    }
+    font.draw(dc,{x+pad+lane,msg+bar_h/6,x+w-pad-lane,y+h-t2-bar_h/6},"QUICK JOIN - JUMP IN NOW!",true,ink,bar,DT_CENTER);
 }
 }

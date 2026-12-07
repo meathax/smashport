@@ -10,11 +10,17 @@ namespace {
 EffectKind classify(uint32_t image, uint16_t oid) {
     if ((image >= 0xfffa9160u && image <= 0xfffa9860u && (image-0xfffa9160u)%0x80u==0))
         return EffectKind::Blood;
-    if (image >= 0xfffbf1a0u && image <= 0xfffbf5a0u && (image-0xfffbf1a0u)%0x80u==0)
+    if (gsp::Machine::is_stock_blast_image(image))
         return EffectKind::Explosion;
     // First fragments created by HULKS.ADDPCS2 and ADPCS4 (orb death).
     if(!oid && (image==0xfffa8d60u || image==0xfffd2dd0u || image==0xfffd1650u))return EffectKind::FleshBreak;
     if(!oid && (image==0xfffb5ca0u || image==0xfffb44a0u || image==0xfffd30d0u))return EffectKind::MetalBreak;
+    // COBRA.ASM FLAME/FLAME2 (FLM1..FLM12A, neutral until CLSENMY|TYPCOB|SUBCOBFLM) and the
+    // wall man's TANK.ASM ABALL fireball (WBUL6..WBUL9, TYPCBALL/TYPCBL2), symbols_l8.json.
+    if(image>=0xfffbbca0u && image<=0xfffbc220u && (image-0xfffbbca0u)%0x80u==0 && (oid==0 || oid==0x8a40))return EffectKind::Flame;
+    if(image>=0xfffbd620u && image<=0xfffbd820u && (image-0xfffbd620u)%0x80u==0 && (oid==0x9500 || oid==0x9600))return EffectKind::Flame;
+    // FATMAN.ASM SHRAPNL pieces (MTL1 onward, OID TYPCBALL).
+    if(image>=0xfffb75a0u && image<=0xfffb79a0u && (image-0xfffb75a0u)%0x80u==0 && oid==0x9500)return EffectKind::Shrapnel;
     if (oid==0x8500 || (oid==0x9500 && image==0xfffb92a0u)) return EffectKind::EnemyShot;
     if (oid >= 0x4201 && oid <= 0x4206) return EffectKind::Projectile;
     return EffectKind::None;
@@ -44,15 +50,6 @@ unsigned body_flags(uint16_t oid){
         return BossPart|MachinePart;
     default:return 0;
     }
-}
-uint32_t blend(uint32_t dst, uint32_t src, float alpha, bool add=false) {
-    alpha=std::clamp(alpha,0.f,1.f); uint32_t out=0;
-    for (unsigned shift : {0u,8u,16u}) {
-        float d=float((dst>>shift)&255), s=float((src>>shift)&255);
-        auto c=uint32_t(std::clamp(add ? d+s*alpha : d+(s-d)*alpha,0.f,255.f));
-        out |= c<<shift;
-    }
-    return out;
 }
 }
 void EnemyRemainsTracker::observe(std::span<const uint16_t> ram,gsp::ObjectEvent event,uint32_t node,uint64_t cycle,
@@ -207,11 +204,61 @@ std::vector<EnemyRemains> EnemyRemainsTracker::take(uint32_t room){
     std::erase_if(result,[&](const EnemyRemains& body){return body.room!=room;});
     return result;
 }
+void PlayerCorpseTracker::observe(std::span<const uint16_t> ram,uint32_t room,const PlayerCorpseArt& art){
+    if(ram.size()!=65536 || art.gfx.empty() || art.pens.size()!=4096)return;
+    if(room!=room_){room_=room;stamped_.clear();}
+    auto word=[&](uint32_t a){return ram[(a-0x01000000u)/16];};
+    auto longword=[&](uint32_t a){return uint32_t(word(a))|(uint32_t(word(a+16))<<16);};
+    constexpr uint32_t base=0x010003a0u,stride=0x1f0u;
+    unsigned guard=0;
+    for(uint32_t node=longword(0x01000040u);node && guard<420;node=longword(node),++guard){
+        if(node<base || (node-base)%stride || (node-base)/stride>=420 || !(word(node+0xb0)&0x8000))return;
+        if(longword(node+0x130)!=player_corpse_image)continue;
+        const int w=word(node+0xf0),h=word(node+0x100);
+        if(w<1 || h<1 || w>64 || h>64)continue;
+        const int x=int16_t(word(node+0x70)),y=int16_t(word(node+0x90));
+        // The frame stays up for several ticks at one spot: one body per fall.
+        if(std::any_of(stamped_.begin(),stamped_.end(),[&](const auto& at){return at[0]==x && at[1]==y;}))continue;
+        // Same addressing as the DMA (NDSP1.GSAGOF flip-adjusted bit address, 4-pixel rows).
+        const auto flags=word(node+0xb0),pal=word(node+0x110);
+        const bool flipped=(flags&0x10)!=0;
+        uint32_t sag=longword(node+0xd0);
+        if(flipped)sag-=uint32_t(w-1)*8;
+        const int64_t first=(sag>=0x02000000u?sag-0x02000000u:sag)>>3;
+        const int pitch=(int16_t(word(node+0xc0))+(flipped?-w:w)+3)&~3;
+        const unsigned bank=(pal&0xf00)|((pal>>8)&0xc0);
+        auto src=art.gfx;
+        for(int p=0;p<2;++p)
+            if(art.player_bank[size_t(p)]>=0 && bank==unsigned(art.player_bank[size_t(p)]) && !art.player_gfx[size_t(p)].empty()){
+                src=art.player_gfx[size_t(p)];
+            }
+        PlayerCorpse corpse{x,y,w,h,room,std::vector<uint32_t>(size_t(w)*size_t(h))};
+        bool any=false;
+        for(int ty=0;ty<h;++ty)for(int tx=0;tx<w;++tx){
+            const int64_t at=first+int64_t(pitch)*ty+(flipped?w-1-tx:tx);
+            if(at<0 || uint64_t(at)>=src.size())continue;
+            const unsigned pen=src[size_t(at)]&63;
+            if(!pen)continue;
+            // The dithered drop shadow belongs to the standing pose; a body on the floor has none.
+            if(uint64_t(at)<art.shadow.size() && art.shadow[size_t(at)]==2)continue;
+            corpse.pixels[size_t(ty)*size_t(w)+size_t(tx)]=0xff000000u|(art.pens[bank|pen]&0xffffffu);
+            any=true;
+        }
+        stamped_.push_back({x,y});
+        if(any)pending_.push_back(std::move(corpse));
+    }
+}
+std::vector<PlayerCorpse> PlayerCorpseTracker::take(uint32_t room){
+    std::vector<PlayerCorpse> result;result.swap(pending_);
+    std::erase_if(result,[&](const PlayerCorpse& body){return body.room!=room;});
+    return result;
+}
 std::vector<EnemyImpact> EnemyRemainsTracker::take_impacts(uint32_t room){
     std::vector<EnemyImpact> result;result.swap(impacts_);
     std::erase_if(result,[&](const auto& hit){return hit.room!=room;});return result;
 }
-EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, int width, int height, bool observe_objects) {
+EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, int width, int height, bool observe_objects,
+                                 bool override_camera, int camera_x, int camera_y) {
     EffectScene s; s.frame=frame; s.width=width; s.height=height;
     if (ram.size()!=65536 || width<32 || width>1024 || height<32 || height>512) return s;
     auto word=[&](uint32_t a) { return ram[(a-0x01000000u)/16]; };
@@ -221,7 +268,8 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
     // Game over (50h) keeps the live room and its actors on screen.
     if (!gsp::live_arena_state(gameState,longword(0x010dd4e0u))) return s;
     s.room=uint32_t(word(0x010eb610u))<<16 | word(0x010eb630u);
-    s.camera_x=int16_t(word(0x01000280u)); s.camera_y=int16_t(word(0x01000290u));
+    s.camera_x=override_camera?camera_x:int16_t(word(0x01000280u));
+    s.camera_y=override_camera?camera_y:int16_t(word(0x01000290u));
     s.in_arena=true;
     if(!observe_objects)return s;
     auto byte=[&](uint32_t a){return (word(a)>>(a&8))&255;};
@@ -330,14 +378,21 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
             // NDSP1 DCLIP subtracts packed WORLDTL; object coordinates are signed.
             float x=float(int16_t(word(node+0x70))-s.camera_x);
             float y=float(int16_t(word(node+0x90))-s.camera_y);
-            if(x>=0 && x<width && y>=24 && y<height-4) {
+            const float ow=float(word(node+0xf0)),oh=float(word(node+0x100));
+            // Retail explosion objects anchor at their top-left corner; centre on the
+            // sprite so wall-edge blasts are never clipped out and fireballs align.
+            if(kind==EffectKind::Explosion && ow>0 && ow<=160 && oh>0 && oh<=160){
+                x+=ow*.5f;y+=oh*.5f;
+            }
+            const float minY=kind==EffectKind::Explosion?16.f:24.f;
+            if(x>=0 && x<width && y>=minY && y<height-4) {
                 EffectObject object{node,image,kind,x,y,float(int32_t(longword(node+0x20)))/65536.f,float(int32_t(longword(node+0x40)))/65536.f,weapon};
                 if(grenade){
                     constexpr int dx[]={0,0,1,1,1,0,-1,-1,-1},dy[]={0,-1,-1,0,1,1,1,0,-1};
                     const unsigned dir=word(process+0x100);
                     if(dir<=8){object.vx=float(dx[dir]);object.vy=float(dy[dir]);}
                 }
-                object.w=float(word(node+0xf0));object.h=float(word(node+0x100));
+                object.w=ow;object.h=oh;
                 s.objects.push_back(object);
             }
         }
@@ -374,9 +429,10 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
         bool ui=(oid&0x1f00)==0x0700 || oid==1 || lifePanel;
         const bool tvMonitor=oid==0x070f || oid==0x0710; // TVMNTR map and announcer parts
         const bool overhead=oid==2 || oid==3; // SCROLL_WAVE changes SUBUP to SUBUP2 while moving it
-        // SCORE.ASM assigns these subtypes to score, lives, join text and countdowns.
-        const bool scoreText=oid==0x0702 || oid==0x0703 || oid==0x0704 ||
+        // SCORE.ASM assigns these subtypes to score, lives, timers, join text and countdowns.
+        const bool scoreText=oid==0x0702 || oid==0x0703 || oid==0x0704 || oid==0x0707 ||
                              (oid>=0x070b && oid<=0x070e);
+        const bool inScoreCorner=!tvMonitor && oid!=1 && y+h<=82 && (x<148 || x+w>width-148);
         const auto hudPal=word(node+0x110);
         const int hudBank=(hudPal&0xf00)|((hudPal>>8)&0xc0);
         // Retail L8 SHAD / SHAD2 use pen 1 and share MUTT with the tank.
@@ -395,7 +451,7 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
             s.hud.push_back({{left?x+25:x-77,46,106,33},hudBank,true,true});
         }else if((scoreText || overhead || (ui && (tvMonitor || y+h<=56 || oid==1))) &&
                  w>0 && h>0 && x<width && x+w>0 && y<height && y+h>0){
-            s.hud.push_back({{x,y,w,h},hudBank,false,scoreText});
+            s.hud.push_back({{x,y,w,h},hudBank,false,scoreText || inScoreCorner});
         }
         // Only physical objects occlude light. Neutral animation frames include
         // blood, muzzle sprites and explosions, whose bounds are not bodies.
@@ -436,12 +492,56 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
 size_t EnhanceEffects::voxel_count() const { return size_t(std::count_if(particles_.begin(),particles_.end(),[](const auto& p){return p.kind==Kind::Voxel;})); }
 void EnhanceEffects::reset_weapon_fx() { packet_.weaponFx={}; }
 void EnhanceEffects::reset() {
-    bossSmokeDeath_=false;blastStart_={};blastSeen_={};blastStyle_={};blastNext_={};blastLeft_={};
+    bossSmokeDeath_=false;blastStart_={};blastSeen_={};blastStyle_={};blastNext_={};blastLeft_={};fireGroups_={};fireNext_=0;blastLights_={};blastLightNext_=0;wrecks_={};wreckNext_=0;
     packet_.remains.clear();packet_.spawns.clear();packet_.reset=true;packet_.dt=0;
     packet_.boxes.clear();packet_.casters.clear();packet_.hud.clear();packet_.lamps={};packet_.cinema={};
     reset_weapon_fx();++packet_.serial;particles_.clear();contacts_.clear();
     gpu_error_.clear();previous_={};primed_=false;weaponFxObjectContinuity_=false;
     random_=0x51a7b10du;
+}
+// Ground fire burn time in seconds; resident_effects.hlsl computes the same
+// value from the spawn seed (b.w = -seed) so CPU lights and GPU flames agree.
+static float ground_fire_seconds(float seed,float energy){
+    const float f=seed*7.31f-std::floor(seed*7.31f);
+    return (2.3f+f*1.8f)*(.84f+.24f*std::max(energy,.3f))*.40f;
+}
+// Procedural fireball lifetime in seconds; matches resident_effects.hlsl (kind 4, b.w > 0).
+static float blast_lifetime_seconds(unsigned style,float energy){
+    const float base=style==1?1.08f:style==4?.78f:style==2?.86f:style==3?.82f:style==6?.94f:style==7?.82f:.94f;
+    return base*(.85f+.22f*std::max(energy,.22f));
+}
+static unsigned element_blast_style(EffectElement e,uint8_t tier,float r){
+    switch(e){
+    case EffectElement::Fire: return tier>=3?(r<.5f?1u:5u):(r<.5f?1u:0u);
+    case EffectElement::Cryo: return 7u;
+    case EffectElement::Electric: return tier>=3?4u:2u;
+    case EffectElement::Acid: return 6u;
+    case EffectElement::Gold: return 3u;
+    case EffectElement::Plasma: return 2u;
+    case EffectElement::Heavy: return tier>=3?1u:0u;
+    case EffectElement::Kinetic: return r<.5f?3u:0u;
+    default: return 0u;
+    }
+}
+static float element_ring_style(EffectElement e,uint8_t tier,unsigned blast_style){
+    if(e==EffectElement::Acid || blast_style==6)return 4.f;
+    if(e==EffectElement::Cryo || blast_style==7)return 5.f;
+    if(e==EffectElement::Gold || (tier>=4 && (e==EffectElement::Fire || e==EffectElement::Heavy || e==EffectElement::Kinetic)))return 6.f;
+    if(e==EffectElement::Electric || e==EffectElement::Plasma || blast_style==2 || blast_style==4)return 1.f;
+    if(blast_style==1 || e==EffectElement::Heavy)return 3.f;
+    return blast_style==0?2.f:0.f;
+}
+static unsigned element_muzzle_code(EffectElement e,bool shotgun){
+    if(e==EffectElement::Acid)return 4u;
+    if(e==EffectElement::Cryo)return 5u;
+    if(e==EffectElement::Gold)return 3u;
+    if(e==EffectElement::Electric)return 2u;
+    if(e==EffectElement::Plasma)return 6u;
+    if(shotgun)return 7u;
+    return 0u;
+}
+static std::array<float,3> rgb_from_hex(uint32_t hex){
+    return {float((hex>>16)&255u)/255.f, float((hex>>8)&255u)/255.f, float(hex&255u)/255.f};
 }
 float EnhanceEffects::random() { random_^=random_<<13; random_^=random_>>17; random_^=random_<<5; return float(random_&65535)/65535.f; }
 bool EnhanceEffects::enabled(Kind k,const PcSettings& s) const {
@@ -450,7 +550,7 @@ bool EnhanceEffects::enabled(Kind k,const PcSettings& s) const {
 }
 void EnhanceEffects::emit(Kind kind,float x,float y,int count,bool inert) {
     if(kind==Kind::Blood) count *= 2;
-    if(resident_) {if(packet_.spawns.size()<256)packet_.spawns.push_back({x,y,float(kind),float(count),0,0,float(inert)});return;}
+    if(resident_) {if(packet_.spawns.size()<kEffectSpawnCapacity)packet_.spawns.push_back({x,y,float(kind),float(count),0,0,float(inert)});return;}
     if(kind==Kind::Voxel) count=std::min(count,64-int(std::count_if(particles_.begin(),particles_.end(),[](const auto& p){return p.kind==Kind::Voxel;})));
     for(int i=0;i<count && particles_.size()<Capacity;++i) {
         float a=random()*6.2831853f, speed=12+random()*48;
@@ -461,7 +561,7 @@ void EnhanceEffects::emit(Kind kind,float x,float y,int count,bool inert) {
         case Kind::Voxel:p.life=4+random()*3;p.color=random()>.5f?0x8e1020:0xd33542;p.size=.28f+random()*.42f;break;
         case Kind::Debris:p.life=3+random()*3;p.color=random()>.5f?0xa30e20:0xe04751;p.size=.3f+random()*.45f;break;
         case Kind::Smoke:p.life=2.8f+random()*1.8f;p.color=0x77716b;p.size=3+random()*2;p.vx*=.28f;p.vy*=.28f;p.vz=7;break;
-        case Kind::Fire:p.life=1.3f+random()*1.3f;p.color=0xff7620;p.size=1.3f+random()*1.4f;p.vx*=.12f;p.vy*=.12f;p.vz=14;break;
+        case Kind::Fire:p.life=(1.3f+random()*1.3f)*.40f;p.color=0xff7620;p.size=.9f+random()*1.0f;p.vx*=.12f;p.vy*=.12f;p.vz=14;break;
         }
         if(inert)p.color=random()>.5f?0x6b655c:0x393b40;
         p.total=p.life;particles_.push_back(p);
@@ -486,9 +586,9 @@ void EnhanceEffects::advance_weapon_fx(const EffectScene& scene,float dt,const P
     (void)scene;
 }
 void EnhanceEffects::queue_weapon_fx(WeaponFxKind kind,WeaponFamily family,
-                                     float x,float y,float dx,float dy,float strength) {
+                                     float x,float y,float dx,float dy,float strength,uint32_t color) {
     auto& fx=packet_.weaponFx;
-    const WeaponFxEvent event{x,y,dx,dy,std::clamp(strength,0.f,2.f),family,kind};
+    const WeaponFxEvent event{x,y,dx,dy,std::clamp(strength,0.f,2.f),family,kind,color};
     if(fx.event_count<fx.events.size()){fx.events[fx.event_count++]=event;return;}
     if(kind==WeaponFxKind::Wake)return;
     for(unsigned i=0;i<fx.event_count;++i){
@@ -522,6 +622,7 @@ void EnhanceEffects::impact(ImpactTier tier, bool camera_motion) {
 }
 void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings,float audioPulse) {
     packet_.remains=scene.remains;
+    packet_.corpses=scene.corpses;
     packet_.in_arena=scene.in_arena || scene.valid;
     packet_.roomIntro=scene.roomIntro;packet_.room=scene.room;packet_.frame=scene.frame;
     packet_.camera_x=scene.camera_x;packet_.camera_y=scene.camera_y;
@@ -550,24 +651,59 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     },unsigned(std::max(settings.room_cinema,0)),audioPulse);
     const auto cinema=packet_.cinema;
     if((settings.hardware_rt || settings.persistent_gore || settings.fluid_smoke ||
-        settings.weapon_impacts || settings.contact_shadows) && scene.valid)
+        settings.weapon_impacts || settings.contact_shadows || settings.sprite_rim) && scene.valid)
         packet_.casters=scene.casters;
     else
         packet_.casters.clear();
     packet_.dxrLights.clear();
-    if(settings.hardware_rt){
+    const bool emitDynamicLights=settings.hardware_rt || (settings.enhance && resident_);
+    auto addDynamicLight=[&](const RoomLamp& lamp){
+        if(lamp.power<=.04f)return;
+        if(packet_.dxrLights.size()<MaxGameplayLights){packet_.dxrLights.push_back(lamp);return;}
+        const auto weakest=std::min_element(packet_.dxrLights.begin(),packet_.dxrLights.end(),
+            [](const auto& a,const auto& b){return a.power*a.radius<b.power*b.radius;});
+        if(weakest!=packet_.dxrLights.end() && lamp.power*lamp.radius>weakest->power*weakest->radius)*weakest=lamp;
+    };
+    auto blastLightColor=[](unsigned style,float t1,float t2)->std::array<float,3>{
+        std::array<float,3> hot,mid,ember;
+        switch(style){
+        case 1: // thermobaric / fuel-air: deep furnace amber-orange
+            hot={1.f,.78f,.36f}; mid={1.f,.35f,.05f}; ember={.88f,.12f,.01f}; break;
+        case 2: // plasma: electric ice-white -> cyan -> ultraviolet
+            hot={.74f,.94f,1.f}; mid={.16f,.72f,1.f}; ember={.42f,.14f,.96f}; break;
+        case 3: // thermite: blinding white-gold -> molten gold -> hot copper
+            hot={1.f,.96f,.78f}; mid={1.f,.62f,.16f}; ember={.95f,.28f,.05f}; break;
+        case 4: // annihilation: blinding cyan-white -> electric blue -> magenta-violet
+            hot={.82f,.96f,1.f}; mid={.14f,.58f,1.f}; ember={.58f,.10f,.92f}; break;
+        case 5: // toroidal: hot amber-white -> fiery orange-red -> deep crimson
+            hot={1.f,.82f,.46f}; mid={1.f,.38f,.07f}; ember={.90f,.14f,.03f}; break;
+        case 6: // toxic acid: sizzling pale lime -> neon acid green -> deep emerald
+            hot={.84f,1.f,.64f}; mid={.30f,.96f,.16f}; ember={.08f,.52f,.06f}; break;
+        case 7: // arctic cryo: blinding snow-white -> glacier cyan -> deep arctic blue
+            hot={.90f,.98f,1.f}; mid={.32f,.88f,1.f}; ember={.10f,.38f,.92f}; break;
+        default: // high explosive: golden-white -> rich fire orange -> crimson ember
+            hot={1.f,.90f,.62f}; mid={1.f,.44f,.08f}; ember={.92f,.16f,.02f}; break;
+        }
+        return {hot[0]+(mid[0]-hot[0])*t1+(ember[0]-mid[0])*t2,
+                hot[1]+(mid[1]-hot[1])*t1+(ember[1]-mid[1])*t2,
+                hot[2]+(mid[2]-hot[2])*t1+(ember[2]-mid[2])*t2};
+    };
+    if(emitDynamicLights){
         // Boss-room hostile shots carry encounter-colored spill. This is a room
         // treatment, not a claim that every hostile shot belongs to the boss.
         const bool bossRoom=scene.room==10 || scene.room==0x10007 ||
             scene.room==0x20007 || scene.room==0x20015;
         const auto tint=boss_attack_tint(scene.room);
+        const float clock=float(scene.frame%4096);
         for(const auto& obj:scene.objects){
             const bool blast=obj.kind==EffectKind::Explosion;
-            // Projectiles never emit light (user, 2026-11-28); only blasts do.
+            // Projectiles never emit light; only blasts do.
             if(!blast)continue;
+            // With the procedural fire on, the fireball's own tracked light (below) replaces this one.
+            if(settings.fire && resident_)continue;
             // Smooth, frame-deterministic breathing; no accumulated light energy
             // or render-rate-dependent flashes on stationary laser objects.
-            const float flick=.9f+.1f*std::sin(float(scene.frame%4096)*.12f+float(obj.slot%31));
+            const float flick=.88f+.12f*std::sin(clock*.42f+float(obj.slot%31));
             // Explosion light follows the fireball: a short yellow-white flash
             // cooling through orange to ember red, dimming as it ages.
             auto& blastStart=blastStart_;auto& blastSeen=blastSeen_;
@@ -580,34 +716,83 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                 age=float(std::min<std::uint64_t>(scene.frame-blastStart[k],60));
             }
             const float t1=std::min(age/8.f,1.f),t2=std::clamp((age-8.f)/22.f,0.f,1.f);
-            // Plasma (2) and annihilation (4) blasts radiate blue-white, not flame orange.
             const unsigned style=blastStyle_[obj.slot&255];
-            const bool ionised=style==2 || style==4;
-            const std::array<float,3> hot=ionised?std::array<float,3>{.86f,.93f,1}:std::array<float,3>{1,.86f,.55f};
-            const std::array<float,3> mid=ionised?std::array<float,3>{.38f,.66f,1}:std::array<float,3>{1,.48f,.13f};
-            const std::array<float,3> ember=ionised?std::array<float,3>{.32f,.16f,.75f}:std::array<float,3>{.85f,.2f,.05f};
-            std::array<float,3> fire{};
-            for(int c=0;c<3;++c)fire[c]=hot[c]+(mid[c]-hot[c])*t1+(ember[c]-mid[c])*t2;
+            const auto fire=blastLightColor(style,t1,t2);
             const auto color=bossRoom&&!blast?tint:fire;
-            const float decay=1.f-.6f*std::min(age/36.f,1.f);
-            const RoomLamp lamp{obj.x,obj.y,blast?26.f:14.f,blast?140.f:72.f,
-                color[0],color[1],color[2],(blast?1.8f*decay:.9f)*flick};
-            if(packet_.dxrLights.size()<MaxGameplayLights){
-                packet_.dxrLights.push_back(lamp);
-                continue;
-            }
-            const auto weakest=std::min_element(packet_.dxrLights.begin(),packet_.dxrLights.end(),
-                [](const auto& a,const auto& b){return a.power*a.radius<b.power*b.radius;});
-            if(weakest!=packet_.dxrLights.end() && lamp.power*lamp.radius>weakest->power*weakest->radius)
-                *weakest=lamp;
+            const float decay=1.f-.62f*std::min(age/36.f,1.f);
+            addDynamicLight({obj.x,obj.y,blast?28.f:14.f,blast?115.f:56.f,
+                color[0],color[1],color[2],(blast?.406f*decay:.24f)*flick});
         }
-        if(bossRoom){
-            // A barrage must read as colored pools, not twelve overlapping
-            // full-power explosions bleaching the floor and persistent debris.
+        // Procedural fireballs: a controlled detonation flash, the rolling fireball cooling
+        // through its style's physical temperature ramp, rising as it billows so cast
+        // shadows dynamically sweep across the arena floor, walls and actors.
+        for(const auto& b:blastLights_){
+            if(b.frames<=0 || b.room!=scene.room || scene.frame<b.start)continue;
+            const float f=float(scene.frame-b.start);
+            if(f>=b.frames)continue;
+            const float a=f/b.frames,t1=std::min(f/5.f,1.f),t2=std::clamp((a-.14f)/.52f,0.f,1.f);
+            const auto c=blastLightColor(b.style,t1,t2);
+            const float growRate=b.style==4?12.f:b.style==2?9.f:b.style==1?3.5f:7.f;
+            const float grow=1.f-std::exp(-a*growRate);
+            const float baseRadius=(b.style==1 || b.style==4)?106.f:92.f;
+            const float radius=baseRadius*(.58f+.42f*grow)*(.68f+.32f*(1.f-a));
+            const float height=24.f+18.f*a;
+            const float flick=.88f+.07f*std::sin(clock*.85f+b.x*.3f)+.05f*std::sin(clock*1.93f+b.y*.4f);
+            const float flash=f<4.f?(1.f-f/4.f)*(1.f-f/4.f):0.f;
+            const float power=(.68f*std::pow(1.f-a,1.75f)+flash*.46f)*.70f*std::clamp(b.energy,.45f,1.35f)*flick;
+            addDynamicLight({b.x-float(scene.camera_x),b.y-float(scene.camera_y),height,radius,c[0],c[1],c[2],power});
+        }
+        // Burning ground fires light the floor, walls and nearby actors with a subtle
+        // flickering firelight and flame sway so cast shadows dance without washing out the room.
+        for(const auto& g:fireGroups_){
+            if(g.frames<=0 || g.room!=scene.room || scene.frame<g.start)continue;
+            const float age=float(scene.frame-g.start)/g.frames;
+            if(age>=1.f)continue;
+            const float quench=std::clamp((age-.5f)/.43f,0.f,1.f);
+            const float out=std::clamp((age-.76f)/.19f,0.f,1.f);   // matches groundFire's smoothstep(.76,.95)
+            const float burn=std::min(age*45.f,1.f)*(1.f-quench*.72f)*(1.f-out*out*(3.f-2.f*out));
+            const float flick=.78f+.12f*std::sin(clock*.37f+g.x)+.10f*std::sin(clock*1.13f+g.y)+
+                              .06f*std::sin(clock*2.41f+g.x*.5f-g.y*.3f);
+            const float swayX=1.6f*std::sin(clock*.63f+g.y*.2f);
+            const float swayY=1.0f*std::cos(clock*.79f+g.x*.2f);
+            const float height=13.f+4.5f*flick;
+            const bool ionised=g.style==2 || g.style==4;
+            const bool acid=g.style==6;
+            const bool cryo=g.style==7;
+            const float r=acid?.30f:cryo?.34f:ionised?.20f:1.f;
+            const float gr=acid?.96f:cryo?.88f:ionised?.74f:std::clamp(.40f+.18f*(1.f-quench)*flick,.22f,.68f);
+            const float bl=acid?.16f:cryo?1.f:ionised?1.f:.07f;
+            addDynamicLight({g.x-float(scene.camera_x)+swayX,g.y-float(scene.camera_y)+swayY,
+                             height,84.f*(.88f+.12f*flick),r,gr,bl,.38f*burn*flick});
+        }
+        // Custom true-colored lights (variant floor hazards, companion flashes, etc.).
+        for(const auto& cl:scene.custom_lights)
+            addDynamicLight({cl.x,cl.y,cl.z,cl.radius,cl.r,cl.g,cl.b,cl.power});
+        // Turrets and their beams emit no dynamic light so turret chassis stay clearly visible.
+        // Pickup collection flash light (tier-scaled colored accent at the player).
+        for(const auto& pb:scene.pickup_bursts){
+            if(!pb.emit_light)continue;
+            const auto col=pb.color?rgb_from_hex(pb.color):std::array<float,3>{1.f,.88f,.42f};
+            const float rad=pb.tier>=4?76.f:pb.tier==3?62.f:pb.tier==2?50.f:38.f;
+            const float pwr=pb.tier>=4?.34f:pb.tier==3?.25f:pb.tier==2?.18f:.12f;
+            addDynamicLight({pb.x,pb.y,22.f,rad,col[0],col[1],col[2],pwr});
+        }
+        // Smouldering wrecks glow softly with flickering ember light while they burn down.
+        for(const auto& w:wrecks_){
+            if(w.frames<=0 || w.room!=scene.room || scene.frame<w.start)continue;
+            const float age=float(scene.frame-w.start)/w.frames;
+            if(age>=.7f)continue;
+            const float flick=.74f+.16f*std::sin(clock*.41f+w.x)+.10f*std::sin(clock*1.7f+w.y);
+            addDynamicLight({w.x-float(scene.camera_x),w.y-float(scene.camera_y)-3.f,10.f,48.f,
+                             1.f,.32f,.06f,.18f*(1.f-age/.7f)*flick});
+        }
+        {
+            // Keep overlapping gameplay blasts/effects tasteful without blowing out the arena.
             float power=0;
-            for(const auto& lamp:packet_.dxrLights)power+=lamp.power;
-            const float exposure=std::min(1.f,5.f/std::max(power,.001f));
-            for(auto& lamp:packet_.dxrLights)lamp.power*=exposure;
+            for(const auto& lamp:packet_.dxrLights)if(lamp.cosOuter<=-1.f)power+=lamp.power;
+            const float cap=bossRoom?2.2f:2.8f;
+            const float exposure=std::min(1.f,cap/std::max(power,.001f));
+            for(auto& lamp:packet_.dxrLights)if(lamp.cosOuter<=-1.f)lamp.power*=exposure;
         }
     }
     packet_.spawns.clear();packet_.dt=0;packet_.reset=false;++packet_.serial;
@@ -616,7 +801,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     if(!settings.enhance || !scene.valid || scene.roomIntro) {
         reset();
         packet_.cinema=cinema;
-        if((settings.hardware_rt || settings.contact_shadows) && scene.valid)
+        if((settings.hardware_rt || settings.contact_shadows || settings.sprite_rim) && scene.valid)
             packet_.casters=scene.casters;
         packet_.hud=scene.hud;
         if(settings.enhance && scene.in_arena)packet_.remains=scene.remains;
@@ -640,21 +825,21 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     auto emitDeaths=[&]{
         if(deathCount && settings.combat_feedback)impact(ImpactTier::Large,true);
         if(resident_ && settings.destruction)for(const auto& hit:scene.impacts){
-            if(!(hit.flags&BrokenJoint) || packet_.spawns.size()>=250)continue;
+            if(!(hit.flags&BrokenJoint) || packet_.spawns.size()>=kEffectSpawnCapacity-6)continue;
             const bool eye=hit.oid==0x9904 || hit.oid==0x9905;
             packet_.spawns.push_back({hit.x-scene.camera_x,hit.y-scene.camera_y,
                 float(ArenaEffect::MachineWound),1,hit.dx,hit.dy,float(eye),float(hit.paletteBank)});
         }
         if(settings.explosive_debris && resident_)std::erase_if(packet_.remains,[&](const EnemyRemains& body){
             const float x=body.x-scene.camera_x,y=body.y-scene.camera_y;
-            if(!(body.flags&BlastDeath) || packet_.spawns.size()>=254 ||
+            if(!(body.flags&BlastDeath) || packet_.spawns.size()>=kEffectSpawnCapacity-2 ||
                x<0 || x>=scene.width || y<24 || y>=scene.height)return false;
             const float distance=std::hypot(body.blastDx,body.blastDy);
             const float force=.40f+.60f/(1.f+distance/52.f);
             const float inv=distance>2.f?1.f/distance:0.f;
             const bool metal=body.flags&MachinePart;
             packet_.spawns.push_back({x,y,float(ArenaEffect::EnemyBlast),
-                std::round((metal?29.f:75.f)*force*std::clamp(body.scale,.85f,1.6f)),
+                std::round((metal?24.f:44.f)*force*std::clamp(body.scale,.85f,1.6f)),
                 body.blastDx*inv,body.blastDy*inv,float(metal),force});
             if(metal)return true; // the moving pieces own their deposits as they land
             return false; // organic blast deaths also keep their (blast-sized) floor stamp
@@ -665,24 +850,35 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             else if(settings.blood)emit(Kind::Blood,burst.x,burst.y-burst.radius,128);
         }
     };
-    if(!primed_ || scene.frame<previous_.frame || scene.frame-previous_.frame>8 || scene.room!=previous_.room ||
-       scene.width!=previous_.width || scene.height!=previous_.height || scene.camera_x!=previous_.camera_x || scene.camera_y!=previous_.camera_y) {
-        const bool continuous_room=primed_ && scene.frame>previous_.frame &&
-            scene.frame-previous_.frame<=8 && scene.room==previous_.room &&
-            scene.width==previous_.width && scene.height==previous_.height;
+    const bool same_room_step=primed_ && scene.frame>=previous_.frame && scene.frame-previous_.frame<=8 &&
+        scene.room==previous_.room && scene.width==previous_.width && scene.height==previous_.height;
+    const int camDx=previous_.camera_x-scene.camera_x, camDy=previous_.camera_y-scene.camera_y;
+    // Retail SHAKER jitters WORLDTLX/Y by a few pixels during explosions, smart bombs,
+    // grenades and bosses. Keep live explosions and particles intact across small shakes
+    // instead of resetting the GPU pool and dropping new blasts.
+    const bool camera_shake=same_room_step && (camDx!=0 || camDy!=0) &&
+        std::abs(camDx)<=24 && std::abs(camDy)<=24;
+    if(!same_room_step || (!camera_shake && (camDx!=0 || camDy!=0))) {
+        const bool continuous_room=same_room_step && scene.frame>previous_.frame;
         const float elapsed=continuous_room?float(scene.frame-previous_.frame)*.01827925f:0;
         WeaponFxPacket retainedFx{};
         if(continuous_room)retainedFx=packet_.weaponFx;
         reset();packet_.cinema=cinema;packet_.hud=scene.hud;packet_.lamps=scene.lamps;
         if(continuous_room)packet_.weaponFx=retainedFx;
         if(settings.hardware_rt || settings.persistent_gore || settings.fluid_smoke ||
-           settings.weapon_impacts || settings.contact_shadows)
+           settings.weapon_impacts || settings.contact_shadows || settings.sprite_rim)
             packet_.casters=scene.casters;
         previous_=scene;
         // Retain scene identity, not emitter continuity: an explosion already
         // visible when scrolling stops must still seed its cosmetic burst.
         previous_.objects.clear();packet_.remains=scene.remains;primed_=true;
         advance_weapon_fx(scene,elapsed,settings);emitDeaths();return;
+    }
+    if(camera_shake){
+        for(auto& o:previous_.objects){o.x+=float(camDx);o.y+=float(camDy);}
+        for(auto& t:previous_.targets){t.x+=float(camDx);t.y+=float(camDy);}
+        for(auto& c:previous_.casters){c.x+=float(camDx);c.y+=float(camDy);c.foot+=float(camDy);}
+        for(auto& p:previous_.players){p.x+=float(camDx);p.y+=float(camDy);}
     }
     // Repaints and pauses never advance cosmetic time; disabled categories vanish immediately.
     std::erase_if(particles_,[&](const Particle& p){return !enabled(p.kind,settings);});
@@ -702,14 +898,84 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     }
     std::erase_if(particles_,[](const Particle& p){return p.life<=0;});
     auto spawn_arena = [&](ArenaEffect kind,float x,float y,float dx=0,float dy=0) {
-        if(resident_ && packet_.spawns.size()<256)
+        if(resident_ && packet_.spawns.size()<kEffectSpawnCapacity)
             packet_.spawns.push_back({x,y,float(kind),1,dx,dy});
     };
     auto command=[&](unsigned kind,float x,float y,float count,float dx,float dy,float variant,float size){
-        if(resident_ && packet_.spawns.size()<256)packet_.spawns.push_back({x,y,float(kind),count,dx,dy,variant,size});
+        if(resident_ && packet_.spawns.size()<kEffectSpawnCapacity)packet_.spawns.push_back({x,y,float(kind),count,dx,dy,variant,size});
     };
     // Explosion/shot smoke plumes removed (user request 2026-11-29).
     auto smokePuff=[](float,float,float,float,float,unsigned){};   // enemy-shot trail call sites stay no-ops
+    // Unified explosion spawner: handles primary blasts, secondary pops and explosive
+    // projectile impacts with consistent fireball sizing, lighting, sparks and embers.
+    auto spawnBlast=[&](float x,float y,unsigned style,unsigned variant,float energy,float sparkMul,float emberMul,bool isProjectile,bool isSecondary){
+        if(settings.fire && resident_){
+            command(4,x,y,1,float(style),energy,float(variant),1.f+random());
+            const float life=blast_lifetime_seconds(style,energy);
+            blastLights_[blastLightNext_++%blastLights_.size()]={x+float(scene.camera_x),y+float(scene.camera_y),scene.frame,life*60.f,energy,uint8_t(style),scene.room};
+            if(emitDynamicLights){
+                const auto c=blastLightColor(style,0.f,0.f);
+                const float r=(isProjectile?104.f:isSecondary?96.f:(style==1 || style==4)?160.f:142.f)*.70f;
+                const float pwr=(isProjectile?1.05f:isSecondary?.95f:1.45f)*.70f*std::clamp(energy,.45f,1.40f);
+                addDynamicLight({x,y,24.f,r,c[0],c[1],c[2],pwr});
+            }
+        }
+        if(settings.particles && resident_){
+            if(isProjectile){
+                // Crisp projectile detonation: bright spark burst, burning fragments,
+                // fine bouncing flecks and buoyant embers (no floor fires or igniter coals).
+                command(0,x,y,std::round(16.f*energy+7.f+random()*6.f),float(style),energy,0,1);
+                if(random()<.60f)command(0,x,y,1,float(style),energy,2,1);
+                command(0,x,y,std::round(10.f+random()*10.f),float(style),energy,8,1);
+                command(0,x,y-2,std::round((4.f+random()*3.f)*.40f),float(style),.78f,1,1);
+            }else if(isSecondary){
+                command(0,x,y,14,float(style),energy,0,1);
+                if(random()<.22f)command(0,x,y,1,float(style),energy,2,1);
+                command(0,x,y,std::round(6.f+random()*8.f),float(style),energy*(.85f+.55f*random()),8,1);
+                command(0,x,y-2,std::round((2.5f+random()*2.f)*.40f),float(style),.75f,1,1);
+                if(random()<.068f)command(0,x,y,1,float(style),.95f+random()*.35f,7,settings.fire?1.5f:1.f);
+            }else{
+                // White-hot ballistic sparks, arcing burning fragments, glowing igniter coals and fine flecks.
+                command(0,x,y,std::round(((style==1?24.f:style==3?42.f:32.f)*energy+random()*10.f)*1.35f*sparkMul),float(style),energy,0,1);
+                const float frags=std::round((3.5f+energy*2.4f+random()*2.2f)*.25f*emberMul);
+                if(frags>0)command(0,x,y,frags,float(style),energy,2,1);
+                const float roll=random();
+                const float embers=std::round((roll*roll*5.5f*energy*emberMul+1.f+(random()<.65f?1.f:0.f)+(variant==2||variant==4?1.f:0.f))*.20f);
+                if(embers>0)command(0,x,y,embers,float(style),energy*(.82f+.38f*random()),7,settings.fire?1.5f:1.f);
+                command(0,x,y,std::round((18.f+random()*random()*36.f*energy)*sparkMul),float(style),energy*(.75f+.55f*random()),8,1);
+                const float floatEmbers=std::round((7.f+random()*6.f)*.40f*emberMul);
+                if(floatEmbers>0)command(0,x,y-2,floatEmbers,float(style),energy*(.82f+.30f*random()),1,1);
+            }
+        }
+    };
+    // Explosive player shells (grenade 0x4204, rocket 0x4206) burst where they hit: a
+    // compact procedural fireball with sparks and embers. Deduplicated per contact point
+    // and against retail Explosion objects at the same spot on the same frame.
+    // Projectile hits leave no floor fires or fire-starting coals (user, 2026-12-05).
+    std::array<std::array<float,2>,8> shellBlasts{};unsigned shellBlastCount=0;
+    auto shellBlast=[&](float x,float y,float power,EffectElement elem=EffectElement::Default,uint8_t tier=0,bool isCompanion=false){
+        if(!resident_)return;
+        for(unsigned i=0;i<shellBlastCount;++i)
+            if(std::abs(shellBlasts[i][0]-x)<18 && std::abs(shellBlasts[i][1]-y)<18)return;
+        for(const auto& o:scene.objects)
+            if(o.kind==EffectKind::Explosion && std::abs(o.x-x)<18 && std::abs(o.y-y)<18)return;
+        if(shellBlastCount>=shellBlasts.size())return;
+        shellBlasts[shellBlastCount++]={x,y};
+        static constexpr unsigned warm[3]={0,3,5};
+        const unsigned style=elem!=EffectElement::Default
+            ? element_blast_style(elem,tier,random())
+            : warm[std::min(2u,unsigned(random()*3.f))];
+        const float tierMul=isCompanion?.56f:(tier>=4?1.24f:tier==3?1.12f:1.f);
+        const float energy=power*tierMul*(.62f+random()*.16f);
+        spawnBlast(x,y,style,0u,energy,1.f,1.f,true,false);
+        if(!isCompanion && tier>=3 && settings.shockwaves)
+            spawn_arena(ArenaEffect::Shockwave,x,y,energy*.52f*.70f,element_ring_style(elem,tier,style));
+    };
+    auto aimArg=[](float vx,float vy){
+        float turn=std::atan2(vy,vx)/6.2831853f;
+        if(turn<0.f)turn+=1.f;
+        return 2.f+turn;
+    };
     bossSmokeDeath_=cinema.death;
     for(const auto& hit:scene.impacts){
         if(hit.flags&BrokenJoint){
@@ -718,44 +984,94 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
         }
         const float x=hit.x-scene.camera_x,y=hit.y-scene.camera_y;
         const bool metal=hit.flags&MachinePart,boss=hit.flags&BossPart;
+        const bool heavyWpn=hit.weapon==0x4204||hit.weapon==0x4206,energyWpn=hit.weapon==0x4205,spreadWpn=hit.weapon==0x4203;
         WeaponFamily family{};
         if(settings.combat_feedback && settings.weapon_signatures && projectile_weapon_family(hit.weapon,family) &&
            !has_weapon_fx(WeaponFxKind::Impact,family,x,y))
-            queue_weapon_fx(WeaponFxKind::Impact,family,x,y,hit.dx,hit.dy,boss?1.4f:metal?1.15f:1.f);
-        if(settings.combat_feedback)
-            impact(boss||hit.weapon==0x4204||hit.weapon==0x4206?ImpactTier::Medium:ImpactTier::Small);
+            queue_weapon_fx(WeaponFxKind::Impact,family,x,y,hit.dx,hit.dy,
+                            (boss?1.4f:metal?1.15f:1.f)*(hit.companion?.55f:(hit.variant_tier>=3?1.18f:1.f)),hit.color);
+        if(settings.combat_feedback && (!hit.companion || boss))
+            impact(boss||heavyWpn||hit.variant_tier>=4?ImpactTier::Medium:ImpactTier::Small);
+        if(heavyWpn)shellBlast(x,y,boss?1.15f:1.f,hit.element,hit.variant_tier,hit.companion);
+        if((hit.variant || hit.companion) && resident_ && settings.particles &&
+           (hit.element==EffectElement::Cryo || hit.element==EffectElement::Acid ||
+            hit.element==EffectElement::Electric || hit.element==EffectElement::Fire || hit.element==EffectElement::Gold)){
+            const float eStyle=float(element_blast_style(hit.element,hit.variant_tier,random()));
+            const float back=std::hypot(hit.dx,hit.dy)>.05f?aimArg(-hit.dx,-hit.dy):1.f;
+            command(0,x,y,hit.companion?2:(hit.variant_tier>=3?7:4),eStyle,hit.companion?.30f:.42f,0,back);
+            if(!hit.companion && (hit.element==EffectElement::Gold || hit.element==EffectElement::Cryo))
+                command(0,x,y,1,eStyle,.48f,5,1);
+            if(!hit.companion && hit.element==EffectElement::Electric && settings.weapon_impacts)
+                command(15,x,y,1,hit.dx,hit.dy,1,1);
+        }
         if(metal){
-            if(settings.particles)emit(Kind::Spark,x,y,boss?18:7);
+            if(settings.particles){
+                emit(Kind::Spark,x,y,boss?18:7);
+                if(resident_){
+                    const float style=hit.element!=EffectElement::Default
+                        ? float(element_blast_style(hit.element,hit.variant_tier,random()))
+                        : (energyWpn?2.f:spreadWpn?3.f:0.f);
+                    const float back=std::hypot(hit.dx,hit.dy)>.05f?aimArg(-hit.dx,-hit.dy):1.f;
+                    command(0,x,y,boss?12:heavyWpn?9:5,style,boss?.55f:.38f,0,back);
+                    command(0,x,y,boss?10:4,style,boss?.5f:.32f,8,back);
+                    if(settings.weapon_impacts)command(0,x,y,1,style,boss?.55f:.36f,5,1);
+                }
+            }
             if(settings.destruction)command(13,x,y,boss?4:2,hit.dx,hit.dy,1,0);
-            if(settings.blood)command(1,x,y,boss?40:14,hit.dx,hit.dy,1,0); // oil/grease spray
+            if(settings.blood)command(1,x,y,boss?44:16,hit.dx,hit.dy,1,0); // oil/grease spray
         }else{
-            if(settings.blood)command(1,x,y,boss?72:32,hit.dx,hit.dy,0,0);
-            if(settings.persistent_gore)command(11,x,y,1,hit.dx,hit.dy,0,boss?5:2);
+            if(settings.blood)command(1,x,y,boss?56:heavyWpn?34:spreadWpn?26:22,hit.dx,hit.dy,0,0);
+            if(settings.persistent_gore)command(11,x,y,1,hit.dx,hit.dy,0,boss?5:heavyWpn?3:2.5f);
+            if(settings.destruction && resident_ && (heavyWpn || spreadWpn || boss))
+                command(13,x,y,boss?3:heavyWpn?2:1,hit.dx,hit.dy,0,0);
         }
     }
     for(const auto& body:scene.remains){
         float x=body.x-scene.camera_x,y=body.y-scene.camera_y;
         if(x<0 || x>=scene.width || y<24 || y>=scene.height)continue;
         bool metal=body.flags&MachinePart,boss=body.flags&BossPart,blast=body.flags&BlastDeath;
+        if(metal && resident_){
+            // Material death burst: hot sparks, a few burning shards and a puff of
+            // dark smoke; the wreck then smoulders where it fell.
+            if(settings.particles){
+                command(0,x,y-4,std::round((boss?30.f:14.f)+random()*6.f),0,boss?.8f:.55f,0,1);
+                if(boss || random()<.40f)command(0,x,y-4,1,0,.45f,2,1);
+            }
+            if(settings.smoke || settings.fluid_smoke)command(0,x,y-5,boss?4:2,0,.7f,3,1);
+            if(settings.fire || settings.smoke){
+                wrecks_[wreckNext_++%wrecks_.size()]={body.x,body.y,scene.frame,(blast?240.f:168.f)*(.8f+.4f*random()),scene.room};
+            }
+        }else if(resident_ && settings.blood && !blast){
+            // Flesh: a short wet spray puffing up from the body.
+            command(1,x,y-6,boss?28:14,0,-2.f,0,0);
+        }
+        if(blast && settings.particles && resident_){
+            // Whatever a blast kills joins the blast: flecks spit off the body, a
+            // burning chunk or two arcs out on a flame tail. No fire-starting coals
+            // (user, 2026-12-05). Every roll differs per body.
+            const float heat=(boss?1.1f:.6f)+random()*.5f;
+            command(0,x,y-4,std::round(3.f+random()*random()*(boss?22.f:12.f)),0,heat,8,1);
+            if(random()<(metal?.15f:.10f))command(0,x,y-5,1.f,0,heat,2,1);
+        }
         if(blast && settings.explosive_debris && resident_){
-            // Organic blast deaths add a heavy spray along the blast push.
+            // Organic blast deaths add a controlled spray along the blast push.
             if(!metal && settings.blood){
                 const float len=std::hypot(body.blastDx,body.blastDy),k=len>2.f?6.f/len:0.f;
-                command(1,x,y-4,boss?96:64,body.blastDx*k,body.blastDy*k,0,0);
+                command(1,x,y-4,boss?56:36,body.blastDx*k,body.blastDy*k,0,0);
             }
             continue;
         }
-        if(!metal && resident_ && settings.explosive_debris && settings.persistent_gore && packet_.spawns.size()<250){
-            // Every organic kill bursts: torn meat and bone fan out along the
-            // killing shot (the nearest observed hit), with an exit-wound spray.
+        if(!metal && resident_ && settings.explosive_debris && settings.persistent_gore && packet_.spawns.size()<kEffectSpawnCapacity-6){
+            // Organic kills burst along the killing shot with a restrained exit-wound spray.
             float dx=0,dy=0,best=28.f*28.f;
             for(const auto& hit:scene.impacts){
                 const float hx=hit.x-scene.camera_x-x,hy=hit.y-scene.camera_y-y,d2=hx*hx+hy*hy,len=std::hypot(hit.dx,hit.dy);
                 if(d2<best && len>.01f){best=d2;dx=hit.dx/len;dy=hit.dy/len;}
             }
             const float scale=std::clamp(body.scale,.85f,1.6f);
-            packet_.spawns.push_back({x,y-3,float(ArenaEffect::EnemyBlast),std::round((boss?40.f:20.f)*scale),dx,dy,0,.52f});
-            if(settings.blood)command(1,x,y-4,boss?64:44,dx*6,dy*6,0,0); // exit-wound spray
+            packet_.spawns.push_back({x,y-3,float(ArenaEffect::EnemyBlast),std::round((boss?36.f:18.f)*scale),dx,dy,0,.62f});
+            if(settings.blood)command(1,x,y-4,boss?52:32,dx*6.5f,dy*6.5f,0,0);
+            command(11,x,y,1,dx,dy,0,boss?5:3);
         }
         if(metal){
             if(settings.particles)emit(Kind::Spark,x,y-4,boss?64:blast?40:18);
@@ -804,9 +1120,31 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             command(unsigned(ArenaEffect::Brass),float(flash.x)-flash.dx*3.f,float(flash.y)-flash.dy*3.f,1,
                     flash.dx,flash.dy,float(flash.weapon-0x4201u),0);
         if(!settings.muzzle_flash)continue;
-        if(resident_ && packet_.spawns.size()<256)
-            packet_.spawns.push_back({float(flash.x),float(flash.y),float(ArenaEffect::Muzzle),1,flash.dx,flash.dy,1,
+        if(emitDynamicLights){
+            // Brief directional muzzle flash light: projects a forward cone along
+            // the firing direction (~25% dimmer than the previous omni flash) so it
+            // lights crowds and walls ahead without washing behind the player.
+            const bool energy=flash.weapon==0x4205;
+            const bool heavy=flash.weapon==0x4204 || flash.weapon==0x4206;
+            const float mr=energy?.24f:1.f;
+            const float mg=energy?.86f:heavy?.54f:.74f;
+            const float mb=energy?1.f:heavy?.14f:.28f;
+            const float dir2d=std::hypot(flash.dx,flash.dy);
+            if(dir2d>1e-4f){
+                const float fx=flash.dx/dir2d, fy=flash.dy/dir2d, fz=-.22f;
+                const float inv=1.f/std::sqrt(fx*fx+fy*fy+fz*fz);
+                addDynamicLight({float(flash.x)+fx*3.f,float(flash.y)+fy*3.f,
+                    16.f,112.f,mr,mg,mb,1.16f,fx*inv,fy*inv,fz*inv,.54f,.88f});
+            }else{
+                addDynamicLight({float(flash.x),float(flash.y),
+                    16.f,108.f,mr,mg,mb,1.16f});
+            }
+        }
+        if(resident_ && packet_.spawns.size()<kEffectSpawnCapacity){
+            const float wispCount=(flash.weapon==0x4204 || flash.weapon==0x4206)?4.f:3.f;
+            packet_.spawns.push_back({float(flash.x),float(flash.y),float(ArenaEffect::Muzzle),wispCount,flash.dx,flash.dy,1,
                                       flash.weapon>=0x4201 && flash.weapon<=0x4206 ? float(flash.weapon-0x4200u) : 0.f});
+        }
         WeaponFamily family{};
         if(settings.combat_feedback && settings.weapon_signatures && projectile_weapon_family(flash.weapon,family))
             queue_weapon_fx(WeaponFxKind::Muzzle,family,float(flash.x),float(flash.y),flash.dx,flash.dy,1);
@@ -814,29 +1152,97 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     size_t emitters=0;
     unsigned smokeTrails=0;
     for(const auto& obj:scene.objects) {
-        if(++emitters>96 && obj.kind!=EffectKind::Projectile) continue;
+        if(++emitters>96 && obj.kind!=EffectKind::Projectile && obj.kind!=EffectKind::Explosion) continue;
         const auto prior=std::find_if(previous_.objects.begin(),previous_.objects.end(),[&](const auto& old){
             return old.slot==obj.slot && old.kind==obj.kind && old.weapon==obj.weapon && std::abs(old.x-obj.x)<32 && std::abs(old.y-obj.y)<32;});
         bool newly_visible=prior==previous_.objects.end();
         bool launched=newly_visible || (prior->vx==0 && prior->vy==0 && (obj.vx!=0 || obj.vy!=0));
+        // Variant floor hazards (VariantChild::Patch=2 napalm/acid/frost pools, VariantChild::Trail=3 afterburner):
+        // ignite real procedural groundFire + flickering true-colored floor light + rising elemental sparks!
+        if(resident_ && (obj.child_kind==2 || obj.child_kind==3)){
+            const unsigned pStyle=obj.element==EffectElement::Acid?6u:
+                                  obj.element==EffectElement::Cryo?7u:
+                                  obj.element==EffectElement::Electric?2u:1u;
+            const float energy=obj.companion?.44f:(obj.child_kind==2?.78f:.52f);
+            if((newly_visible || ((scene.frame+obj.slot)%270u)==0u) && settings.fire){
+                const float seed=1.f+random();
+                command(4,obj.x,obj.y+2.f,1,float(pStyle),energy,0.f,-seed);
+                const float dur=ground_fire_seconds(seed,energy);
+                fireGroups_[fireNext_++%fireGroups_.size()]={obj.x+float(scene.camera_x),obj.y+2.f+float(scene.camera_y),scene.frame,dur*60.f,uint8_t(pStyle),scene.room};
+            }
+            if(settings.particles && ((scene.frame+obj.slot)%15u)==0u){
+                command(0,obj.x+(random()-.5f)*6.f,obj.y,1,float(pStyle),.45f,1,1);
+                if(obj.element==EffectElement::Acid || obj.element==EffectElement::Cryo)
+                    command(0,obj.x+(random()-.5f)*5.f,obj.y-1.f,1,float(pStyle),.36f,5,1);
+            }
+            continue;
+        }
         // Brass ejects from the gun for every shot, including the standard 0x4201
         // whose retail sprite owns the rest of its flight. Start a few pixels behind
         // the measured firing tip (the ejection port), not at the bullet sprite.
         if(newly_visible && settings.brass && !obj.raster_muzzle &&
            (obj.kind==EffectKind::Projectile || obj.kind==EffectKind::EnemyShot)) {
             const unsigned casing=obj.kind==EffectKind::EnemyShot ? (obj.weapon==0x8500 ? 6u : 7u) :
+                obj.shotgun ? 3u :
                 (obj.weapon>=0x4201 && obj.weapon<=0x4206 ? obj.weapon-0x4201u : 0u);
             const float speed=std::hypot(obj.vx,obj.vy);
             float ex=obj.barrel?obj.muzzle_x:obj.x-obj.vx, ey=obj.barrel?obj.muzzle_y:obj.y-obj.vy;
             if(speed>.1f){ex-=obj.vx/speed*3.f;ey-=obj.vy/speed*3.f;}
             command(unsigned(ArenaEffect::Brass),ex,ey,1,obj.vx,obj.vy,float(casing),0);
         }
+        // Rocket exhaust and grenade fuse: each shot trails its own motor or fuse.
+        if(resident_ && obj.kind==EffectKind::Projectile && !newly_visible && (obj.weapon==0x4206 || obj.weapon==0x4204)){
+            const float speed=std::hypot(obj.vx,obj.vy);
+            if(speed>.1f){
+                const float ux=obj.vx/speed,uy=obj.vy/speed,nx=obj.x-ux*5.f,ny=obj.y-uy*5.f;
+                float back=std::atan2(-uy,-ux);if(back<0)back+=6.2831853f;
+                const float aim=2.f+back/6.2831853f;   // kind-0 puff aimed back along the flight
+                const float rStyle=obj.element!=EffectElement::Default?float(element_blast_style(obj.element,obj.variant_tier,random())):0.f;
+                if(obj.weapon==0x4206){
+                    if(settings.fire && (scene.frame%5u)==0u)command(0,nx,ny,1,rStyle,.46f,4,aim);
+                    if((settings.smoke || settings.fluid_smoke) && (scene.frame&1))command(0,nx-ux*3.f,ny-uy*3.f,1,rStyle,.45f,3,aim);
+                    if(settings.particles && (scene.frame&1))command(0,nx,ny,1,rStyle,.38f,0,1);
+                }else if(settings.particles && (scene.frame%10u)==0u)command(0,nx,ny,1,rStyle,.34f,1,1);
+            }
+        }
+        // Cobra flame stream and wall-man fireballs burn as procedural fire over the retail art.
+        if(resident_ && obj.kind==EffectKind::Flame && settings.fire){
+            // Flames emitted near non-score HUD (banners/TV monitor) stay clear of it;
+            // score panels allow flames and effects to rise across them.
+            const bool nearHud=std::any_of(scene.hud.begin(),scene.hud.end(),[&](const HudPart& h){
+                return !h.scorePanel && obj.x>h.x-8 && obj.x<h.x+h.w+8 && obj.y>h.y-14 && obj.y<h.y+h.h+8;});
+            if(nearHud)continue;
+            if(obj.companion){
+                if(((scene.frame+obj.slot)%10u)==0u)command(0,obj.x+(random()-.5f)*std::min(obj.w,8.f),obj.y+(random()-.5f)*std::min(obj.h,6.f),1,0,.42f,4,1);
+                continue;
+            }
+            if(((scene.frame+obj.slot)%10u)==0u)command(0,obj.x+(random()-.5f)*std::min(obj.w,16.f),obj.y+(random()-.5f)*std::min(obj.h,12.f),1,0,.75f,4,1);
+            if(settings.particles && random()<.044f)command(0,obj.x,obj.y,1,0,.4f,1,1);
+            if((settings.smoke || settings.fluid_smoke) && random()<.12f)command(0,obj.x,obj.y-4,1,0,.5f,3,1);
+            continue;
+        }
+        if(resident_ && obj.kind==EffectKind::Shrapnel){
+            // Each fragment trails sparks and a thin smoke line.
+            if(settings.particles && !newly_visible && (scene.frame&1))command(0,obj.x,obj.y,1,3,.4f,0,1);
+            if((settings.smoke || settings.fluid_smoke) && !newly_visible && random()<.35f)command(0,obj.x,obj.y,1,0,.4f,3,1);
+            continue;
+        }
         if(obj.kind==EffectKind::Projectile && obj.weapon!=0x4206){
             const float speed=std::hypot(obj.vx,obj.vy);
-            if(!obj.raster_muzzle && launched && settings.muzzle_flash && speed>.1f)
-                command(unsigned(ArenaEffect::Muzzle),obj.barrel?obj.muzzle_x:obj.x-obj.vx,
-                        obj.barrel?obj.muzzle_y:obj.y-obj.vy,1,obj.vx/speed,obj.vy/speed,0,float(obj.weapon-0x4200u));
-            if(obj.weapon==0x4201)continue; // its retail sprite owns the rest of its flight
+            if(!obj.raster_muzzle && launched && settings.muzzle_flash && speed>.1f){
+                const unsigned mCode=obj.variant?element_muzzle_code(obj.element,obj.shotgun):0u;
+                const float mx=obj.barrel?obj.muzzle_x:obj.x-obj.vx, my=obj.barrel?obj.muzzle_y:obj.y-obj.vy;
+                const float wispCount=(obj.shotgun || obj.weapon==0x4204)?4.f:3.f;
+                command(unsigned(ArenaEffect::Muzzle),mx,my,wispCount,obj.vx/speed,obj.vy/speed,0,
+                        float((obj.weapon-0x4200u)+mCode*8u));
+                // Pump-action shotguns kick a hot forward blast cone of sparks on trigger pull!
+                if(obj.shotgun && resident_ && settings.particles){
+                    const float sStyle=obj.element!=EffectElement::Default?float(element_blast_style(obj.element,obj.variant_tier,random())):0.f;
+                    command(0,mx,my,obj.variant_tier>=3?6:4,sStyle,obj.variant_tier>=3?.52f:.38f,0,aimArg(obj.vx,obj.vy));
+                    if(settings.combat_feedback)impact(obj.variant_tier>=4?ImpactTier::Medium:ImpactTier::Small);
+                }
+            }
+            if(obj.weapon==0x4201 && !obj.variant)continue; // plain retail gun keeps exact baseline flight
         }
         if(!newly_visible && scene.studio.boss && obj.kind==EffectKind::EnemyShot &&
            scene.frame/10!=previous_.frame/10 && smokeTrails<2){
@@ -853,18 +1259,40 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             if(!obj.raster_muzzle && weaponFxObjectContinuity_ && launched && speed>.1f){
                 const float x=obj.barrel?obj.muzzle_x:obj.x-obj.vx;
                 const float y=obj.barrel?obj.muzzle_y:obj.y-obj.vy;
-                queue_weapon_fx(WeaponFxKind::Muzzle,family,x,y,obj.vx/speed,obj.vy/speed,1);
+                queue_weapon_fx(WeaponFxKind::Muzzle,family,x,y,obj.vx/speed,obj.vy/speed,
+                                obj.shotgun?1.45f:obj.variant_tier>=3?1.25f:1.f,obj.color);
             }
-            if(!newly_visible){
+            if(!newly_visible && speed>.1f){
                 const float oldSpeed=std::hypot(prior->vx,prior->vy);
-                if(speed>.1f && oldSpeed>.1f){
+                bool bounced=false;
+                if(oldSpeed>.1f){
                     const float dot=(obj.vx*prior->vx+obj.vy*prior->vy)/(speed*oldSpeed);
                     if(dot<-.35f){
-                        queue_weapon_fx(WeaponFxKind::Ricochet,family,obj.x,obj.y,obj.vx/speed,obj.vy/speed,1);
+                        bounced=true;
+                        queue_weapon_fx(WeaponFxKind::Ricochet,family,obj.x,obj.y,obj.vx/speed,obj.vy/speed,
+                                        obj.variant?1.25f:1.f,obj.color);
+                        if(obj.variant && resident_ && settings.particles){
+                            const float rStyle=obj.element!=EffectElement::Default?float(element_blast_style(obj.element,obj.variant_tier,random())):2.f;
+                            command(0,obj.x,obj.y,5,rStyle,.44f,0,aimArg(obj.vx,obj.vy));
+                            command(0,obj.x,obj.y,1,rStyle,.42f,5,1);
+                        }
                         if(settings.combat_feedback)impact(ImpactTier::Small);
                     }
                 }
+                // Variant projectiles leave a crisp custom-tinted flight wake & elemental flight flecks!
+                if(!bounced && obj.variant && ((scene.frame+obj.slot)&1u)==0u){
+                    queue_weapon_fx(WeaponFxKind::Wake,family,obj.x,obj.y,obj.vx/speed,obj.vy/speed,
+                                    obj.variant_tier>=4?1.35f:obj.variant_tier==3?1.15f:.92f,obj.color);
+                }
             }
+        }
+        // Subtle elemental flight sparks on special variant/turret shots (Fire/Cryo/Electric/Acid/Gold/Tier 3-4).
+        if(resident_ && obj.kind==EffectKind::Projectile && obj.variant && !newly_visible && settings.particles &&
+           ((scene.frame+obj.slot)%3u)==0u &&
+           (obj.variant_tier>=3 || obj.element==EffectElement::Fire || obj.element==EffectElement::Cryo ||
+            obj.element==EffectElement::Electric || obj.element==EffectElement::Acid || obj.element==EffectElement::Gold)){
+            const float fStyle=obj.element!=EffectElement::Default?float(element_blast_style(obj.element,obj.variant_tier,random())):3.f;
+            command(0,obj.x,obj.y,1,fStyle,.34f,obj.element==EffectElement::Gold||obj.element==EffectElement::Cryo?5.f:8.f,1.f);
         }
         if(launched && (settings.muzzle_flash || settings.weapon_impacts || settings.fluid_smoke) && (obj.kind==EffectKind::EnemyShot ||
            (obj.kind==EffectKind::Projectile && obj.weapon!=0x4204 && obj.weapon!=0x4206))){
@@ -887,7 +1315,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             }
             float speed=std::hypot(dx,dy);
             if(speed>.1f){
-                if(settings.muzzle_flash && obj.kind==EffectKind::EnemyShot)spawn_arena(ArenaEffect::Muzzle,x,y,dx/speed,dy/speed);
+                if(settings.muzzle_flash && obj.kind==EffectKind::EnemyShot)command(unsigned(ArenaEffect::Muzzle),x,y,2,dx/speed,dy/speed,0,0);
                 if(settings.fluid_smoke){
                     if(scene.studio.boss && obj.kind==EffectKind::EnemyShot)
                         smokePuff(x,y,dx/speed,dy/speed,.55f,2);
@@ -917,54 +1345,66 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             if(newly_visible && settings.blood) emit(Kind::Blood,obj.x,obj.y,24);
             if(newly_visible && settings.debris) emit(Kind::Debris,obj.x,obj.y,5);
         } else if(obj.kind==EffectKind::Explosion) {
-            if(newly_visible && settings.combat_feedback)impact(ImpactTier::Large);
-            // The pressure ring and scorch belong to Weapon impacts; Dynamic smoke adds its plume separately.
-            if(newly_visible && settings.weapon_impacts)command(15,obj.x,obj.y,1,0,0,2,0);
+            const bool cmpBlast=obj.companion;
+            if(newly_visible && settings.combat_feedback && !cmpBlast)impact(ImpactTier::Large);
+            // The pressure ring and scorch belong to Weapon impacts.
+            if(newly_visible && settings.weapon_impacts && !cmpBlast)command(15,obj.x,obj.y,1,0,0,2,0);
             // Every blast rolls its own style and yield, so successive explosions differ:
             // 0 high explosive, 1 thermobaric, 2 plasma, 3 thermite, 4 annihilation, 5 toroidal.
             if(newly_visible){
-                // Mostly warm fireballs; the blue ionised styles (2, 4) are a rare 10%.
+                // Mostly warm fireballs on retail blasts; variant/turret/companion blasts match their exact element & tier!
                 static constexpr unsigned warm[4]={0,1,3,5};
-                const unsigned style=random()<.1f?(random()<.5f?2u:4u):warm[std::min(3u,unsigned(random()*4.f))];
-                const float energy=(scene.studio.boss?1.3f:1.f)*(.78f+random()*.5f);
+                const unsigned style=((obj.variant || cmpBlast) && obj.element!=EffectElement::Default)
+                    ? element_blast_style(obj.element,obj.variant_tier,random())
+                    : (random()<.1f?(random()<.5f?2u:4u):warm[std::min(3u,unsigned(random()*4.f))]);
+                const float tierScale=obj.variant_tier>=4?1.24f:obj.variant_tier==3?1.12f:obj.variant_tier==1?.95f:1.f;
+                const float energy=cmpBlast
+                    ? (.42f+random()*.12f)
+                    : ((scene.studio.boss?1.24f:1.08f)*tierScale*(.88f+random()*.32f));
+                const float sparkMul=cmpBlast?.55f:((.78f+random()*.95f)*(obj.variant_tier>=3?1.20f:1.f));
+                const float emberMul=cmpBlast?.50f:(.72f+random()*.95f);
                 blastStyle_[obj.slot&255]=uint8_t(style);
-                // Fireball: b=(style,energy,0,seed>0) marks the procedural blast over the retail sprite.
-                // Shape variant: classic, mushroom, ground burst, chain cluster, fuel-air.
-                const unsigned variant=std::min(4u,unsigned(random()*5.f));
-                if(settings.fire)command(4,obj.x,obj.y,1,float(style),energy,float(variant),1+random());
-                // White-hot ballistic sparks with drag, gravity and floor bounce.
-                if(settings.particles)command(0,obj.x,obj.y,std::round((style==1?22.f:style==3?46.f:32.f)*energy+random()*10.f),float(style),energy,0,1);
-                // Burning fragments (b.z=2): a few heavy chunks arcing out on flame tails.
-                if(settings.particles && resident_)command(0,obj.x,obj.y,std::round(3.f+energy*2.f+random()*2.f),float(style),energy,2,1);
-                // Ground fires (b.w<0): burning floor patches left around the blast in its palette.
-                if(settings.fire && resident_){
-                    const unsigned patches=(variant==4?4u:2u)+(random()<.5f?1u:0u);
-                    for(unsigned i=0;i<patches;++i){
-                        const float a=random()*6.2831853f,reach=6.f+random()*(variant==2?14.f:10.f);
-                        command(4,obj.x+std::cos(a)*reach,obj.y+5.f+std::sin(a)*reach*.55f,1,float(style),energy,float(variant),-(1.f+random()));
-                    }
+                // Shape variant 0..4: classic, mushroom, ground burst, chain cluster, fuel-air.
+                const unsigned variant=cmpBlast?0u:((obj.variant_tier>=4 && random()<.5f)?4u:std::min(4u,unsigned(random()*5.f)));
+                spawnBlast(obj.x,obj.y,style,variant,energy,sparkMul,emberMul,cmpBlast,false);
+                if(!cmpBlast && resident_ && settings.particles && (obj.element==EffectElement::Gold || obj.variant_tier>=4)){
+                    command(0,obj.x,obj.y-2.f,obj.variant_tier>=4?5:3,float(style),.9f,5,1);
                 }
-                // Chained secondary detonations follow at three-frame intervals.
-                // Chain clusters crackle with more, quicker pops.
-                blastNext_[obj.slot&255]=scene.frame+3;
-                blastLeft_[obj.slot&255]=uint8_t((scene.studio.boss?3:2)+(variant==3?1:0));
-                // Pressure front: radius follows yield; style picks condensation, ion or dust ring.
-                const float ring=style==2||style==4?1.f:style==1?3.f:style==0?2.f:0.f;
-                if(settings.shockwaves)spawn_arena(ArenaEffect::Shockwave,obj.x,obj.y,
-                    energy*(style==1?1.35f:style==4?1.5f:style==3?.75f:1.f),ring);
+                // Ground fires (b.w<0): 0-1 burning floor patches near the blast (skipped for companion blasts).
+                if(!cmpBlast && settings.fire && resident_){
+                    const unsigned patches=(variant==4?1u:(random()<.66f?1u:0u));
+                    float longest=0;
+                    for(unsigned i=0;i<patches;++i){
+                        const float a=(float(i)/float(patches)+random()*.32f)*6.2831853f;
+                        const float reach=5.5f+random()*(variant==2?12.5f:10.f);
+                        const float seed=1.f+random();
+                        longest=std::max(longest,ground_fire_seconds(seed,energy));
+                        command(4,obj.x+std::cos(a)*reach,obj.y+4.f+std::sin(a)*reach*.58f,1,float(style),energy,float(variant),-seed);
+                    }
+                    if(patches>0)fireGroups_[fireNext_++%fireGroups_.size()]={obj.x+float(scene.camera_x),obj.y+4.f+float(scene.camera_y),scene.frame,longest*60.f,uint8_t(style),scene.room};
+                }
+                // Chained secondary detonations boil outward from the primary fireball (skipped for companion blasts).
+                blastNext_[obj.slot&255]=scene.frame+2+unsigned(random()*4.f);
+                blastLeft_[obj.slot&255]=cmpBlast?0u:uint8_t((scene.studio.boss?3:2)+unsigned(random()*2.f)+(variant==3||obj.variant_tier>=4?1:0));
+                // Pressure front: radius follows yield; element/style picks ion, acid, frost, gold, dust or condensation ring.
+                const float ring=(obj.variant && obj.element!=EffectElement::Default)
+                    ? element_ring_style(obj.element,obj.variant_tier,style)
+                    : (style==2||style==4?1.f:style==1?3.f:style==0?2.f:0.f);
+                if(!cmpBlast && settings.shockwaves)spawn_arena(ArenaEffect::Shockwave,obj.x,obj.y,
+                    energy*(style==1?1.10f:style==4?1.18f:style==3?.72f:.92f)*.70f,ring);
             }
             else if(auto& left=blastLeft_[obj.slot&255];left && settings.fire && resident_ && scene.frame>=blastNext_[obj.slot&255]){
-                // Small off-centre pop with its own sparks: the blast crackles instead of ending in one puff.
-                --left;blastNext_[obj.slot&255]=scene.frame+3;
-                const float a=random()*6.2831853f,reach=13.f+random()*12.f;
-                const float sx=obj.x+std::cos(a)*reach,sy=obj.y+std::sin(a)*reach*.75f;
-                const float style=float(blastStyle_[obj.slot&255]),energy=(scene.studio.boss?.62f:.48f)+random()*.16f;
-                command(4,sx,sy,1,style,energy,0,1+random());
-                if(settings.particles)command(0,sx,sy,6,style,energy,0,1);
+                // Off-centre rolling secondary fireball with its own sparks & embers.
+                --left;blastNext_[obj.slot&255]=scene.frame+3+unsigned(random()*4.f);
+                const float a=random()*6.2831853f,reach=6.3f+random()*8.4f;
+                const float sx=obj.x+std::cos(a)*reach,sy=obj.y+std::sin(a)*reach*.72f;
+                const unsigned uStyle=blastStyle_[obj.slot&255];
+                const float energy=(scene.studio.boss?.68f:.58f)+random()*.16f;
+                spawnBlast(sx,sy,uStyle,0u,energy,1.f,1.f,false,true);
             }
-            if(newly_visible && settings.voxels) emit(Kind::Voxel,obj.x,obj.y,8,true);
-            if(newly_visible && settings.debris) emit(Kind::Debris,obj.x,obj.y,6,true);
-            if(newly_visible && settings.particles) emit(Kind::Spark,obj.x,obj.y,12);
+            if(newly_visible && settings.voxels) emit(Kind::Voxel,obj.x,obj.y,cmpBlast?3:8,true);
+            if(newly_visible && settings.debris) emit(Kind::Debris,obj.x,obj.y,cmpBlast?2:6,true);
+            if(newly_visible && settings.particles) emit(Kind::Spark,obj.x,obj.y,cmpBlast?5:12);
             // Stable per-object patterns share the existing Fire/Smoke controls.
             // Cosmetic origins only: never replace the retail explosion/damage.
             const unsigned variant=((obj.slot>>4)^unsigned(obj.x*17)^unsigned(obj.y*31))&3u;
@@ -984,8 +1424,8 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             // Explosion smoke replaced by fire embers/sparks (user request 2026-11-29):
             // slow buoyant flecks that twinkle and cool (resident shader kind 0, b.z=1).
             if(newly_visible && (settings.fire || settings.smoke)) {
-                if(resident_)command(0,obj.x,obj.y-2,float(14+variant*4)+std::round(random()*6.f),float(variant&1?2:0),.9f,1,1);
-                else emit(Kind::Spark,obj.x,obj.y-2,10);
+                if(resident_)command(0,obj.x,obj.y-2,cmpBlast?std::round(1.2f+random()*.8f):std::round((float(8+(variant&3u)*2)+random()*6.f)*.56f),float(blastStyle_[obj.slot&255]),cmpBlast?.65f:1.0f,1,1);
+                else emit(Kind::Spark,obj.x,obj.y-2,cmpBlast?1:3);
             }
 
         }
@@ -1011,52 +1451,233 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             WeaponFamily family{};
             if(settings.combat_feedback && settings.weapon_signatures && projectile_weapon_family(old.weapon,family) &&
                !has_weapon_fx(WeaponFxKind::Impact,family,x,y))
-                queue_weapon_fx(WeaponFxKind::Impact,family,x,y,old.vx,old.vy,target.metal?1.2f:1.f);
-            if(settings.combat_feedback)impact(target.metal?ImpactTier::Medium:ImpactTier::Small);
+                queue_weapon_fx(WeaponFxKind::Impact,family,x,y,old.vx,old.vy,(target.metal?1.2f:1.f)*(old.companion?.55f:(old.variant_tier>=3?1.15f:1.f)),old.color);
+            if(settings.combat_feedback && !old.companion)impact(target.metal?ImpactTier::Medium:ImpactTier::Small);
             if(settings.persistent_gore)command(11,x,y,1,old.vx,old.vy,target.metal?1:0,target.metal?3:6);
-            if(settings.weapon_impacts || settings.fluid_smoke)command(15,x,y,1,old.vx,old.vy,old.weapon==0x4204?2:old.weapon==0x4205?1:3,1);
+            if(!old.companion && (settings.weapon_impacts || settings.fluid_smoke))command(15,x,y,1,old.vx,old.vy,
+                old.weapon==0x4204?2:(old.weapon==0x4205 || old.element==EffectElement::Electric || old.element==EffectElement::Cryo)?1:3,1);
+            if(old.weapon==0x4204||old.weapon==0x4206)shellBlast(x,y,1.f,old.element,old.variant_tier,old.companion);
             if(target.metal) {
-                if(settings.particles)emit(Kind::Spark,x,y,scene.studio.boss?24:5);
+                if(settings.particles)emit(Kind::Spark,x,y,old.companion?3:(scene.studio.boss?24:5));
+                if(settings.particles && resident_){
+                    const float style=old.element!=EffectElement::Default
+                        ? float(element_blast_style(old.element,old.variant_tier,random()))
+                        : (old.weapon==0x4205?2.f:old.weapon==0x4203?3.f:0.f);
+                    const float back=std::hypot(old.vx,old.vy)>.05f?aimArg(-old.vx,-old.vy):1.f;
+                    command(0,x,y,old.companion?3:(old.weapon==0x4204||old.weapon==0x4206?9:5),style,old.companion?.28f:.38f,0,back);
+                    command(0,x,y,old.companion?2:4,style,old.companion?.24f:.3f,8,back);
+                    if(!old.companion && settings.weapon_impacts)command(0,x,y,1,style,.34f,5,1);
+                }
                 if(settings.blood && scene.impacts.empty())command(1,x,y,scene.studio.boss?48:18,old.vx,old.vy,1,0);
             } else {
                 if(settings.blood && scene.impacts.empty()){
-                    if(resident_)command(1,x,y,scene.studio.boss?104:52,old.vx,old.vy,0,0);
-                    else emit(Kind::Blood,x,y,scene.studio.boss?52:26);
+                    if(resident_)command(1,x,y,scene.studio.boss?68:34,old.vx,old.vy,0,0);
+                    else emit(Kind::Blood,x,y,scene.studio.boss?36:18);
                 }
-                if(settings.debris)emit(Kind::Debris,x,y,5);
-                if(settings.voxels)emit(Kind::Voxel,x,y,3);
+                if(settings.debris)emit(Kind::Debris,x,y,4);
+                if(settings.voxels)emit(Kind::Voxel,x,y,2);
             }
             hit=true;break;
         }
         if(hit || now!=scene.objects.end())continue;
         float x=old.x,y=old.y;
         const auto& floor=scene.geometry.floor;
-        const float front=floor.y+floor.h;
-        const bool nearFront=floor.h>0 && old.vy>0 && old.y+old.vy>=front;
-        bool frontContact=false;
-        if(nearFront){
-            const float contactX=old.x+(front-old.y)*(old.vx/old.vy);
-            if(contactX>=floor.x && contactX<floor.x+floor.w){
-                x=contactX;
-                y=front;
-                frontContact=true;
+        const float leftWall=floor.x,rightWall=floor.x+floor.w,front=floor.y+floor.h;
+        // Side walls slope outward from the floor edge to the outer bezel (~20 px in 16:9,
+        // ~18 px in 4:3). Project side-wall impacts onto the middle of the wall face
+        // rather than the floor skirting at the base of the wall.
+        const float wallMid=floor.w>400.f?11.f:9.f;
+        const float leftFace=std::max(5.f,leftWall-wallMid);
+        const float rightFace=std::min(float(scene.width)-6.f,rightWall+wallMid);
+        const unsigned openGates=scene.geometry.openGates;
+        bool frontContact=false,leftContact=false,rightContact=false;
+        if(floor.w>0 && floor.h>0){
+            if(old.vy>0 && old.y+old.vy>=front){
+                const float contactX=old.x+(front-old.y)*(old.vx/old.vy);
+                if(contactX>=leftWall && contactX<rightWall){
+                    x=contactX;
+                    y=front;
+                    frontContact=true;
+                }
+            }
+            if(!frontContact && (old.x<leftWall || (old.vx<0 && old.x+old.vx<=leftWall))){
+                const float contactY=old.vx<0 ? std::clamp(old.y+(leftFace-old.x)*(old.vy/old.vx),33.f,front) : old.y;
+                if(contactY>=33.f && contactY<=front &&
+                   !((openGates&1u) && contactY>=111.f && contactY<169.f)){
+                    x=leftFace;
+                    y=contactY;
+                    leftContact=true;
+                }
+            }
+            if(!frontContact && !leftContact && (old.x>rightWall || (old.vx>0 && old.x+old.vx>=rightWall))){
+                const float contactY=old.vx>0 ? std::clamp(old.y+(rightFace-old.x)*(old.vy/old.vx),33.f,front) : old.y;
+                if(contactY>=33.f && contactY<=front &&
+                   !((openGates&2u) && contactY>=111.f && contactY<169.f)){
+                    x=rightFace;
+                    y=contactY;
+                    rightContact=true;
+                }
             }
         }
-        if(frontContact || old.x<12 || old.x>scene.width-13 || old.y<33 ||
+        if(frontContact || leftContact || rightContact || old.y<33 ||
+           (floor.w<=0 && (old.x<12 || old.x>scene.width-13)) ||
            (floor.h<=0 && old.y>scene.height-13)) {
             WeaponFamily family{};
             if(settings.combat_feedback && settings.weapon_signatures && projectile_weapon_family(old.weapon,family)){
                 const float speed=std::hypot(old.vx,old.vy);
                 if(speed>.1f)
-                    queue_weapon_fx(WeaponFxKind::Ricochet,family,x,y,old.vx/speed,old.vy/speed,.8f);
+                    queue_weapon_fx(WeaponFxKind::Ricochet,family,x,y,old.vx/speed,old.vy/speed,old.companion?.45f:.8f,old.color);
             }
-            if(settings.combat_feedback)impact(ImpactTier::Small);
-            if(settings.particles)emit(Kind::Spark,x,y,4);
+            if(settings.combat_feedback && !old.companion)impact(ImpactTier::Small);
+            if(settings.particles)emit(Kind::Spark,x,y,old.companion?2:4);
+            if(resident_ && (settings.weapon_impacts || settings.particles)){
+                // Wall hits chip the surface: physically reflected ricochet sparks, fine
+                // bouncing flecks, a crisp chip glint, and a subtle dust puff off the wall.
+                const bool heavy=old.weapon==0x4204 || old.weapon==0x4206,energy=old.weapon==0x4205;
+                float rx=old.vx,ry=old.vy;
+                if(frontContact || (floor.h<=0 && old.y>scene.height-13))ry=-std::abs(ry)-1.5f;
+                else if(old.y<33)ry=std::abs(ry)+1.5f;
+                else if(leftContact || (floor.w<=0 && old.x<12))rx=std::abs(rx)+1.5f;
+                else if(rightContact || (floor.w<=0 && old.x>scene.width-13))rx=-std::abs(rx)-1.5f;
+                const float bounce=aimArg(rx,ry);
+                const float style=old.element!=EffectElement::Default
+                    ? float(element_blast_style(old.element,old.variant_tier,random()))
+                    : (energy?2.f:0.f);
+                if(settings.particles){
+                    command(0,x,y,old.companion?3:(heavy?10:energy?7:5),style,old.companion?.26f:(heavy?.52f:.36f),0,bounce);
+                    command(0,x,y,old.companion?2:(heavy?8:5),style,old.companion?.24f:(heavy?.45f:.32f),8,bounce);
+                }
+                if(!old.companion && settings.weapon_impacts){
+                    command(0,x,y,1,style,heavy?.5f:.32f,5,1);
+                    if(energy || old.element==EffectElement::Electric || old.element==EffectElement::Cryo)
+                        command(15,x,y,1,rx,ry,1,1);
+                }
+                if(!old.companion)command(0,x,y,heavy?3:2,0,.42f,6,bounce);
+                if(heavy && !old.companion && settings.fire && random()<.40f)command(0,x,y,1,style,.6f,4,bounce);
+                if(heavy)shellBlast(x,y,.9f,old.element,old.variant_tier,old.companion);
+            }
         }
     }
     contacts_=std::move(contacts);
+    if(resident_){
+        // Mr. Shrapnel's GOODNEWS releases five SHRAPNL pieces at once: a fragmentation
+        // ring of white-hot sparks and burning shards from their common origin.
+        float fx=0,fy=0;unsigned fresh=0;
+        for(const auto& obj:scene.objects){
+            if(obj.kind!=EffectKind::Shrapnel)continue;
+            const bool seen=std::any_of(previous_.objects.begin(),previous_.objects.end(),
+                [&](const auto& o){return o.slot==obj.slot && o.kind==EffectKind::Shrapnel;});
+            if(!seen){fx+=obj.x;fy+=obj.y;++fresh;}
+        }
+        if(fresh>=3){
+            fx/=float(fresh);fy/=float(fresh);
+            if(settings.particles){
+                // FAT_EXP already brings its own fireball: keep the ring itself lean.
+                command(0,fx,fy,std::round(20.f+random()*6.f),0,.85f,0,1);
+                if(random()<.80f)command(0,fx,fy,1,0,.8f,2,1);
+                command(0,fx,fy,1,0,.6f,1,1);
+            }
+            if(settings.combat_feedback)impact(ImpactTier::Large);
+        }
+        // Pickups: an occasional glint on the polished icon; collecting one releases
+        // a burst of gold sparkle where it lay.
+        if(settings.particles){
+            for(const auto& c:scene.casters){
+                if(c.material!=6.f || c.w<=0)continue;
+                const unsigned h=unsigned(c.x*7.f+c.y*13.f)%53u;
+                if((scene.frame+h)/53u!=(previous_.frame+h)/53u)
+                    command(0,c.x+c.w*(.2f+.6f*random()),c.y+c.h*(.15f+.45f*random()),1,0,.6f,5,1);
+            }
+            for(const auto& c:previous_.casters){
+                if(c.material!=6.f || c.w<=0)continue;
+                const float cx=c.x+c.w*.5f,cy=c.y+c.h*.5f;
+                const bool still=std::any_of(scene.casters.begin(),scene.casters.end(),[&](const auto& n){
+                    return n.material==6.f && std::abs(n.x+n.w*.5f-cx)<8 && std::abs(n.y+n.h*.5f-cy)<8;});
+                if(still)continue;
+                const bool taken=std::any_of(previous_.casters.begin(),previous_.casters.end(),[&](const auto& p){
+                    return p.player>0 && std::abs(p.x+p.w*.5f-cx)<p.w*.5f+c.w*.5f+6 && std::abs(p.foot-(c.y+c.h))<22;});
+                if(!taken)continue;
+                command(0,cx,cy,3,0,.8f,5,1);
+                command(0,cx,cy,2,0,.5f,1,1);
+                command(0,cx,cy,8,3,.4f,0,1);
+            }
+        }
+        // Variant & Turret pickup celebration shows (tier-scaled elemental fountains, star glints & shockwaves!).
+        for(const auto& pb:scene.pickup_bursts){
+            const unsigned pStyle=pb.element!=EffectElement::Default?element_blast_style(pb.element,pb.tier,random()):3u;
+            const float ring=element_ring_style(pb.element,pb.tier,pStyle);
+            if(settings.particles){
+                const int glints=pb.tier>=4?8:pb.tier==3?5:pb.tier==2?3:2;
+                const int sparks=pb.tier>=4?24:pb.tier==3?16:pb.tier==2?10:6;
+                const int embers=pb.tier>=4?3:pb.tier==3?2:1;
+                command(0,pb.x,pb.y-4.f,float(glints),float(pStyle),pb.tier>=3?.95f:.72f,5,1);
+                command(0,pb.x,pb.y-4.f,float(sparks),float(pStyle),pb.tier>=4?.82f:.58f,0,1);
+                command(0,pb.x,pb.y-2.f,float(embers),float(pStyle),pb.tier>=3?.68f:.48f,1,1);
+                if(pb.tier>=4)command(0,pb.x,pb.y-4.f,2,3.f,.76f,2,1); // Ultra golden comets!
+            }
+            if(settings.shockwaves && pb.tier>=3){
+                spawn_arena(ArenaEffect::Shockwave,pb.x,pb.y,pb.tier>=4?.88f:.58f,ring);
+                if(pb.tier>=4)spawn_arena(ArenaEffect::Shockwave,pb.x,pb.y,.52f,6.f);
+            }
+            if(settings.combat_feedback && pb.tier>=2)
+                impact(pb.tier>=3?ImpactTier::Medium:ImpactTier::Small,pb.tier>=4);
+        }
+        // Live turret beams: endpoint impact sparks, ion flashes & Tier 4 shockwave rings!
+        for(const auto& bm:scene.turret_beams){
+            if(bm.kind==3)continue;
+            const unsigned bStyle=bm.element!=EffectElement::Default?element_blast_style(bm.element,bm.tier,random()):2u;
+            const float dx=bm.x1-bm.x0,dy=bm.y1-bm.y0;
+            const float len=std::hypot(dx,dy);
+            const float back=len>1.f?aimArg(-dx,-dy):1.f;
+            if(settings.particles && ((scene.frame+unsigned(bm.x1))&1u)==0u){
+                command(0,bm.x1,bm.y1,bm.tier>=4?6:3,float(bStyle),bm.tier>=4?.58f:.42f,0,back);
+                command(0,bm.x1,bm.y1,1,float(bStyle),.52f,5,1);
+            }
+            if(settings.weapon_impacts && ((scene.frame+unsigned(bm.y1))&1u)==0u){
+                command(15,bm.x1,bm.y1,1,dx,dy,bm.kind==2?0.f:1.f,1);
+            }
+            if(settings.shockwaves && bm.tier>=4 && ((scene.frame+unsigned(bm.x0))%5u)==0u){
+                spawn_arena(ArenaEffect::Shockwave,bm.x1,bm.y1,.48f,element_ring_style(bm.element,bm.tier,bStyle));
+            }
+        }
+        // Cryo / Freeze-Quake stun shimmer: crystalline cyan-white frost sparkles around frozen arena targets!
+        if(scene.freeze_timer>0 && settings.particles && (scene.frame%3u)==0u && !scene.targets.empty()){
+            const size_t n=scene.targets.size();
+            const size_t count=std::min<size_t>(n,6u);
+            const size_t base=size_t(scene.frame)%n;
+            for(size_t k=0;k<count;++k){
+                const auto& tgt=scene.targets[(base+k*7u)%n];
+                const float fx=tgt.x+tgt.w*(.2f+.6f*random()),fy=tgt.y+tgt.h*(.15f+.55f*random());
+                command(0,fx,fy,1,7.f,.56f,5,1); // crisp ice crystal 4-point star glint
+                command(0,fx,fy,2,7.f,.32f,8,1); // fine frost flakes
+            }
+        }
+        // Gates and the rear door kick up dust as they open and close.
+        {
+            const auto& g=scene.geometry;const auto& old=previous_.geometry;const auto& f=g.floor;
+            if(f.w>0){
+                const unsigned rising=g.openGates&~old.openGates;
+                if(rising&1u)command(0,f.x+8,f.y+f.h*.5f,8,0,1.f,6,1);
+                if(rising&2u)command(0,f.x+f.w-8,f.y+f.h*.5f,8,0,1.f,6,1);
+                if(g.doorLeft>0 && old.doorLeft>0 && g.doorLeft!=old.doorLeft)
+                    command(0,g.gateLeft+random()*(g.gateRight-g.gateLeft),f.y+1,2,0,.8f,6,1);
+            }
+        }
+        // Wrecks smoulder: thinning smoke, a few lazy embers and early flame licks.
+        for(const auto& w:wrecks_){
+            if(w.frames<=0 || w.room!=scene.room || scene.frame<w.start)continue;
+            const float age=float(scene.frame-w.start)/w.frames;
+            if(age>=1.f)continue;
+            const float x=w.x-scene.camera_x,y=w.y-scene.camera_y;
+            if(x<0 || x>=scene.width || y<24 || y>=scene.height)continue;
+            const float jitter=(random()-.5f)*8.f;
+            if((settings.smoke || settings.fluid_smoke) && random()<.3f*(1.f-age))command(0,x+jitter,y-4,1,0,.55f,3,1);
+            if(settings.particles && random()<.010f*(1.f-age))command(0,x+jitter,y-3,1,0,.3f,1,1);
+            if(settings.fire && age<.3f && random()<.024f)command(0,x+jitter,y-3,1,0,.35f,4,1);
+        }
+    }
     // Append wakes after combat events so crowded rooms prioritize fresh shots.
-    if(settings.fluid_smoke){
+    if(settings.muzzle_flash || settings.fluid_smoke){
         for(const auto& target:scene.targets){
             auto old=std::find_if(previous_.targets.begin(),previous_.targets.end(),
                 [&](const EffectTarget& t){return t.slot==target.slot;});

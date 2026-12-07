@@ -24,9 +24,12 @@ struct BoardRow {
     bool enabled = true, selected = false;
     BoardIcon icon = BoardIcon::None;
     std::string tag;   // the original menu line, for row decorations (crosshair preview)
+    bool hero = false; // headline action (gold hazard plate), e.g. Service "Restore factory settings"
+    bool good = false; // hero value state: true shows a green pill, false a red one
 };
 struct BoardView {
     std::string title, crumb, help, status, footer;
+    std::string warning;   // non-empty: a modal WARNING panel over the list ('/' separates lines)
     std::vector<BoardRow> rows;
     BoardIcon icon = BoardIcon::Gear;   // page icon for the detail card when no row icon applies
 };
@@ -111,6 +114,34 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
             continue;
         }
         const bool on = r.selected;
+        if (r.hero) {   // gold hazard plate: diagonal stripes, dark lettering, state pill
+            const COLORREF face = !r.enabled ? RGB(70, 62, 36) : on ? (((ms / 450) & 1) ? RGB(255, 226, 120) : gold) : RGB(214, 168, 52);
+            const COLORREF stripe = !r.enabled ? RGB(40, 36, 24) : RGB(28, 18, 8);
+            fill(l + 2 * u, t + 2 * u, rr + 2 * u, b + 2 * u, ink);
+            fill(l, t, rr, b, stripe);
+            const int band = std::max(4, row_h / 3), edge = std::max(3 * u, row_h / 7);
+            for (int sx = l - row_h; sx < rr; sx += band * 2)   // stripes show only on the plate's two short ends
+                for (int y = t; y < b; ++y) {
+                    const int xa = std::max(l, sx + (y - t)), xb = std::min(rr, sx + (y - t) + band);
+                    if (xa < xb) fill(xa, y, xb, y + 1, face);
+                }
+            fill(l + edge, t + edge / 2, rr - edge, b - edge / 2, face);
+            if (on) { fill(l, t, rr, t + u, white); fill(l, b - u, rr, b, white); }
+            int hx = l + edge + m;
+            const int isz = (row_h * 6 / 10) / 9 * 9;
+            if (r.icon != BoardIcon::None && isz >= 9) {
+                draw_board_icon(dc, r.icon, hx, t + (row_h - isz) / 2, isz, ink, red);
+                hx += isz + m;
+            }
+            const int pill_w = (rr - l) * 30 / 100;
+            text({hx, t + row_h / 5, rr - edge - pill_w - m, b - row_h / 5}, r.label, false, !r.enabled ? dim : ink, face);
+            const int pl = rr - edge - pill_w, pr = rr - edge - m / 2, pt = t + row_h / 5, pb = b - row_h / 5;
+            const std::string pill = r.enabled ? r.value : r.reason;
+            const COLORREF pill_bg = !r.enabled ? RGB(40, 40, 40) : r.good ? RGB(22, 96, 44) : red;
+            fill(pl, pt, pr, pb, pill_bg);
+            text({pl + u, pt + (pb - pt) / 8, pr - u, pb - (pb - pt) / 8}, pill, false, white, pill_bg, DT_CENTER);
+            continue;
+        }
         const COLORREF plate = on ? (((ms / 450) & 1) ? hot : red) : (r.enabled ? slate : RGB(14, 22, 30));
         fill(l + u, t + u, rr + u, b + u, ink);
         fill(l, t, rr, b, plate);
@@ -186,6 +217,40 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
     // Selected row's live preview (e.g. crosshair), in the card space below the help text.
     if (decorate && cur && !cur->tag.empty() && body_b - m - (cy + m) >= 16)
         decorate(dc, cur->tag, RECT{card_l + m * 2, cy + m, card_r - m * 2, body_b - m});
+
+    // Modal WARNING panel over the list (hazard frame, gold title, white lines, dismiss prompt).
+    if (!v.warning.empty()) {
+        std::vector<std::string> lines;
+        for (std::size_t at = 0; at <= v.warning.size();) {
+            const std::size_t cut = std::min(v.warning.find('/', at), v.warning.size());
+            for (auto& l : board_wrap(v.warning.substr(at, cut - at), 30)) lines.push_back(std::move(l));
+            at = cut + 1;
+        }
+        const int f = std::max(3 * u, m / 2);
+        const int lh = std::max(16, row_h * 3 / 4), pw = (list_r - list_l) * 9 / 10;
+        const int ph = std::min(body_b - body_t, 2 * f + 4 * m + lh * 3 / 2 + (int(lines.size()) + 1) * (lh + u));
+        const int px = list_l + (list_r - list_l - pw) / 2, py = body_t + (body_b - body_t - ph) / 2;
+        fill(px + 3 * u, py + 3 * u, px + pw + 3 * u, py + ph + 3 * u, ink);
+        const int band = std::max(4, m);
+        fill(px, py, px + pw, py + ph, ink);   // red/black hazard frame
+        for (int sx = px - ph; sx < px + pw; sx += band * 2)
+            for (int y = py; y < py + ph; ++y) {
+                const int xa = std::max(px, sx + (y - py)), xb = std::min(px + pw, sx + (y - py) + band);
+                if (xa < xb) fill(xa, y, xb, y + 1, hot);
+            }
+        fill(px + f, py + f, px + pw - f, py + ph - f, RGB(24, 6, 8));
+        fill(px + f, py + f, px + pw - f, py + f + u, gold);
+        int ty = py + f + m;
+        const bool blink = ((ms / 400) & 1) != 0;
+        text({px + f, ty, px + pw - f, ty + lh * 3 / 2}, "! WARNING !", true, blink ? gold : white, RGB(24, 6, 8), DT_CENTER);
+        ty += lh * 3 / 2 + m;
+        for (const auto& line : lines) {
+            text({px + f + m, ty, px + pw - f - m, ty + lh}, line, false, white, RGB(24, 6, 8), DT_CENTER);
+            ty += lh + u;
+        }
+        ty += m;
+        text({px + f + m, ty, px + pw - f - m, std::min(ty + lh, py + ph - f - m / 2)}, "{A} / {B} CONTINUE", false, gold, RGB(24, 6, 8), DT_CENTER);
+    }
 
     // Prompt footer.
     fill(x0 + u, y1 - foot - u, x1 - u, y1 - u, ink);

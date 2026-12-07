@@ -377,6 +377,11 @@ std::vector<Lamp> studioKeyRig(uint32_t room) {
         spot(.50f, -.55f, 260, 560, .80f, .90f, 1, .36f, 40, .5f, .62f, .40f),
         omni(.50f, .00f, 14, 300, .45f + p.accent[0] * .15f, .82f + p.accent[1] * .1f, 1, .42f, 16, 1),
     };
+    // Overhead broadcast truss/gantry shadow gobo on studio & broadcast sets.
+    const auto theme = room_theme(room);
+    if (theme == MoodTheme::Steel || theme == MoodTheme::Stage ||
+        theme == MoodTheme::Mutoid || theme == MoodTheme::Finale)
+        rig[3].pattern = LightPattern::Truss;
     // The profile's ambient value is the room's calibrated exposure: it scales
     // the shared key rig with the base fill so each set sits at its own level.
     for (auto &lamp : rig) lamp.intensity *= p.ambient;
@@ -585,7 +590,7 @@ void add_boss_lights(LightingFrame &frame, const EffectPacket &p, int offset) {
                     const std::array<float, 3> &color, float cone, float softness) {
         GpuLight light;
         light.x = x + float(offset); light.y = y; light.z = z; light.radius = radius;
-        light.r = color[0]; light.g = color[1]; light.b = color[2]; light.intensity = intensity;
+        light.r = color[0]; light.g = color[1]; light.b = color[2]; light.intensity = intensity * .75f;
         const float dx = cx + float(offset) - light.x, dy = cy - light.y, dz = -light.z;
         const float len = std::max(.001f, std::sqrt(dx * dx + dy * dy + dz * dz));
         light.dx = dx / len; light.dy = dy / len; light.dz = dz / len;
@@ -598,7 +603,7 @@ void add_boss_lights(LightingFrame &frame, const EffectPacket &p, int offset) {
                      const std::array<float, 3> &color, float softness) {
         GpuLight light;
         light.x = x + float(offset); light.y = y; light.z = z; light.radius = radius;
-        light.r = color[0]; light.g = color[1]; light.b = color[2]; light.intensity = intensity;
+        light.r = color[0]; light.g = color[1]; light.b = color[2]; light.intensity = intensity * .75f;
         light.softness = softness; light.samples = 1;
         frame.lights.push_back(light); ++frame.dynamicLights;
     };
@@ -816,6 +821,8 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         frame.exposure = room_exposure(current_.anchor.room, current_.anchor.w, current_.anchor.h);
         frame.gates = current_.gates;
         frame.leftGate = current_.leftGate;
+        frame.doorLeft = current_.doorLeft;
+        frame.doorRight = current_.doorRight;
         frame.lightTime = float(current_.frame % 1000003);
         frame.look = screenLook(current_);
         frame.holdingOrigin = true;
@@ -826,6 +833,34 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
     current_.anchor = {p.room, wx, wy, f.w, f.h, true};
     frame.floor = {wx - float(p.camera_x) + float(offset), wy - float(p.camera_y), f.w, f.h};
     frame.exposure = room_exposure(p.room, f.w, f.h);
+    // Blast-driven pendulum swing on the overhead studio lighting rig: strong
+    // explosions perturb the hanging gantry so shadows sway and settle naturally.
+    // Advances only on forward frame steps so repeated renders stay deterministic.
+    if (!swing_.valid || swing_.room != p.room || p.frame < swing_.frame || p.roomIntro) {
+        swing_ = {0.f, 0.f, 0.f, 0.f, p.room, p.frame, true};
+    } else if (p.frame > swing_.frame) {
+        const float dt = std::min(float(p.frame - swing_.frame), 4.f) * .01827925f;
+        const float cx = frame.floor[0] + frame.floor[2] * .5f;
+        const float cy = frame.floor[1] + frame.floor[3] * .5f;
+        for (const auto &d : p.dxrLights) {
+            if (d.cosOuter > -1.f || d.power < .65f || d.radius < 72.f) continue;
+            const float dx = cx - (d.x + float(offset));
+            const float dy = cy - d.y;
+            const float dist = std::max(std::hypot(dx, dy), 24.f);
+            const float impulse = std::clamp(d.power * 34.f / (1.f + dist * .008f), 0.f, 42.f);
+            swing_.vx += (dx / dist) * impulse * dt * 12.f;
+            swing_.vy += (dy / dist) * impulse * dt * 12.f;
+        }
+        const float kSpring = 165.f, kDamp = 4.6f;
+        const float ax = -kSpring * swing_.x - kDamp * swing_.vx;
+        const float ay = -kSpring * swing_.y - kDamp * swing_.vy;
+        swing_.vx = std::clamp(swing_.vx + ax * dt, -180.f, 180.f);
+        swing_.vy = std::clamp(swing_.vy + ay * dt, -140.f, 140.f);
+        swing_.x = std::clamp(swing_.x + swing_.vx * dt, -18.f, 18.f);
+        swing_.y = std::clamp(swing_.y + swing_.vy * dt, -14.f, 14.f);
+        swing_.frame = p.frame;
+    }
+    const float swingX = swing_.x, swingY = swing_.y;
     const float t = float(p.frame);
     const float W = float(width), H = 256.f;
     auto emit = [&](const std::vector<Lamp> &lamps, const Anchor &a, unsigned &counter) {
@@ -834,6 +869,19 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             if (frame.lights.size() >= MaxRoomLights - MaxDynamic) return;
             auto g = realize(lamp, sx, sy, a.w, a.h, t);
             if (g.intensity <= .002f) continue;
+            // Hanging overhead fixtures sway with the blast pendulum.
+            if (g.z >= 95.f && (std::abs(swingX) > .01f || std::abs(swingY) > .01f)) {
+                const float sway = std::clamp((g.z - 80.f) / 140.f, .25f, 1.f);
+                g.x += swingX * sway;
+                g.y += swingY * sway;
+                if (g.cosOuter > -1.f) {
+                    float tx = g.dx - swingX * .0022f * sway;
+                    float ty = g.dy - swingY * .0022f * sway;
+                    float tz = g.dz;
+                    const float len = std::max(std::sqrt(tx * tx + ty * ty + tz * tz), 1e-4f);
+                    g.dx = tx / len; g.dy = ty / len; g.dz = tz / len;
+                }
+            }
             frame.lights.push_back(g);
             ++counter;
         }
@@ -881,18 +929,36 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         GpuLight g;
         g.x = d.x + float(offset); g.y = d.y; g.z = d.height; g.radius = d.radius;
         g.r = d.r; g.g = d.g; g.b = d.b; g.intensity = d.power;
-        // A small area source: the adaptive disk sampler keeps this at two
-        // rays outside penumbrae, and explosions get soft-edged shadows.
-        g.softness = 4; g.samples = 2;
+        if (d.cosOuter > -1.f) {
+            g.dx = d.dx; g.dy = d.dy; g.dz = d.dz;
+            g.cosOuter = d.cosOuter;
+            g.cosInner = d.cosInner;
+        }
+        // Bit 4 (16) marks a dynamic colored gameplay light (fire, explosion,
+        // flame, muzzle flash) so dxr_lighting.hlsl preserves its full color
+        // without static room-balance neutralization and always traces shadows.
+        g.pattern = 16.f;
+        // Scale source size with reach: big fireballs cast soft wide penumbrae,
+        // compact flames and muzzle flashes cast crisper moving shadows.
+        g.softness = std::clamp(d.radius * .045f, 3.f, 9.f);
+        g.samples = d.power >= 1.1f ? 3.f : 2.f;
         // Like wall fixtures, a light inside a wall proxy (rear 44 high, sides
-        // 30, front lip 14) would have every shadow ray blocked: keep it in the arena.
+        // 30, front lip 14) would have every shadow ray blocked: keep it in the arena,
+        // EXCEPT directional corridor spotlights positioned behind an open doorway
+        // so the retracting steel leaves physically slice their volumetric beam!
         {
             const float fx = frame.floor[0], fy = frame.floor[1], fw = frame.floor[2], fh = frame.floor[3];
+            const bool isSpot = d.cosOuter > -1.f;
+            const float midX = fx + fw * .5f, midY = fy + fh * .5f;
+            const bool rearDoorSpot = isSpot && g.dy > .3f && std::abs(g.x - midX) < 38.f &&
+                                      ((p.geometry.doorLeft >= 0 && p.geometry.doorLeft < 38) || (p.geometry.openGates & 4u));
+            const bool leftDoorSpot = isSpot && g.dx > .3f && std::abs(g.y - midY) < 28.f && (p.geometry.openGates & 1u);
+            const bool rightDoorSpot = isSpot && g.dx < -.3f && std::abs(g.y - midY) < 28.f && (p.geometry.openGates & 2u);
             if (fw > 0 && fh > 0) {
-                if (g.z < 48 && g.y < fy + 5 && g.y > fy - 40) g.y = fy + 5;
+                if (!rearDoorSpot && g.z < 48 && g.y < fy + 5 && g.y > fy - 40) g.y = fy + 5;
                 if (g.z < 34 && g.y >= fy && g.y <= fy + fh) {
-                    if (g.x < fx + 5 && g.x > fx - 40) g.x = fx + 5;
-                    if (g.x > fx + fw - 5 && g.x < fx + fw + 40) g.x = fx + fw - 5;
+                    if (!leftDoorSpot && g.x < fx + 5 && g.x > fx - 40) g.x = fx + 5;
+                    if (!rightDoorSpot && g.x > fx + fw - 5 && g.x < fx + fw + 40) g.x = fx + fw - 5;
                 }
                 if (g.z < 18 && g.y > fy + fh - 5 && g.y < fy + fh + 30) g.y = fy + fh - 5;
             }
@@ -906,7 +972,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             !(power > 0) || !(radius > 0)) return;
         GpuLight light;
         light.x = x + float(offset); light.y = y; light.z = z; light.radius = radius;
-        light.r = r; light.g = g; light.b = b; light.intensity = power;
+        light.r = r; light.g = g; light.b = b; light.intensity = power * .75f;
         light.softness = 5.f + 2.f * cinemaScale;
         light.samples = cinemaQuality == RoomCinemaQualityHigh ? 2.f : 1.f;
         if (!reaches(light, W, H)) return;
@@ -931,8 +997,41 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             emitCinema(frame.floor[0] + frame.floor[2] * .82f, frame.floor[1] + 10.f,
                        42.f, 185.f, tint[2], tint[1], tint[0], power * .9f);
     }
+    // Live broadcast audience camera flashbulbs along the stadium perimeter on
+    // high-energy beats, Stage/Pleasure Dome sets, and boss showdowns.
+    if (cinemaQuality >= RoomCinemaQualityMedium &&
+        frame.dynamicLights < MaxDynamic && frame.lights.size() < MaxRoomLights) {
+        const auto theme = room_theme(p.room);
+        const bool hyped = p.cinema.audioPulse > .42f || theme == MoodTheme::Stage ||
+                           theme == MoodTheme::Dome || p.studio.boss;
+        const uint32_t bucket = uint32_t(p.frame / 2);
+        const float roll = hash1(bucket * 747796405u ^ (p.room * 2891336453u));
+        const float thresh = (theme == MoodTheme::Stage || theme == MoodTheme::Dome) ? .26f :
+                             p.studio.boss ? .20f : .14f;
+        if (hyped && roll < thresh) {
+            const float u = .10f + .80f * hash1(bucket * 1664525u + 1013904223u);
+            const bool frontRow = hash1(bucket * 2246822519u + 37u) < .65f;
+            GpuLight flash;
+            flash.x = frame.floor[0] + frame.floor[2] * u;
+            flash.y = frontRow ? (frame.floor[1] + frame.floor[3] - 6.f) : (frame.floor[1] + 8.f);
+            flash.z = 38.f;
+            flash.radius = 210.f;
+            flash.r = .92f; flash.g = .96f; flash.b = 1.0f;
+            const float env = (p.frame & 1u) == 0 ? 1.f : .52f;
+            flash.intensity = (.72f + .35f * cinemaScale) * env;
+            flash.pattern = 16.f; // crisp un-neutralized xenon flash color
+            flash.softness = 2.2f;
+            flash.samples = 1.f;
+            if (reaches(flash, W, H)) {
+                frame.lights.push_back(flash);
+                ++frame.dynamicLights;
+            }
+        }
+    }
     current_.mood = frame.mood;
     current_.gates = frame.gates = p.geometry.openGates;
+    current_.doorLeft = frame.doorLeft = p.geometry.doorLeft;
+    current_.doorRight = frame.doorRight = p.geometry.doorRight;
     current_.leftGate = frame.leftGate = p.roomIntro ?
         std::clamp((W - frame.floor[0]) / f.w, 0.f, 1.f) : float(frame.gates & 1);
     current_.frame = p.frame;
@@ -958,6 +1057,8 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             frame.previousExposure = room_exposure(old.room, old.w, old.h);
             frame.previousGates = previous_.gates;
             frame.previousLeftGate = previous_.leftGate;
+            frame.previousDoorLeft = previous_.doorLeft;
+            frame.previousDoorRight = previous_.doorRight;
             frame.previousLightTime = float(previous_.frame % 1000003);
             frame.previousLook = screenLook(previous_);
             frame.previousVisible = true;

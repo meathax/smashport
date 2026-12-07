@@ -41,7 +41,7 @@ struct Constants {
 // enhancement-only sprite cap.
 constexpr UINT capacity = 1024;
 constexpr UINT actorCapacity = 420;
-constexpr UINT coverageBytes = 512 * (32 + 256) * 4;
+constexpr UINT coverageBytes = 512 * (32 + 256 + 256) * 4;
 constexpr UINT constantBytes = (sizeof(Constants) + 255) & ~255u;
 struct Handle {
     HANDLE value{};
@@ -72,7 +72,8 @@ struct DxrLighting::Impl {
     UINT64 submitted{}, released{}, awaited{};
     bool simultaneous{};
     LightingFrame lastFrame;
-    std::array<float, 10> lastHistoryKey{};
+    std::array<float, 11> lastHistoryKey{};
+    uint64_t lastFrameNumber{};
     bool historyKeyValid{};
     D3D12_RAYTRACING_GEOMETRY_DESC geometry{}, quadGeometry{};
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom{}, quadBottom{}, top{};
@@ -185,9 +186,9 @@ struct DxrLighting::Impl {
                 "DXR inline lighting shader");
         D3D11_TEXTURE2D_DESC tex{};
         tex.Width = 2048;
-        tex.Height = 512;
+        tex.Height = 1024;
         tex.ArraySize = tex.MipLevels = 1;
-        // HDR irradiance: ground/wall left, sprites right; specular in rows 256+.
+        // HDR irradiance (2x ground + native sprites + full-res volumetrics).
         tex.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         tex.SampleDesc.Count = 1;
         tex.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
@@ -444,11 +445,14 @@ struct DxrLighting::Impl {
         lastFrame = std::move(lighting);
         const float fx = lastFrame.floor[0], fy = lastFrame.floor[1];
         const auto &floor = lastFrame.floor;
-        // Walls: rear (top gate), sides (left/right gates) and the front lip.
-        auto walls = [&](float x0, float y0, float w, float h, unsigned open, float leftOpen, unsigned mask) {
-            const float topGate = open & 4 ? 36.f : 0.f, mid = x0 + w * .5f;
-            box(x0 - 30, y0 - 8, 0, mid - topGate - (x0 - 30), 8, 44, mask);
-            box(mid + topGate, y0 - 8, 0, x0 + w + 30 - mid - topGate, 8, 44, mask);
+        // Walls: rear (live retracting top gate leaves), sides (left/right gates) and the front lip.
+        auto walls = [&](float x0, float y0, float w, float h, unsigned open, float leftOpen,
+                         int doorL, int doorR, unsigned mask) {
+            const float mid = x0 + w * .5f;
+            const float topGapL = doorL >= 0 ? std::clamp(40.f - float(doorL), 0.f, 36.f) : (open & 4 ? 36.f : 0.f);
+            const float topGapR = doorR >= 0 ? std::clamp(40.f - float(doorR), 0.f, 36.f) : (open & 4 ? 36.f : 0.f);
+            box(x0 - 30, y0 - 8, 0, mid - topGapL - (x0 - 30), 8, 44, mask);
+            box(mid + topGapR, y0 - 8, 0, x0 + w + 30 - mid - topGapR, 8, 44, mask);
             const float leftGap = 22.f * leftOpen, rightGap = open & 2 ? 22.f : 0.f, door = y0 + h * .5f;
             box(x0 - 8, y0, 0, 8, door - leftGap - y0, 30, mask);
             box(x0 - 8, door + leftGap, 0, 8, y0 + h - door - leftGap, 30, mask);
@@ -456,11 +460,13 @@ struct DxrLighting::Impl {
             box(x0 + w, door + rightGap, 0, 8, y0 + h - door - rightGap, 30, mask);
             box(x0 - 8, y0 + h, 0, w + 16, 6, 14, mask);
         };
-        walls(fx, fy, floor[2], floor[3], lastFrame.gates, lastFrame.leftGate, 2);
+        walls(fx, fy, floor[2], floor[3], lastFrame.gates, lastFrame.leftGate,
+              lastFrame.doorLeft, lastFrame.doorRight, 2);
         if (lastFrame.previousVisible) {
             const auto &old = lastFrame.previousFloor;
             const unsigned open = lastFrame.previousGates;
-            walls(old[0], old[1], old[2], old[3], open, lastFrame.previousLeftGate, 4);
+            walls(old[0], old[1], old[2], old[3], open, lastFrame.previousLeftGate,
+                  lastFrame.previousDoorLeft, lastFrame.previousDoorRight, 4);
         }
         // geometry.solids are ROBO TYPTEXT objects (score, timers, message windows):
         // overlay text, so they never occlude room light.
@@ -510,15 +516,19 @@ struct DxrLighting::Impl {
         Constants c{};
         // Keep the previous light map as history only while it describes the same
         // screen content: same camera, room, floor rectangle and size.
-        const std::array<float, 10> historyKey{float(p.camera_x), float(p.camera_y), fx, fy, floor[2], floor[3],
+        const std::array<float, 11> historyKey{float(p.camera_x), float(p.camera_y), fx, fy, floor[2], floor[3],
                                                float(p.room), float(width * 4096 + height), float(offset),
-                                               lastFrame.previousVisible ? 1.f : 0.f};
-        // A scene cut (reset) never blends with the previous picture.
-        c.temporal = {!p.reset && historyKeyValid && historyKey == lastHistoryKey ? .62f : 0.f, 0, 0, 0};
+                                               lastFrame.previousVisible ? 1.f : 0.f, float(lastFrame.volumetricSteps)};
+        // A scene cut (reset) or same-frame re-render never blends with stale history.
+        // temporal.y carries current room theme; temporal.z carries previous room theme.
+        c.temporal = {!p.reset && historyKeyValid && p.frame != lastFrameNumber && historyKey == lastHistoryKey ? .62f : 0.f,
+                      float(lastFrame.mood.theme), float(lastFrame.previousMood.theme), 0};
         lastHistoryKey = historyKey;
+        lastFrameNumber = p.frame;
         historyKeyValid = true;
         const bool useCoverage = coverage.size() >= size_t(height) * 32;
-        const bool useOwners = coverage.size() >= size_t(height) * (32+256);
+        const bool useOwners = coverage.size() >= size_t(height) * (32 + 256);
+        const bool useColors = coverage.size() >= size_t(height) * (32 + 256 + 256);
         c.extent = {float(width), float(height), float(offset), lastFrame.lightTime};
         c.floor = {fx, fy, floor[2], floor[3]};
         c.ambient = {mood.ambient[0], mood.ambient[1], mood.ambient[2], mood.gloss};
@@ -527,8 +537,10 @@ struct DxrLighting::Impl {
         c.balance = f4(lastFrame.exposure.balance);
         c.previousExposure = f4(lastFrame.previousExposure.scale);
         c.previousBalance = f4(lastFrame.previousExposure.balance);
+        const bool hiRes = width <= 560 && height <= 256;
         c.world = {float(p.camera_x), float(p.camera_y), float(lastFrame.lights.size()),
-                   float((useCoverage ? 1 : 0) | (height <= 256 ? 2 : 0) | (useOwners ? 4 : 0))};
+                   float((useCoverage ? 1 : 0) | (height <= 512 ? 2 : 0) | (useOwners ? 4 : 0) | (hiRes ? 8 : 0) |
+                         (useColors ? 16 : 0))};
         c.tone = {mood.actorFloor, mood.occlusion, float(firstBoss), float(actorCount)};
         if (lastFrame.previousVisible) {
             const auto &old = lastFrame.previousFloor;
@@ -538,12 +550,12 @@ struct DxrLighting::Impl {
             c.previousTone = {oldMood.actorFloor, oldMood.occlusion, float(lastFrame.previousRoomLights),
                               lastFrame.previousLightTime};
         }
-        // Half-resolution in-scatter lives right of the ground irradiance.
+        // Full native-res volumetrics live at (1152, 512) in hiRes mode.
         if (lastFrame.volumetricSteps && width <= 560)
-            c.fog = {1, 48, float(std::min(lastFrame.volumetricSteps, 12u)), 560};
+            c.fog = {1, 48, float(std::min(lastFrame.volumetricSteps, 12u)), hiRes ? 1152.f : 560.f};
         std::copy(lastFrame.lights.begin(), lastFrame.lights.end(), c.lights);
-        // Peak brightness trim (user, 2026-11-28): every ray-traced light at 70%.
-        constexpr float LightPeak = .7f;
+        // Linear HDR + filmic tonemapping handles peaks cleanly without clipping.
+        constexpr float LightPeak = .74f;
         for (size_t i = 0; i < lastFrame.lights.size(); ++i)
             c.lights[i].intensity *= LightPeak;
         void *out;
@@ -559,7 +571,8 @@ struct DxrLighting::Impl {
         slot.actors->Unmap(0, nullptr);
         if (useCoverage) {
             require(slot.coverage->Map(0, &empty, &out), "map DXR coverage");
-            memcpy(out, coverage.data(), std::min<size_t>(coverageBytes, size_t(height) * (useOwners?288:32) * 4));
+            const size_t wordsPerRow = useColors ? 544u : useOwners ? 288u : 32u;
+            memcpy(out, coverage.data(), std::min<size_t>(coverageBytes, size_t(height) * wordsPerRow * 4));
             slot.coverage->Unmap(0, nullptr);
         }
         require(slot.allocator->Reset(), "reset DXR allocator");
@@ -594,7 +607,9 @@ struct DxrLighting::Impl {
             list->ResourceBarrier(1, &b);
         };
         transition(D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+        const int dispatchW = hiRes ? width * 2 : width;
+        const int dispatchH = hiRes ? height * 2 : height;
+        list->Dispatch((dispatchW + 7) / 8, (dispatchH + 7) / 8, 1);
         transition(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
         if (timing) {
             list->EndQuery(timers.Get(), D3D12_QUERY_TYPE_TIMESTAMP, UINT(slotIndex * 2 + 1));

@@ -113,23 +113,24 @@ ToastLayout achievement_layout(const AchievementToast&, int unit, int max_width,
 void render_achievement(const AchievementToast&, const ToastLayout&, bool keyed, int scroll_px,
                         std::vector<std::uint32_t>& pixels);
 
-// Global leaderboard card: a small game-show plate naming the player and score
-// the online board just ranked. Shown only while no round is in progress (between
-// rooms, game over, attract); a round that starts mid-card rewinds it to wait for
-// the next break. Presentation only.
+// Global leaderboard broadcast chyron: a show-stopping game-show breaking-news
+// plate naming the player, rank, mode and score just entered on the online
+// board. Appears right after the slo-mo replay ends after a screen (or as soon
+// as the round ends when slo-mo replay is disabled), and outside arena play;
+// never shown if no new entry arrived, and rewinds if a round starts mid-card.
 struct LeaderboardToast {
     std::string name, score;   // score already formatted (1,234,560)
     int rank = 0;
-    bool wide = false;         // widescreen board (else arcade)
+    int board = 0;             // 0 arcade, 1 widescreen, 2 companions
     double age_ms = 0;         // 0 = waiting for a break
 };
 class LeaderboardToastQueue {
 public:
-    static constexpr double kOpenMs = 160, kHoldMs = 4500, kCloseMs = 220;
+    static constexpr double kOpenMs = 240, kHoldMs = 5200, kCloseMs = 260;
     static constexpr std::size_t kMaxQueued = 6;
-    void push(std::string name, std::uint64_t score, int rank, bool wide);
-    // dt_ms of host time; open = no round in progress. Returns true on the frame
-    // a card first appears (the presenter plays the jingle).
+    void push(std::string name, std::uint64_t score, int rank, int board);
+    // dt_ms of host time; open = eligible window (after slo-mo replay / round end / out of arena).
+    // Returns true on the frame a card first appears (the presenter plays the jingle).
     bool advance(double dt_ms, bool open);
     void clear() { items_.clear(); }
     bool pending() const { return !items_.empty(); }
@@ -140,6 +141,10 @@ public:
 private:
     std::vector<LeaderboardToast> items_;
 };
+// Centered lower-third broadcast placement inside the displayed game viewport
+// (x0, y0, w, h). Pass card_width=0, card_height=0 to obtain max_width first.
+ToastPlacement leaderboard_place(int x0, int y0, int w, int h, int unit,
+                                 int card_width, int card_height, float shown = 1.f);
 ToastLayout leaderboard_layout(const LeaderboardToast&, int unit, int max_width);
 void render_leaderboard(const LeaderboardToast&, const ToastLayout&, bool keyed, std::vector<std::uint32_t>& pixels);
 
