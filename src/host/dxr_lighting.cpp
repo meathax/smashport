@@ -66,6 +66,7 @@ struct DxrLighting::Impl {
     struct Slot {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12Resource> instances, constants, coverage, actors;
+        void *instancesPtr{}, *constantsPtr{}, *coveragePtr{}, *actorsPtr{};
         UINT64 serial{};
     };
     std::array<Slot, 3> slots{};
@@ -149,6 +150,7 @@ struct DxrLighting::Impl {
         };
         fence(produced, produced11);
         fence(consumed, consumed11);
+        D3D12_RANGE emptyRead{};
         for (auto &slot : slots) {
             require(device->CreateCommandAllocator(q.Type, IID_PPV_ARGS(&slot.allocator)), "DXR allocator");
             slot.instances = buffer(capacity * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_UPLOAD,
@@ -156,6 +158,10 @@ struct DxrLighting::Impl {
             slot.constants = buffer(constantBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
             slot.coverage = buffer(coverageBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
             slot.actors = buffer(actorCapacity * 48, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+            require(slot.instances->Map(0, &emptyRead, &slot.instancesPtr), "map DXR instances");
+            require(slot.constants->Map(0, &emptyRead, &slot.constantsPtr), "map DXR scene");
+            require(slot.coverage->Map(0, &emptyRead, &slot.coveragePtr), "map DXR coverage");
+            require(slot.actors->Map(0, &emptyRead, &slot.actorsPtr), "map DXR actors");
         }
         require(device->CreateCommandList(0, q.Type, slots[0].allocator.Get(), nullptr, IID_PPV_ARGS(&list)),
                 "DXR command list");
@@ -558,22 +564,12 @@ struct DxrLighting::Impl {
         constexpr float LightPeak = .74f;
         for (size_t i = 0; i < lastFrame.lights.size(); ++i)
             c.lights[i].intensity *= LightPeak;
-        void *out;
-        D3D12_RANGE empty{};
-        require(slot.instances->Map(0, &empty, &out), "map DXR instances");
-        memcpy(out, instances.data(), count * sizeof(instances[0]));
-        slot.instances->Unmap(0, nullptr);
-        require(slot.constants->Map(0, &empty, &out), "map DXR scene");
-        memcpy(out, &c, sizeof(c));
-        slot.constants->Unmap(0, nullptr);
-        require(slot.actors->Map(0, &empty, &out), "map DXR actors");
-        memcpy(out, actors.data(), std::max<UINT>(1, actorCount) * 3 * sizeof(Float4));
-        slot.actors->Unmap(0, nullptr);
+        memcpy(slot.instancesPtr, instances.data(), count * sizeof(instances[0]));
+        memcpy(slot.constantsPtr, &c, sizeof(c));
+        memcpy(slot.actorsPtr, actors.data(), std::max<UINT>(1, actorCount) * 3 * sizeof(Float4));
         if (useCoverage) {
-            require(slot.coverage->Map(0, &empty, &out), "map DXR coverage");
             const size_t wordsPerRow = useColors ? 544u : useOwners ? 288u : 32u;
-            memcpy(out, coverage.data(), std::min<size_t>(coverageBytes, size_t(height) * wordsPerRow * 4));
-            slot.coverage->Unmap(0, nullptr);
+            memcpy(slot.coveragePtr, coverage.data(), std::min<size_t>(coverageBytes, size_t(height) * wordsPerRow * 4));
         }
         require(slot.allocator->Reset(), "reset DXR allocator");
         require(list->Reset(slot.allocator.Get(), pipeline.Get()), "reset DXR list");

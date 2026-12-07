@@ -556,7 +556,9 @@ const char* leaderboard_headline(int rank) {
     if (rank > 0 && rank <= 10) return "GLOBAL TOP 10!";
     return "GLOBAL LEADERBOARD";
 }
-const char* leaderboard_mode_tag(int board) { return board == 2 ? "COMPANIONS" : board == 1 ? "16:9 WIDE" : "4:3 ARCADE"; }
+const char* leaderboard_mode_tag(int board) {
+    return board == 3 ? "INSANE MODE" : board == 2 ? "COMPANIONS" : board == 1 ? "16:9 WIDE" : "4:3 ARCADE";
+}
 
 void text_grad(std::vector<std::uint32_t>& px, const ToastLayout& l, int x, int y, const char* s, int scale,
                std::uint32_t top, std::uint32_t mid, std::uint32_t bot) {
@@ -686,8 +688,8 @@ void render_leaderboard(const LeaderboardToast& t, const ToastLayout& l, bool ke
     // 3. Bottom broadcast energy accent bar inside the plate.
     const int bar_x = 4 * u, bar_w = W - 8 * u, bar_y = H - 5 * u, bar_h = 2 * u;
     const int pulse_x = bar_w > 0 ? int(std::fmod(t.age_ms * 0.35 * u, double(bar_w + 16 * u))) - 8 * u : 0;
-    const std::uint32_t bar_lo = is_wr ? 0x8A5208 : (t.board == 2 ? 0x0C5A30 : t.board == 1 ? 0x0A4A68 : 0x7A0C1E);
-    const std::uint32_t bar_hi = is_wr ? 0xFFE870 : (t.board == 2 ? 0x50E890 : t.board == 1 ? 0x38D8FF : 0xFF5A5A);
+    const std::uint32_t bar_lo = is_wr ? 0x8A5208 : (t.board == 3 ? 0x8A0C18 : t.board == 2 ? 0x0C5A30 : t.board == 1 ? 0x0A4A68 : 0x7A0C1E);
+    const std::uint32_t bar_hi = is_wr ? 0xFFE870 : (t.board == 3 ? 0xB2FF3A : t.board == 2 ? 0x50E890 : t.board == 1 ? 0x38D8FF : 0xFF5A5A);
     for (int x = 0; x < bar_w; ++x) {
         const float dist = std::abs(float(x - pulse_x)) / float(std::max(1, 8 * u));
         const float glow = std::max(0.f, 1.f - dist);

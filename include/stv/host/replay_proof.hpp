@@ -82,6 +82,13 @@ public:
         Roster roster{};
         bool operator==(const CompanionEvent& o) const { return frame == o.frame && roster == o.roster; }
     };
+    // Insane Mode roster (version 4 proofs): 4 AI companions (enabled, character, outfit each).
+    using InsaneRoster = std::array<std::uint8_t, 12>;
+    struct InsaneEvent {
+        std::uint64_t frame = 0;
+        InsaneRoster roster{};
+        bool operator==(const InsaneEvent& o) const { return frame == o.frame && roster == o.roster; }
+    };
     static constexpr std::size_t kMaxCompanionEvents = 4096;
     struct Decoded {
         bool wide = false;
@@ -91,8 +98,10 @@ public:
         std::vector<std::uint16_t> boot_cmos;
         std::vector<Segment> segments;
         std::vector<CompanionEvent> companions;   // ascending frames (version 3)
+        std::vector<InsaneEvent> insane_events;   // ascending frames (version 4)
         std::uint64_t frames = 0;
         bool has_companions() const { return !companions.empty(); }
+        bool has_insane() const { return !insane_events.empty(); }
     };
 
     static constexpr std::size_t kMaxSegments = 2'000'000;   // about 32 MB of history
@@ -109,6 +118,9 @@ public:
         meta_ = {};
         companions_.clear();
         roster_ = {};
+        insane_events_.clear();
+        insane_roster_ = {};
+        insane_active_ = false;
         valid_ = true;
     }
     // The companion roster in force for the frame about to be recorded (call before add()).
@@ -120,7 +132,17 @@ public:
         if (roster != (companions_.empty() ? Roster{} : companions_.back().roster)) companions_.push_back({frames_, roster});
         roster_ = roster;
     }
+    // Insane Mode activation + 4-companion roster for the frame about to be recorded (version 4).
+    void insane(const InsaneRoster& roster) {
+        if (!valid_ || (insane_active_ && roster == insane_roster_)) return;
+        if (!wide_ || insane_events_.size() >= kMaxCompanionEvents) { taint(); return; }
+        if (!insane_events_.empty() && insane_events_.back().frame == frames_) insane_events_.pop_back();
+        insane_events_.push_back({frames_, roster});
+        insane_roster_ = roster;
+        insane_active_ = true;
+    }
     bool has_companions() const { return !companions_.empty(); }
+    bool has_insane() const { return !insane_events_.empty(); }
     // A game began on the frame about to be recorded (playback starts shortly before it).
     void mark_game_start() { if (valid_) meta_.game_start = frames_ ? frames_ - 1 : 0; }
     void set_players(std::array<std::uint8_t, 2> character, std::array<std::uint8_t, 2> outfit) {
@@ -135,6 +157,8 @@ public:
         segments_.clear();
         segments_.shrink_to_fit();
         companions_.clear();
+        insane_events_.clear();
+        insane_active_ = false;
     }
     void add(std::uint32_t p1, std::uint32_t p2, std::optional<std::uint16_t> switches) {
         if (!valid_) return;
@@ -163,7 +187,7 @@ public:
         if (!valid_ || segments_.empty()) return out;
         const char magic[4] = {'S', 'T', 'V', 'R'};
         out.insert(out.end(), magic, magic + 4);
-        out.push_back(companions_.empty() ? 2 : 3);   // version (3 = companion roster events follow the controls)
+        out.push_back(!insane_events_.empty() ? 4 : !companions_.empty() ? 3 : 2);   // version (3 = companions, 4 = Insane Mode)
         out.push_back(wide_ ? kWidescreenRuleset : 0);   // profile / Widescreen ruleset (the server reads byte 5)
         varint(out, meta_.game_start);
         for (int p = 0; p < 2; ++p) { out.push_back(meta_.character[std::size_t(p)]); out.push_back(meta_.outfit[std::size_t(p)]); }
@@ -197,7 +221,15 @@ public:
             if (s.before) prev_switches = s.switches;
             if (out.size() + 8 > max_bytes) return {};
         }
-        if (!companions_.empty()) {
+        if (!insane_events_.empty()) {
+            varint(out, insane_events_.size());
+            std::uint64_t at = 0;
+            for (const auto& e : insane_events_) {
+                varint(out, e.frame - at);
+                at = e.frame;
+                out.insert(out.end(), e.roster.begin(), e.roster.end());
+            }
+        } else if (!companions_.empty()) {
             varint(out, companions_.size());
             std::uint64_t at = 0;
             for (const auto& e : companions_) {
@@ -214,7 +246,7 @@ public:
 
     static bool decode(const std::uint8_t* data, std::size_t size, Decoded& out) {
         if (size < 4 + 2 + 8 || data[0] != 'S' || data[1] != 'T' || data[2] != 'V' || data[3] != 'R' ||
-            (data[4] != 1 && data[4] != 2 && data[4] != 3))
+            (data[4] != 1 && data[4] != 2 && data[4] != 3 && data[4] != 4))
             return false;
         std::uint64_t sum = 0;
         for (int i = 0; i < 8; ++i) sum |= std::uint64_t(data[size - 8 + i]) << (8 * i);
@@ -279,7 +311,7 @@ public:
             frames += run;
             d.segments.push_back(s);
         }
-        if (d.version >= 3) {
+        if (d.version == 3) {
             if (!d.wide || !read(p, end, value) || !value || value > kMaxCompanionEvents) return false;
             std::uint64_t at = 0;
             Roster last{};
@@ -293,6 +325,19 @@ public:
                 if (e.roster[0] > 1 || e.roster[3] > 1 || e.roster == last) return false;
                 last = e.roster;
                 d.companions.push_back(e);
+            }
+        } else if (d.version == 4) {
+            if (!d.wide || !read(p, end, value) || !value || value > kMaxCompanionEvents) return false;
+            std::uint64_t at = 0;
+            for (std::uint64_t n = 0; n < value; ++n) {
+                std::uint64_t step = 0;
+                if (!read(p, end, step) || (n && !step) || step > d.frames - at || std::size_t(end - p) < 12u) return false;
+                at += step;
+                InsaneEvent e;
+                e.frame = at;
+                for (auto& b : e.roster) b = *p++;
+                if (e.roster[0] > 1 || e.roster[3] > 1 || e.roster[6] > 1 || e.roster[9] > 1) return false;
+                d.insane_events.push_back(e);
             }
         }
         if (p != end || frames != d.frames || d.meta.game_start > d.frames) return false;
@@ -331,6 +376,9 @@ private:
     Meta meta_;
     std::vector<CompanionEvent> companions_;
     Roster roster_{};
+    std::vector<InsaneEvent> insane_events_;
+    InsaneRoster insane_roster_{};
+    bool insane_active_ = false;
 };
 
 }  // namespace stv::host

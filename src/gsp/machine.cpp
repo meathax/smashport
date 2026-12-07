@@ -1036,13 +1036,16 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
     const s32 object_depth=dma_object_depth;
     // 16:9: an enemy (OID class 0x8000) queuing in a side gate is cut at the floor's side edge, so it
     // comes out from behind the wall instead of being drawn over the wall art.
+    // ADDBLOCK stores a BAKBITS pointer in OPLINK and leaves the previous occupant's OID intact;
+    // never clip a background room tile that reused a freed enemy slot.
     int clip_x0=0,clip_x1=int(vw)-1,clip_row0=0;
-    if(valid_rec && enhanced && variants_active() && enemy_floor_frame+1>=frame_number && variants.queue_node[rec_idx] &&
-       (rw(variants.queue_node[rec_idx]+0x150)&0xc000u)==0x8000u){
+    if(valid_rec && enhanced && variants_active() && enemy_floor_frame+1>=frame_number && variants.queue_node[rec_idx]){
+        const u32 node=variants.queue_node[rec_idx];
+        const u32 link=rlong(*this,node+0x160u);
+        if((link-0x010dadd0u)>=10000u && (rw(node+0x150)&0xc000u)==0x8000u){
         clip_x0=enemy_floor_x0; clip_x1=enemy_floor_x1;
         // Still in the rear doorway (feet above the floor): only the gap between the leaves shows, below
         // their top, so it comes out from behind the door instead of over the frame, leaves and lintel.
-        const u32 node=variants.queue_node[rec_idx];
         const int oyw=s16(rw(node+0x90)),ohw=int(rw(node+0x100));
         // In a side doorway's span: an open door lets it walk in from outside, over the leaf; a shut one
         // cuts at the leaf's inner face.
@@ -1055,6 +1058,7 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
         if(enemy_gate && oyw+ohw<=enemy_floor_top+4){
             clip_x0=std::max(clip_x0,enemy_gate_x0+enemy_cal);clip_x1=std::min(clip_x1,enemy_gate_x1-1+enemy_cal);
             clip_row0=enemy_gate_top-(oyw+ohw-height);
+        }
         }
     }
     const auto shadow_pixel=[&](u32 at){
@@ -1417,8 +1421,15 @@ void Machine::ww_slow(u32 a, u16 v) {
         const u32 q=a-display_queue_base;
         if(q<display_records*display_record_bits && q%display_record_bits==0){
             const u32 q_idx=q/display_record_bits;
-            if(variants_active())
-                variants.queue_node[q_idx]=c.a[0];   // DCLIPL: A0 is the queued object
+            if(variants_active()){
+                // ADDBLOCK stores a BAKBITS pointer in OPLINK and leaves the previous
+                // occupant's OID intact; never tag a room tile as an enemy or pickup.
+                const u32 node=c.a[0];
+                const bool pool_node=node-object_pool_base<object_slots*object_stride && (node-object_pool_base)%object_stride==0;
+                const u32 link=pool_node ? (u32(ram[(node+0x160-0x01000000u)>>4]) | (u32(ram[(node+0x170-0x01000000u)>>4])<<16)) : 0u;
+                const bool room_tile=pool_node && (link-0x010dadd0u)<10000u;
+                variants.queue_node[q_idx]=room_tile ? 0u : node;   // DCLIPL: A0 is the queued object
+            }
             if(!display_queue_coverage.empty()){
                 // DCLIPL queues A0's clipped image. Its return address identifies
                 // OBJLST versus BAKLST even when a transparent image uses bank zero.

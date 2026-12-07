@@ -1875,13 +1875,14 @@ u32 Machine::variant_hook(u32 pc) {
                 const bool coop = x.w(0x010ee600u) == 3;
                 const unsigned circuit = std::min<unsigned>(x.w(kCircuit), 2u);
                 const unsigned season = enhanced_season(*this);
-                const unsigned bots = unsigned(std::clamp(companions.active_count_for_players(x.w(0x010ee600u)), 0, kMaxCompanions));
+                const unsigned bots = insane_mode ? 0u : unsigned(std::clamp(companions.active_count_for_players(x.w(0x010ee600u)), 0, kMaxCompanions));
                 unsigned num, den;
                 if (circuit == 0) { num = coop ? 2u : 1u; den = coop ? 5u : 2u; }
                 else if (circuit == 1) { num = coop ? 1u : 4u; den = coop ? 3u : 9u; }
                 else if (otype == 0x0au) { num = coop ? 3u : 2u; den = coop ? 10u : 5u; }   // C3 Cobra
                 else { num = 1u; den = coop ? 4u : 3u; }                                  // C3 Final Mutoid
                 if (season) den = (den * (4u + season) + 2u) / 4u;
+                if (insane_mode) den *= 6u;                                               // +500% Insane base boss armour (no companion scaling)
                 if (bots)   den = (den * (20u + 3u * bots) + 10u) / 20u;   // Ruleset 20: +15% per AI companion
                 den = std::min<unsigned>(den, 240u);
                 auto& acc = s.player[0].boss_armor;

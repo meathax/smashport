@@ -32,6 +32,8 @@ struct Row {
     int kills = -1, character = -1;
     // ext=3 column (absent from older servers): build/version label the score was made on.
     std::string version;
+    // ext=4 column (absent from older servers): player deaths in the run (-1 = absent).
+    int deaths = -1;
 };
 
 // A downloaded replay (GET /v1/replay?id=...).
@@ -101,7 +103,7 @@ public:
     // for the run, sent as c=; a Worker with a per-game "factory" rule refuses others.
     void submit(const std::string& board, const std::string& name, std::uint64_t score,
                 const std::vector<std::uint8_t>& replay = {}, int kills = -1, int character = -1,
-                const std::string& settings = {});
+                const std::string& settings = {}, int deaths = -1);
     // Download one stored replay by Row::replay_id (the most recent few stay in memory, the last 16 on disk).
     void request_replay(std::uint64_t replay_id);
     ReplayFetch replay(std::uint64_t replay_id, std::vector<std::uint8_t>* out = nullptr) const;
@@ -128,7 +130,7 @@ private:
     struct Job { int kind = 0; std::string board, period; int offset = 0; };
     struct Cached { std::string body, etag; std::int64_t fetched = 0; std::int64_t tried = 0; };
     struct Pending { std::string board, name; std::uint64_t score = 0; std::string replay; bool sent = false;
-                     int kills = -1, character = -1; std::string settings; };
+                     int kills = -1, character = -1; std::string settings; int deaths = -1; };
     struct Download { ReplayFetch state = ReplayFetch::None; std::vector<std::uint8_t> bytes; std::uint64_t used = 0; };
     std::wstring download_file(std::uint64_t replay_id) const;
     void prune_download_cache() const;

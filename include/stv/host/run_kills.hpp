@@ -66,11 +66,14 @@ public:
         bool started = false;
         if (m.frame_number < last_frame_) { reset(); }
         last_frame_ = m.frame_number;
-        if (scene == 0x30 || scene == 0x40) active_ = false;
+        if (scene == 0x30 || scene == 0x40) { active_ = false; playing_ = false; }
         if (!active_ && scene == 0x18) {   // retail game start (same rule as the achievement tracker)
             active_ = true;
+            playing_ = false;
             started = true;
             kills_ = {};
+            deaths_ = {};
+            lives_ = {};
             owed_ = 0;
             slots_ = {};
         }
@@ -78,11 +81,19 @@ public:
         std::array<bool, 2> alive{};
         for (int p = 0; p < 2; ++p) {
             score[std::size_t(p)] = bcd(longword(m, kScore[p]));
-            alive[std::size_t(p)] = (word(m, kLives[p]) & 0xffu) != 0;
-            // A lower score is a new game (or continue) for that player: its count restarts.
-            if (score[std::size_t(p)] < score_[std::size_t(p)]) kills_[std::size_t(p)] = 0;
-            if (score[std::size_t(p)] > 0) final_[std::size_t(p)] = {score[std::size_t(p)], kills_[std::size_t(p)]};
+            const std::uint16_t lv = word(m, kLives[p]) & 0xffu;
+            alive[std::size_t(p)] = lv != 0;
+            // A lower score is a new game (or continue) for that player: its counts restart.
+            if (score[std::size_t(p)] < score_[std::size_t(p)]) {
+                kills_[std::size_t(p)] = 0;
+                deaths_[std::size_t(p)] = 0;
+            }
+            if (playing_ && lv < lives_[std::size_t(p)]) ++deaths_[std::size_t(p)];
+            lives_[std::size_t(p)] = lv;
+            if (score[std::size_t(p)] > 0)
+                final_[std::size_t(p)] = {score[std::size_t(p)], kills_[std::size_t(p)], deaths_[std::size_t(p)]};
         }
+        if (!playing_ && scene == 0x10) playing_ = true;
         if (owed_) {
             const bool rose0 = score[0] > score_[0], rose1 = score[1] > score_[1];
             int to = -1;
@@ -94,24 +105,33 @@ public:
                 kills_[std::size_t(to)] += owed_;
                 owed_ = 0;
                 owed_age_ = 0;
-                if (score[std::size_t(to)] > 0) final_[std::size_t(to)] = {score[std::size_t(to)], kills_[std::size_t(to)]};
+                if (score[std::size_t(to)] > 0)
+                    final_[std::size_t(to)] = {score[std::size_t(to)], kills_[std::size_t(to)], deaths_[std::size_t(to)]};
             }
         }
         score_ = score;
         return started;
     }
 
+    struct Stats { int player = 0; std::uint32_t kills = 0; std::uint32_t deaths = 0; };
     std::uint32_t kills(int p) const { return kills_[std::size_t(p & 1)]; }
+    std::uint32_t deaths(int p) const { return deaths_[std::size_t(p & 1)]; }
     // The player whose last non-zero score was `score`, and their kills at that score.
     std::optional<std::pair<int, std::uint32_t>> for_score(std::uint64_t score) const {
         for (int p = 0; p < 2; ++p)
             if (final_[std::size_t(p)].score == score) return std::pair<int, std::uint32_t>{p, final_[std::size_t(p)].kills};
         return std::nullopt;
     }
+    std::optional<Stats> stats_for_score(std::uint64_t score) const {
+        for (int p = 0; p < 2; ++p)
+            if (final_[std::size_t(p)].score == score)
+                return Stats{p, final_[std::size_t(p)].kills, final_[std::size_t(p)].deaths};
+        return std::nullopt;
+    }
 
 private:
     struct Slot { std::uint64_t hit = 0; bool credited = false; };
-    struct Final { std::uint64_t score = 0; std::uint32_t kills = 0; };
+    struct Final { std::uint64_t score = 0; std::uint32_t kills = 0; std::uint32_t deaths = 0; };
     static std::uint16_t word(const gsp::Machine& m, std::uint32_t a) {
         const std::uint32_t i = (a - 0x01000000u) >> 4;
         return a >= 0x01000000u && i < m.ram.size() ? m.ram[i] : 0;
@@ -140,11 +160,13 @@ private:
 
     std::array<Slot, gsp::object_slots> slots_{};
     std::array<std::uint32_t, 2> kills_{};
+    std::array<std::uint32_t, 2> deaths_{};
+    std::array<std::uint16_t, 2> lives_{};
     std::array<std::uint64_t, 2> score_{};
     std::array<Final, 2> final_{};
     std::uint32_t owed_ = 0, owed_age_ = 0;
     std::uint64_t last_frame_ = 0;
-    bool active_ = false;
+    bool active_ = false, playing_ = false;
 };
 
 }  // namespace stv::host

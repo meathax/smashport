@@ -132,22 +132,24 @@ float3 sampleMoving(float2 uv,out bool isSprite){
  if(sourceMode==2 && (p.x<68 || p.x>=478)){isSprite=false;return sampleLayer(image,uv);}
  int minX=sourceMode==2?68:0,maxX=sourceMode==2?478:int(sw);
  uint4 k=motionNear.Load(int3(p,0));
- uint c[8]={k.x&65535,k.x>>16,k.y&65535,k.y>>16,k.z&65535,k.z>>16,k.w&65535,k.w>>16};
- float bestOrder=-1.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
- [unroll]for(int i=0;i<8;i++){
-  uint tag=c[i];if(tag==0)break;
-  float4 v=motionVector[tag*2];
-  float4 e=motionVector[tag*2+1];
-  float rem=saturate(1.-(v.w+1.-motion.x)/max(v.z,1.));
-  float2 s=xy-e.xy+v.xy*rem;
-  int2 q=int2(floor(s));
-  if(q.x>=minX && q.x<maxX && q.y>=0 && q.y<int(sh) && motionTag.Load(int3(q,0))==tag && e.z>=bestOrder){
-   bestOrder=e.z;bestTag=tag;bestS=s;bestQ=q;
+ if(k.x!=0u){
+  uint c[8]={k.x&65535,k.x>>16,k.y&65535,k.y>>16,k.z&65535,k.z>>16,k.w&65535,k.w>>16};
+  float bestOrder=-1.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
+  [unroll]for(int i=0;i<8;i++){
+   uint tag=c[i];if(tag==0)break;
+   float4 v=motionVector[tag*2];
+   float4 e=motionVector[tag*2+1];
+   float rem=saturate(1.-(v.w+1.-motion.x)/max(v.z,1.));
+   float2 s=xy-e.xy+v.xy*rem;
+   int2 q=int2(floor(s));
+   if(q.x>=minX && q.x<maxX && q.y>=0 && q.y<int(sh) && motionTag.Load(int3(q,0))==tag && e.z>=bestOrder){
+    bestOrder=e.z;bestTag=tag;bestS=s;bestQ=q;
+   }
   }
- }
- if(bestTag!=0){
-  isSprite=true;
-  return sampleSpriteLayer(bestS/float2(sw,sh),bestTag,bestQ);
+  if(bestTag!=0){
+   isSprite=true;
+   return sampleSpriteLayer(bestS/float2(sw,sh),bestTag,bestQ);
+  }
  }
  if(motionTag.Load(int3(p,0))!=0){isSprite=false;return sampleLayer(backImage,uv);}
  isSprite=protectedPixel(uv);
@@ -160,22 +162,24 @@ float3 sampleHdrMoving(float2 uv,out bool isSprite){
  if(sourceMode==2 && (p.x<68 || p.x>=478)){isSprite=false;return sampleHdrLayer(hdrImage,uv);}
  int minX=sourceMode==2?68:0,maxX=sourceMode==2?478:int(sw);
  uint4 k=motionNear.Load(int3(p,0));
- uint c[8]={k.x&65535,k.x>>16,k.y&65535,k.y>>16,k.z&65535,k.z>>16,k.w&65535,k.w>>16};
- float bestOrder=-1.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
- [unroll]for(int i=0;i<8;i++){
-  uint tag=c[i];if(tag==0)break;
-  float4 v=motionVector[tag*2];
-  float4 e=motionVector[tag*2+1];
-  float rem=saturate(1.-(v.w+1.-motion.x)/max(v.z,1.));
-  float2 s=xy-e.xy+v.xy*rem;
-  int2 q=int2(floor(s));
-  if(q.x>=minX && q.x<maxX && q.y>=0 && q.y<int(sh) && motionTag.Load(int3(q,0))==tag && e.z>=bestOrder){
-   bestOrder=e.z;bestTag=tag;bestS=s;bestQ=q;
+ if(k.x!=0u){
+  uint c[8]={k.x&65535,k.x>>16,k.y&65535,k.y>>16,k.z&65535,k.z>>16,k.w&65535,k.w>>16};
+  float bestOrder=-1.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
+  [unroll]for(int i=0;i<8;i++){
+   uint tag=c[i];if(tag==0)break;
+   float4 v=motionVector[tag*2];
+   float4 e=motionVector[tag*2+1];
+   float rem=saturate(1.-(v.w+1.-motion.x)/max(v.z,1.));
+   float2 s=xy-e.xy+v.xy*rem;
+   int2 q=int2(floor(s));
+   if(q.x>=minX && q.x<maxX && q.y>=0 && q.y<int(sh) && motionTag.Load(int3(q,0))==tag && e.z>=bestOrder){
+    bestOrder=e.z;bestTag=tag;bestS=s;bestQ=q;
+   }
   }
- }
- if(bestTag!=0){
-  isSprite=true;
-  return sampleHdrSpriteLayer(bestS/float2(sw,sh),bestTag,bestQ);
+  if(bestTag!=0){
+   isSprite=true;
+   return sampleHdrSpriteLayer(bestS/float2(sw,sh),bestTag,bestQ);
+  }
  }
  if(motionTag.Load(int3(p,0))!=0){isSprite=false;return sampleHdrLayer(hdrBackImage,uv);}
  isSprite=protectedPixel(uv);
@@ -388,6 +392,8 @@ float4 ps(V v):SV_Target{
   }
  }
  // 4K thermal heat-haze refraction driven by the fire heat mask (HUD strictly exempt).
+ bool heatScanned=false;
+ float maxHeatScanned=0.0;
  [branch]if(postOptics.y>0.001 && !protectedHud && mode<8){
   float2 sp=sampleUv*float2(sw,sh);
   int2 c0=clamp(int2(floor(sp)),int2(0,0),int2(sw-1,sh-1));
@@ -397,13 +403,15 @@ float4 ps(V v):SV_Target{
    float h=useHdr?hdrImage.Load(int3(q,0)).a:float(image.Load(int3(q,0))>>24)/255.0;
    heat=max(heat,h);
   }
+  heatScanned=true;
+  maxHeatScanned=heat;
   if(heat>0.04){
    float t=postMood.y*3.6;
    float2 hq=sp*0.42+float2(0.0,t);
    float2 hOff=float2(dNoise(hq)-0.5,dNoise(hq+float2(7.3,4.1))-0.5)*2.0;
    float2 warped=saturate(sampleUv+hOff*(heat*postOptics.y*0.45)/float2(sw,sh));
    int2 wp=clamp(int2(warped*float2(sw,sh)),int2(0,0),int2(sw-1,sh-1));
-   if((protectionMap.Load(int3(wp,0))&8)==0)sampleUv=warped;
+   if((protectionMap.Load(int3(wp,0))&8)==0){sampleUv=warped;heatScanned=false;}
   }
  }
  // 1999 Live Broadcast EMP / boss-impact micro scanline sync tear (HUD strictly exempt).
@@ -414,7 +422,7 @@ float4 ps(V v):SV_Target{
   float tearGate=step(0.90-empPulse*0.12,dHash(float2(band*1.7,floor(postMood.y*20.0)+9.1)));
   float2 warped=saturate(sampleUv+float2(jitter*tearGate*empPulse*0.0035,0.0));
   int2 wp=clamp(int2(warped*float2(sw,sh)),int2(0,0),int2(sw-1,sh-1));
-  if((protectionMap.Load(int3(wp,0))&8)==0)sampleUv=warped;
+  if((protectionMap.Load(int3(wp,0))&8)==0){sampleUv=warped;heatScanned=false;}
  }
  bool isSprite=false;
  float3 rgb=useHdr?sampleHdrMoving(sampleUv,isSprite):sampleImage(sampleUv,isSprite);
@@ -471,16 +479,15 @@ float4 ps(V v):SV_Target{
  [branch]if(useHdr && hiResDxr>.5 && !hud && !protect){
   float3 hiL=dxrHiLight.SampleLevel(linearSampler,sampleUv,0).rgb;
   int2 cell=clamp(int2(floor(sampleUv*float2(sw,sh))),int2(0,0),int2(sw-1,sh-1));
-  float3 cellMean=(dxrHiLight.Load(int3(cell*2,0)).rgb+dxrHiLight.Load(int3(cell*2+int2(1,0),0)).rgb+
-                   dxrHiLight.Load(int3(cell*2+int2(0,1),0)).rgb+dxrHiLight.Load(int3(cell*2+int2(1,1),0)).rgb)*.25;
+  float2 cellUv=(float2(cell)+0.5)/float2(sw,sh);
+  float3 cellMean=dxrHiLight.SampleLevel(linearSampler,cellUv,0).rgb;
   float3 ratio=clamp(hiL/max(cellMean,0.06),0.68,1.38);
   rgb*=ratio;
   // Sub-pixel 2x specular detail + organic 4K liquid meniscus & ripple-crest specular on wet pools.
   float4 surf=displaySurface.SampleLevel(linearSampler,sampleUv,0);
   float rough=surf.z;
   float3 hiS=dxrHiSpec.SampleLevel(linearSampler,sampleUv,0).rgb;
-  float3 cellMeanS=(dxrHiSpec.Load(int3(cell*2,0)).rgb+dxrHiSpec.Load(int3(cell*2+int2(1,0),0)).rgb+
-                    dxrHiSpec.Load(int3(cell*2+int2(0,1),0)).rgb+dxrHiSpec.Load(int3(cell*2+int2(1,1),0)).rgb)*.25;
+  float3 cellMeanS=dxrHiSpec.SampleLevel(linearSampler,cellUv,0).rgb;
   rgb=max(rgb+(hiS-cellMeanS)*lerp(1.25,0.20,saturate(rough)),0);
   float wetMask=smoothstep(0.24,0.08,rough)*step(surf.w,0.5);
   if(wetMask>0.01){
@@ -510,7 +517,7 @@ float4 ps(V v):SV_Target{
  }
  // After the chromatic split above, which resamples R and B straight from the page.
  [branch]if(heroLight.x>0 && !hud && !useHdr)rgb=heroSpill(rgb,sampleUv*float2(sw,sh),isSprite);
- if(!protectedHud && padding2>=0 && mode!=8)rgb=hiresFire(rgb,sampleUv,protect && (hudFlags&32)==0,useHdr);
+ [branch]if(!protectedHud && padding2>=0 && mode!=8 && (!heatScanned || maxHeatScanned>0.004))rgb=hiresFire(rgb,sampleUv,protect && (hudFlags&32)==0,useHdr);
  // Display-resolution 4K analytic vector energy beams & hot impact streaks + shockfront rim.
  [branch]if(useHdr && !protectedHud){
   if(waveRim>0.005)rgb+=float3(1.0,0.92,0.78)*min(waveRim,1.2)*0.18;

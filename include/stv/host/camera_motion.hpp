@@ -23,7 +23,7 @@ struct CameraMotion {
         return -delta * std::clamp(1.0f - (float(age) + std::clamp(phase, 0.0f, 1.0f)) / f, 0.0f, 1.0f);
     }
     bool panning() const noexcept {
-        return (dx != 0.0f || dy != 0.0f) && age < std::max(frames, 1);
+        return (dx != 0.0f || dy != 0.0f) && age <= std::max(frames, 1);
     }
     void observe(const EffectScene& scene) {
         // Under load the loop can run up to four owed frames before one

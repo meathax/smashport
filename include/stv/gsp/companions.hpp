@@ -13,12 +13,13 @@ namespace stv::gsp {
 
 struct Machine;
 
-inline constexpr int kMaxCompanions = 2; // up to 2 AI bodyguards (both deploy in solo 1P or 2P co-op)
+inline constexpr int kMaxMenuCompanions = 2; // up to 2 user-selected AI bodyguards (Companions menu, ranked replays, online)
+inline constexpr int kMaxCompanions = 4;     // up to 4 runtime AI companions (Insane Mode deploys 4 random companions)
 inline constexpr int kCompanionCharacterCount = 100; // 0 = The Contestant, 1..99 = kPack[0..98]
 
 // Palette bank assignments inside Machine::pens (4096 entries = 64 banks of 64 pens).
-// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..56 (one 64-pen bank per player slot) + 59 (FX/rings).
-inline constexpr u16 kCompanionPalBaseBank = 55; // banks 55..56 for P1/P2 companions
+// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..58 (one 64-pen bank per slot) + 59 (FX/rings).
+inline constexpr u16 kCompanionPalBaseBank = 55; // banks 55..58 for up to 4 companions
 inline constexpr u16 kCompanionFxBank = 59;      // bank 59 for beams, shadows & underfoot rings
 
 // Disjoint variant-id tag range in VariantState/VariantSpawn for companion signature shots
@@ -47,10 +48,12 @@ inline constexpr u32 companion_style_color(u8) {
 
 inline constexpr u32 companion_slot_color(int slot) {
     constexpr u32 kSlotColors[kMaxCompanions] = {
-        0x38E0FFu, // P1 companion: cyan
-        0x5CFF7Au  // P2 companion: lime
+        0x38E0FFu, // Slot 0: cyan
+        0x5CFF7Au, // Slot 1: lime
+        0xFFB838u, // Slot 2: amber
+        0xFF5CE6u  // Slot 3: magenta
     };
-    return kSlotColors[slot & 1];
+    return kSlotColors[slot & 3];
 }
 
 enum class CompanionPhase : u8 {

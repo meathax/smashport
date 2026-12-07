@@ -347,7 +347,7 @@ def package(out_dir: Path, version: str, sdl3_dir: Path | None = DEFAULT_SDL3):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--version", default="1.0.17")
+    parser.add_argument("--version", default="1.0.18")
     parser.add_argument("--sdl3-dir", type=Path, default=DEFAULT_SDL3,
                         help="Output of tools/release/linux_sdl3/build_sdl3.sh")
     parser.add_argument("--no-bundled-sdl", action="store_true",

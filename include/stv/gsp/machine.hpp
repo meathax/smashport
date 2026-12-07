@@ -288,6 +288,8 @@ struct Machine {
     // Widescreen-only local AI Companions (up to 4 smart squadmates, src/gsp/companions.cpp).
     // Serialized as optional trailer "CMP1" when non-empty. Strictly excluded online/Classic.
     CompanionState companions;
+    // Unranked Widescreen Insane Mode: +500% base difficulty & enemy hordes (no extra companion scaling).
+    bool insane_mode{false};
     // Widescreen scoring owner (src/gsp/enhanced.cpp): continues taken this
     // game, kill chains and the current room's clear-bonus baseline. Machine
     // state, saved byte-for-byte as an optional trailer only when not empty.

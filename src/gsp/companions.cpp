@@ -886,7 +886,7 @@ void fire_companion_shot(Machine& m, CompanionState& st, int slot, CompanionActo
     ++a.phase;
 
     const u8 base_flags = u8(kVarShot | kVarCompanionFlag);
-    const u8 base_pad = u8(slot & 1);
+    const u8 base_pad = u8(slot & 3);
     const s32 speed16 = s32(w.speed_qpx ? w.speed_qpx : 28) << 14;
     const u16 life = w.life ? w.life : 32;
 
@@ -1835,12 +1835,13 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
             s32 dx = h.x - bx, dy = h.y - by;
             const s32 d = std::max<s32>(1, s32(isqrt32(u64(s64(dx) * dx + s64(dy) * dy))));
             const s32 push = d < 110 ? (110 - d) : 0;
-            const s32 side = (slot & 1) ? 36 : -36;
+            static constexpr s32 kBossSide[4] = {-36, 36, -64, 64};
+            const s32 side = kBossSide[slot & 3];
             goal_x = clampi(h.x + s32(s64(dx) * push / d) + side, safe_x0 + 16, safe_x1 - 16);
             goal_y = clampi(h.y + s32(s64(dy) * push / d), safe_y0 + 14, safe_y1 - 14);
         } else {
-            static constexpr int kViewDeg[2] = {155, 25};
-            const int ang = kViewDeg[slot & 1];
+            static constexpr int kViewDeg[4] = {155, 25, 205, 335};
+            const int ang = kViewDeg[slot & 3];
             const s32 rad_x = 128, rad_y = 76;
             goal_x = clampi(bx + s32(s64(cos_q15(ang)) * rad_x / 32767), safe_x0 + 16, safe_x1 - 16);
             goal_y = clampi(by + s32(s64(sin_q15(ang)) * rad_y / 32767), safe_y0 + 14, safe_y1 - 14);
@@ -1981,7 +1982,8 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
             a.decision_cd = u8(160 + (next_rng(st) % 70));
             const s32 cx = has_owner ? in.humans[guard_p].x : mid_x;
             const s32 cy = has_owner ? in.humans[guard_p].y : mid_y;
-            const int ang = (slot == 0 ? 150 : 30) + int(next_rng(st) % 36) - 18;
+            static constexpr int kIdleAng[4] = {150, 30, 210, 330};
+            const int ang = kIdleAng[slot & 3] + int(next_rng(st) % 36) - 18;
             const s32 dist = 54 + int(next_rng(st) % 20);
             s32 rx = clampi(cx + s32(s64(cos_q15(ang)) * dist / 32767), safe_x0 + 16, safe_x1 - 16);
             s32 ry = clampi(cy + s32(s64(sin_q15(ang)) * (dist * 3 / 4) / 32767), safe_y0 + 14, safe_y1 - 14);
@@ -2210,55 +2212,57 @@ void stage_companion_at_door(Machine& m, CompanionState& st, int slot, Companion
     a.dodge_commit = 0;
     a.acquire_cd = 0;
     a.anchor_x = 0; a.anchor_y = 0;
-    a.idle_glance_cd = u8(25 + (slot & 1) * 20);
+    a.idle_glance_cd = u8(25 + (slot & 3) * 15);
 
     // Fan-out landing point inside the arena floor right after clearing the doorway threshold
-    static constexpr s32 kFanX[2] = {-56, 56};
-    static constexpr s32 kFanY[2] = {-36, 36};
+    static constexpr s32 kFanX[4] = {-68, 68, -26, 26};
+    static constexpr s32 kFanY[4] = {-44, 44, -18, 18};
+    static constexpr s32 kDoorOffX[4] = {-12, 12, -4, 4};
+    static constexpr s32 kDoorOffY[4] = {-10, 10, -3, 3};
     const s32 mid_x = (in.floor_x0 + in.floor_x1) / 2;
     s32 tx = mid_x, ty = (in.floor_y0 + in.floor_y1) / 2;
 
     switch (door) {
     case CompanionDoor::Top:
-        a.wx_q8 = (in.gate_top_x + ((slot & 1) ? 10 : -10)) << 8;
+        a.wx_q8 = (in.gate_top_x + kDoorOffX[slot & 3]) << 8;
         a.wy_q8 = (in.gate_top_y - 16) << 8;
         a.move_dir8 = 0; // S (down)
         a.aim_dir8 = 0;
         a.aim_deg_q4 = 1440;
         a.steer_deg_q4 = 1440;
-        tx = clampi(in.gate_top_x + kFanX[slot & 1], in.floor_x0 + 18, in.floor_x1 - 18);
-        ty = clampi(in.floor_y0 + 36, in.floor_y0 + 16, in.floor_y1 - 24);
+        tx = clampi(in.gate_top_x + kFanX[slot & 3], in.floor_x0 + 18, in.floor_x1 - 18);
+        ty = clampi(in.floor_y0 + 36 + ((slot & 2) ? 14 : 0), in.floor_y0 + 16, in.floor_y1 - 24);
         st.door_open_ticks = std::max<u16>(st.door_open_ticks, u16(delay_ticks + 60));
         break;
     case CompanionDoor::Left:
         a.wx_q8 = (in.floor_x0 - 18) << 8;
-        a.wy_q8 = (in.left_door_y + ((slot & 1) ? 8 : -8)) << 8;
+        a.wy_q8 = (in.left_door_y + kDoorOffY[slot & 3]) << 8;
         a.move_dir8 = 6; // E
         a.aim_dir8 = 6;
         a.aim_deg_q4 = 0;
         a.steer_deg_q4 = 0;
-        tx = clampi(in.floor_x0 + 52, in.floor_x0 + 24, in.floor_x1 - 24);
-        ty = clampi(in.left_door_y + kFanY[slot & 1], in.floor_y0 + 16, in.floor_y1 - 16);
+        tx = clampi(in.floor_x0 + 52 + ((slot & 2) ? 18 : 0), in.floor_x0 + 24, in.floor_x1 - 24);
+        ty = clampi(in.left_door_y + kFanY[slot & 3], in.floor_y0 + 16, in.floor_y1 - 16);
         break;
     case CompanionDoor::Right:
         a.wx_q8 = (in.floor_x1 + 18) << 8;
-        a.wy_q8 = (in.right_door_y + ((slot & 1) ? 8 : -8)) << 8;
+        a.wy_q8 = (in.right_door_y + kDoorOffY[slot & 3]) << 8;
         a.move_dir8 = 2; // W
         a.aim_dir8 = 2;
         a.aim_deg_q4 = 2880;
         a.steer_deg_q4 = 2880;
-        tx = clampi(in.floor_x1 - 52, in.floor_x0 + 24, in.floor_x1 - 24);
-        ty = clampi(in.right_door_y + kFanY[slot & 1], in.floor_y0 + 16, in.floor_y1 - 16);
+        tx = clampi(in.floor_x1 - 52 - ((slot & 2) ? 18 : 0), in.floor_x0 + 24, in.floor_x1 - 24);
+        ty = clampi(in.right_door_y + kFanY[slot & 3], in.floor_y0 + 16, in.floor_y1 - 16);
         break;
     case CompanionDoor::Bottom:
-        a.wx_q8 = (in.gate_top_x + ((slot & 1) ? 10 : -10)) << 8;
+        a.wx_q8 = (in.gate_top_x + kDoorOffX[slot & 3]) << 8;
         a.wy_q8 = (in.floor_y1 + 16) << 8;
         a.move_dir8 = 4; // N
         a.aim_dir8 = 4;
         a.aim_deg_q4 = 4320;
         a.steer_deg_q4 = 4320;
-        tx = clampi(in.gate_top_x + kFanX[slot & 1], in.floor_x0 + 18, in.floor_x1 - 18);
-        ty = clampi(in.floor_y1 - 36, in.floor_y0 + 20, in.floor_y1 - 16);
+        tx = clampi(in.gate_top_x + kFanX[slot & 3], in.floor_x0 + 18, in.floor_x1 - 18);
+        ty = clampi(in.floor_y1 - 36 - ((slot & 2) ? 14 : 0), in.floor_y0 + 20, in.floor_y1 - 16);
         break;
     }
     in.clamp_out_of_pit(tx, ty, 12);
@@ -2431,7 +2435,7 @@ void blit_companion_frame(Machine& m, int slot, u32 hdr, int anchor_sx, int anch
     const RomFrameInfo r = decode_rom_frame(m, hdr, src.size());
     if (!r.ok) return;
 
-    const u16 bank_base = u16((kCompanionPalBaseBank + (slot & 1)) << 6);
+    const u16 bank_base = u16((kCompanionPalBaseBank + (slot & 3)) << 6);
     const bool has_pres = !m.presentation_frame.empty();
     const bool has_clean = !m.presentation_without_blobs.empty();
     const bool has_tag = !m.presentation_tag.empty();
@@ -2984,7 +2988,7 @@ void companions_tick(Machine& m) {
                 const u16 var_tag = u16(kCompanionWeaponTagBase | (l.char_id & 0x7fu));
                 const s32 lx = l.tx_q8 >> 8, ly = l.ty_q8 >> 8;
                 const u8 sflags = u8(kVarSecondary | kVarCompanionFlag);
-                const u8 spad = u8(l.slot & 1);
+                const u8 spad = u8(l.slot & 3);
                 queue_cmp_spawn(m, VariantSpawnKind::Blast, var_tag, l.owner, lx, ly, 1, 0, 0, sflags, spad);
                 if (w.blast_blasts >= 2) {
                     const int off = 14;
@@ -3010,7 +3014,7 @@ void companions_tick(Machine& m) {
                 l.wx_q8 = l.sx_q8 + s32(s64(l.tx_q8 - l.sx_q8) * l.tick / half);
                 l.wy_q8 = l.sy_q8 + s32(s64(l.ty_q8 - l.sy_q8) * l.tick / half);
             } else {
-                const auto& owner_a = st.actors[l.slot & 1];
+                const auto& owner_a = st.actors[l.slot & 3];
                 const s32 rx = (owner_a.state == u8(CompanionPhase::Active)) ? owner_a.wx_q8 : l.sx_q8;
                 const s32 ry = (owner_a.state == u8(CompanionPhase::Active)) ? owner_a.wy_q8 : l.sy_q8;
                 const int b = l.tick - half;
@@ -3392,9 +3396,9 @@ void companions_render(Machine& m) {
         const auto& pc = prepared[oi];
         if (!pc.visible || pc.dying) continue;
         const u16 fx_base = u16(kCompanionFxBank << 6);
-        const u16 pen_dim = u16(fx_base + 4 + (pc.slot & 1) * 3);
-        const u16 pen_mid = u16(fx_base + 5 + (pc.slot & 1) * 3);
-        const u16 pen_hi  = u16(fx_base + 6 + (pc.slot & 1) * 3);
+        const u16 pen_dim = u16(fx_base + 4 + (pc.slot & 3) * 3);
+        const u16 pen_mid = u16(fx_base + 5 + (pc.slot & 3) * 3);
+        const u16 pen_hi  = u16(fx_base + 6 + (pc.slot & 3) * 3);
         const int cy = pc.foot_sy - 1;
         // Compact 19x7 elliptical ring (rx=9, ry=3): subtle dim rear arc, crisp front arc
         static constexpr s8 kRingPts[][2] = {

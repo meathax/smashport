@@ -1341,6 +1341,12 @@ TeamScale team_scale(Machine& m) {
     TeamScale t;
     const u16 status = m.rw(kStatus);
     t.coop = status == 3;
+    // Insane Mode: solid +500% (6x) base difficulty & inflow, with zero extra companion scaling on top.
+    if (m.insane_mode) {
+        t.bots = 0u;
+        t.inflow = 600u + (t.coop ? 60u : 0u);
+        return t;
+    }
     t.bots = u32(std::clamp(m.companions.active_count_for_players(status), 0, kMaxCompanions));
     t.inflow = 100u + (t.coop ? 60u : 0u) + 20u * t.bots;
     return t;
@@ -1775,6 +1781,7 @@ void enhanced_wave_start(Machine& m) {
     m.score_report.chain_room = {};
     const TeamScale team = team_scale(m);
     const u32 bots = team.bots;
+    const bool insane = m.insane_mode;
     // Ruleset 19: scale specialist HP, tank fire cadence, MAXTNK (was stuck at 1!)
     // and C2/C3 MAXFAT cleanly from the operator's CMOS difficulty (never compounding).
     {
@@ -1795,11 +1802,12 @@ void enhanced_wave_start(Machine& m) {
         u32 tnk_hp = u32(kHitTnk[diff]) * (circuit == 0u ? 145u : circuit == 1u ? 165u : 190u) / 100u;
         if (coop)   { fat_hp = fat_hp * 5u / 4u; tnk_hp = tnk_hp * 5u / 4u; }
         if (season) { fat_hp = fat_hp * (5u + season) / 5u; tnk_hp = tnk_hp * (5u + season) / 5u; }
-        fat_hp = team.with_bots(fat_hp); tnk_hp = team.with_bots(tnk_hp);   // +15% per AI companion
-        m.ww(0x010de360u, u16(std::clamp<u32>(fat_hp, 1u, 42u)));  // FATHITS
-        m.ww(0x010de350u, u16(std::clamp<u32>(tnk_hp, 3u, 75u)));  // TNKHITS
-        const int td1 = std::clamp<int>(int(kTankDiff[diff]) + (circuit == 0u ? 2 : circuit == 1u ? 4 : 6) + int(season), -2, 10);
-        const int td2 = std::clamp<int>(int(kTankDly2[diff]) - (circuit == 0u ? 2 : circuit == 1u ? 3 : 4) - (season ? 1 : 0), 4, 12);
+        if (insane) { fat_hp *= 6u; tnk_hp *= 6u; }
+        fat_hp = team.with_bots(fat_hp); tnk_hp = team.with_bots(tnk_hp);   // +15% per AI companion (0 in Insane Mode)
+        m.ww(0x010de360u, u16(std::clamp<u32>(fat_hp, 1u, insane ? 220u : 42u)));  // FATHITS
+        m.ww(0x010de350u, u16(std::clamp<u32>(tnk_hp, 3u, insane ? 380u : 75u)));  // TNKHITS
+        const int td1 = insane ? 10 : std::clamp<int>(int(kTankDiff[diff]) + (circuit == 0u ? 2 : circuit == 1u ? 4 : 6) + int(season), -2, 10);
+        const int td2 = insane ? 4 : std::clamp<int>(int(kTankDly2[diff]) - (circuit == 0u ? 2 : circuit == 1u ? 3 : 4) - (season ? 1 : 0), 4, 12);
         m.ww(0x010de320u, u16(s16(td1))); // TANKDIFF (added to tank burst shots)
         m.ww(0x010de330u, u16(s16(td2))); // TANKDIFF2 (frames between tank cannonballs)
         if (!boss_room(circuit, wave) && !(circuit == 2u && wave == 22u)) {
@@ -1808,10 +1816,13 @@ void enhanced_wave_start(Machine& m) {
                           ((wave == 1u || wave == 11u) ? 5u : 4u);
             if (coop) ++max_tnk;
             if (season > 0u || bots >= 2u) ++max_tnk;
-            wb(m, 0x010ee908u, u8(std::min<u32>(max_tnk, 6u))); // MAXTNK
-            if (circuit >= 1u && (coop || season > 0u || bots > 0u)) {
+            if (insane) max_tnk = std::min<u32>(max_tnk * 2u + 2u, 10u);
+            wb(m, 0x010ee908u, u8(std::min<u32>(max_tnk, insane ? 10u : 6u))); // MAXTNK
+            if (insane || (circuit >= 1u && (coop || season > 0u || bots > 0u))) {
                 const u32 cur_fat = rb(m, 0x010ee958u);
-                const u32 boosted = std::min<u32>(18u, std::max<u32>(cur_fat, 12u) + (coop ? 2u : 0u) + season + bots);
+                const u32 boosted = insane
+                    ? std::min<u32>(28u, std::max<u32>(cur_fat * 2u, 18u))
+                    : std::min<u32>(18u, std::max<u32>(cur_fat, 12u) + (coop ? 2u : 0u) + season + bots);
                 wb(m, 0x010ee958u, u8(boosted)); // MAXFAT
             }
         }
@@ -1826,14 +1837,16 @@ void enhanced_wave_start(Machine& m) {
         const bool specialist = type == 3 || type == 4;                            // tanks, Mr. Shrapnel
         if (!ordinary && !squad && !specialist) continue;
         u32 n = m.rw(rec + 16);
-        if (coop || season || bots) {
+        if (coop || season || bots || insane) {
             // Ruleset 19: co-op scales ordinary & Galaga squads x1.50 and tanks/Shrapnel x1.35;
             // each encore season adds +25%. Both ROBOTS.ASM:929 and SNAKE.ASM:392 are widened
             // to 0x7fff in Widescreen so counts scale cleanly past 1023.
             // Ruleset 20: each AI companion adds +15% enemies (1 = 1.15x, 2 = 1.30x), its
             // measured share of a team's kills; the arrival rate scales separately (TeamScale::inflow).
+            // Insane Mode: solid +500% additional enemy numbers (6x base), with no extra companion scaling on top.
             const u32 num = coop ? (specialist ? 27u : 30u) : 20u;
             n = n * num / 20u * (4u + season) / 4u;
+            if (insane) n *= 6u;
             n = team.with_bots(n);
             n = std::min<u32>(n, 0x7fffu);
             m.ww(rec + 16, u16(n));
@@ -1929,7 +1942,13 @@ void enhanced_wave_start(Machine& m) {
                 ch_budget = u8(std::min<unsigned>(ch_budget + season, 12u));
                 ch_first = u16(std::max<u32>(50u, ch_first > season * 8u ? ch_first - season * 8u : 50u));
             }
-            if (bots) {   // Ruleset 20: +1 razor per companion (was x1.5 / x2), a little sooner
+            if (insane) {
+                ch_budget = u8(std::min<u32>(u32(ch_budget) * 6u, 48u));
+                ch_max = u8(std::min<u32>(u32(ch_max) * 2u + 2u, 8u));
+                ch_first = u16(std::max<u32>(20u, u32(ch_first) / 3u));
+                ch_interval = u16(std::max<u32>(25u, u32(ch_interval) / 3u));
+            }
+            if (bots) {   // Ruleset 20: +1 razor per companion (was x1.5 / x2), a little sooner (0 in Insane Mode)
                 ch_budget = u8(std::min<u32>(u32(ch_budget) + bots, 14u));
                 ch_max = u8(std::min<u32>(u32(ch_max) + (bots + 1u) / 2u, 6u));
                 ch_first = u16(std::max<u32>(30u, u32(ch_first) * 6u / (6u + bots)));
@@ -2155,11 +2174,13 @@ u16 chaser_max_hp(Machine& m, bool combat) {
     const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u);
     const u32 season = enhanced_season(m);
     const bool coop = m.rw(kStatus) == 3u;
-    const u32 bots = u32(std::clamp(m.companions.active_count_for_players(m.rw(kStatus)), 0, kMaxCompanions));
+    const bool insane = m.insane_mode;
+    const u32 bots = insane ? 0u : u32(std::clamp(m.companions.active_count_for_players(m.rw(kStatus)), 0, kMaxCompanions));
     u32 hp = (circuit == 0u ? 16u : circuit == 1u ? 22u : 28u) + season * 3u;
     hp = std::min<u32>(hp, 38u);
     if (coop) hp = std::min<u32>((hp * 5u + 2u) / 4u, 46u);                        // +25% co-op
-    if (bots) hp = std::min<u32>((hp * (20u + 3u * bots) + 10u) / 20u, 60u);       // +15% per AI companion
+    if (insane) hp = std::min<u32>(hp * 6u, 150u);                                 // +500% Insane base difficulty
+    if (bots) hp = std::min<u32>((hp * (20u + 3u * bots) + 10u) / 20u, 60u);       // +15% per AI companion (0 in Insane)
     return u16(hp);
 }
 struct FloorBounds { s32 x0, y0, x1, y1; };
@@ -2394,7 +2415,7 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
     if (fp < 56u || fo < 92u) return;
     const u32 roll = next_swarm_rng(m) % 100u;
     const u32 base_chance = (kind == 16u) ? 36u : (kind == 6u) ? 34u : 30u;
-    const u32 chance = std::min<u32>(85u, base_chance + (team.inflow - 100u) / 4u);   // co-op +15, each companion +5
+    const u32 chance = m.insane_mode ? 95u : std::min<u32>(85u, base_chance + (team.inflow - 100u) / 4u);   // co-op +15, each companion +5
     if (roll >= chance) return;
     // Escalate RANGRAND(B0, B1) into a massive swarm wave (scaled by the team's inflow, strictly pool-capped)!
     u32 lo = 34u, hi = 52u;
@@ -2403,7 +2424,8 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
     lo = (lo * team.inflow + 50u) / 100u;
     hi = (hi * team.inflow + 50u) / 100u;
     const u32 pool_cap = std::min<u32>(fp > 44u ? fp - 44u : 0u, fo > 76u ? (fo - 76u) / 2u : 0u);
-    const u32 max_safe = std::min<u32>({avail_rem, pool_cap, std::min<u32>(96u, 64u + (team.inflow - 100u) / 2u)});
+    const u32 ceiling = m.insane_mode ? 140u : std::min<u32>(96u, 64u + (team.inflow - 100u) / 2u);
+    const u32 max_safe = std::min<u32>({avail_rem, pool_cap, ceiling});
     if (max_safe <= m.c.b[1]) return;
     lo = std::min<u32>(lo, max_safe);
     hi = std::min<u32>(hi, max_safe);
@@ -2413,7 +2435,8 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
 
     // Multi-Door Pincer Flank Assault (Grunts & Robots): simultaneously open the opposite
     // non-closing doorway and spill a flank gang of 12-22 enemies from the other side of the room!
-    if ((kind == 6u || kind == 10u) && fp >= 84u && fo >= 132u && avail_rem >= hi + 16u && (next_swarm_rng(m) % 100u) < 55u) {
+    if ((kind == 6u || kind == 10u) && fp >= 84u && fo >= 132u && avail_rem >= hi + 16u &&
+        (next_swarm_rng(m) % 100u) < (m.insane_mode ? 90u : 55u)) {
         static constexpr u32 kGateAddr[3]   = { kGateLeft, kGateRight, kGateTop };
         static constexpr u32 kGateKeep[3]   = { 0x010dd810u, 0x010dd830u, 0x010dd850u }; // KEEP_LFT/RGT/TOPL_GATE
         static constexpr u16 kGatePid[3]    = { 225u, 226u, 227u };                      // DRLPID/DRRPID/DRTOPID
@@ -2443,7 +2466,7 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
             }
             if (door_ready) {
                 const u32 flank_headroom = std::min<u32>({avail_rem - hi, fp > 60u ? fp - 60u : 0u, fo > 100u ? (fo - 100u) / 2u : 0u});
-                const u32 want = 12u + (next_swarm_rng(m) % 11u); // 12..22 flankers
+                const u32 want = m.insane_mode ? (22u + (next_swarm_rng(m) % 17u)) : (12u + (next_swarm_rng(m) % 11u)); // 12..22 (22..38 in Insane)
                 const u32 flank_n = std::min<u32>(want, flank_headroom);
                 const u16 pid = (kind == 6u) ? 236u : 276u;                         // HULKPID / RBTAPID
                 const u32 gang_pc = (kind == 6u) ? 0xffe3beb0u : 0xfff2d1c0u;       // GHULK / GRBTA
@@ -2466,10 +2489,12 @@ void enhanced_enemy_speed(Machine& m) {
     const u32 season = enhanced_season(m);
     const u32 proc = m.c.a[13];
     const bool is_tank = valid_proc(proc) && m.rw(proc + 0x20u) == 239u; // TNKPID
-    const u32 boost = is_tank
-        ? (110u + circuit * 4u + std::min<u32>(season * 2u, 8u))
-        : ((circuit == 0u ? 118u : circuit == 1u ? 124u : 128u) + std::min<u32>(season * 3u, 8u));
-    const u32 cap = (circuit < 2u && season == 0u) ? 114000u : 122000u; // ~1.74 / 1.86 px/f
+    const u32 boost = m.insane_mode
+        ? (is_tank ? 135u : 150u)
+        : (is_tank
+            ? (110u + circuit * 4u + std::min<u32>(season * 2u, 8u))
+            : ((circuit == 0u ? 118u : circuit == 1u ? 124u : 128u) + std::min<u32>(season * 3u, 8u)));
+    const u32 cap = m.insane_mode ? 162000u : ((circuit < 2u && season == 0u) ? 114000u : 122000u); // ~1.74 / 1.86 px/f (~2.47 Insane)
     const u32 scaled = u32(u64(m.c.a[1]) * boost / 100u);
     m.c.a[1] = std::min<u32>(scaled, cap);
 }
@@ -2477,11 +2502,12 @@ void enhanced_enemy_speed(Machine& m) {
 bool enhanced_snake_spawn_blocked(Machine& m) {
     // At SNAKE.ASM:157 SPWN_SNK entry (0xfff456b0): enforce a pool-safe active-snake cap
     // (retail SMAX was unused, so high unlocked snake waves could otherwise starve NPROC=240).
-    if (count_free_list(m, kPFree, 64u) < 56u || count_free_list(m, kOFree, 96u) < 88u) return true;
+    if (count_free_list(m, kPFree, 64u) < (m.insane_mode ? 44u : 56u) ||
+        count_free_list(m, kOFree, 96u) < (m.insane_mode ? 72u : 88u)) return true;
     const bool coop = m.rw(kStatus) == 3u;
     const u32 season = enhanced_season(m);
-    const u32 bots = u32(std::clamp(m.companions.active_count_for_players(m.rw(kStatus)), 0, kMaxCompanions));
-    const u32 cap = std::min<u32>(104u, 72u + (coop ? 12u : 0u) + season * 8u + bots * 6u);
+    const u32 bots = m.insane_mode ? 0u : u32(std::clamp(m.companions.active_count_for_players(m.rw(kStatus)), 0, kMaxCompanions));
+    const u32 cap = m.insane_mode ? 136u : std::min<u32>(104u, 72u + (coop ? 12u : 0u) + season * 8u + bots * 6u);
     u32 active = 0u;
     for (u32 p = rlong(m, kActive), guard = 0; valid_proc(p) && guard < kProcSlots; p = rlong(m, p), ++guard) {
         if (m.rw(p + 0x20u) == 284u) { // SNKPID
@@ -2585,8 +2611,8 @@ void enhanced_chaser_rlse_tick(Machine& m) {
                 const u32 rec = find_wave_record(m, 6u) ? find_wave_record(m, 6u) : find_wave_record(m, 10u);
                 if (rec) {
                     const u32 rem = m.rw(rec + 16u);
-                    if (rem >= 40u && rem <= 1200u && (next_swarm_rng(m) % 35u) == 0u) {
-                        const u32 extra = 60u + circuit * 20u + (next_swarm_rng(m) % 26u);
+                    if (rem >= 40u && rem <= (m.insane_mode ? 20000u : 1200u) && (next_swarm_rng(m) % 35u) == 0u) {
+                        const u32 extra = (60u + circuit * 20u + (next_swarm_rng(m) % 26u)) * (m.insane_mode ? 6u : 1u);
                         m.ww(rec + 16u, u16(std::min<u32>(rem + extra, 0x7fffu)));
                         m.ww(rec + 80u, 1u); // immediate release next tick!
                         m.combat_wave.swarm_bonus_done |= 1u;
@@ -2597,16 +2623,16 @@ void enhanced_chaser_rlse_tick(Machine& m) {
             if (!(m.combat_wave.swarm_bonus_done & 2u)) {
                 if (const u32 srec = find_wave_record(m, 16u)) {
                     const u32 rem = m.rw(srec + 16u);
-                    if (rem >= 30u && rem <= 1400u && (next_swarm_rng(m) % 32u) == 0u) {
-                        const u32 extra = 70u + (next_swarm_rng(m) % 46u);
+                    if (rem >= 30u && rem <= (m.insane_mode ? 20000u : 1400u) && (next_swarm_rng(m) % 32u) == 0u) {
+                        const u32 extra = (70u + (next_swarm_rng(m) % 46u)) * (m.insane_mode ? 6u : 1u);
                         m.ww(srec + 16u, u16(std::min<u32>(rem + extra, 0x7fffu)));
                         m.ww(srec + 80u, 1u);
                         m.combat_wave.swarm_bonus_done |= 2u;
                     }
                 } else if (const u32 orec = find_wave_record(m, 2u)) {
                     const u32 rem = m.rw(orec + 16u);
-                    if (rem >= 20u && rem <= 260u && (next_swarm_rng(m) % 32u) == 0u) {
-                        const u32 extra = 20u + (next_swarm_rng(m) % 17u);
+                    if (rem >= 20u && rem <= (m.insane_mode ? 4000u : 260u) && (next_swarm_rng(m) % 32u) == 0u) {
+                        const u32 extra = (20u + (next_swarm_rng(m) % 17u)) * (m.insane_mode ? 6u : 1u);
                         m.ww(orec + 16u, u16(std::min<u32>(rem + extra, 0x7fffu)));
                         m.ww(orec + 80u, 1u);
                         m.combat_wave.swarm_bonus_done |= 2u;

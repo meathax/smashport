@@ -899,7 +899,7 @@ struct ResidentEffects::Impl {
     const int pid=int(c.player);
     if(pid<1 || pid>2)continue;
     auto& r=heroRects[pid-1];
-    const F4 box{c.x+float(lightOffset)-10,c.y-10,c.x+c.w+float(lightOffset)+10,c.y+c.h+10};
+    const F4 box{c.x+float(lightOffset)-6,c.y-6,c.x+c.w+float(lightOffset)+6,c.y+c.h+6};
     r=r.z>r.x?F4{std::min(r.x,box.x),std::min(r.y,box.y),std::max(r.z,box.z),std::max(r.w,box.w)}:box;
    }
    heroLight={1.f,packet.geometry.floor.x+packet.geometry.floor.w*.5f,packet.geometry.floor.w*.5f,0.f};
@@ -1278,8 +1278,8 @@ struct ResidentEffects::Impl {
   if(motionValid){
    const int shift=sourceMode==2?68:0;
    // Skip the 420-caster CPU scan and shadow re-marking pass when 2D contact shadows
-   // are disabled (always off under Hardware Ray Tracing).
-   if((p.visualLevels & (3u<<4))!=0){
+   // are disabled (always off under Hardware Ray Tracing and native-grid testGfx).
+   if((p.mask & TestGraphicsEffectMask)==0 && (p.visualLevels & (3u<<4))!=0){
     for(unsigned i=0;i<p.casterCount;++i){
      const auto& c=p.casters[i];float ox,oy;
      spriteLag(int(c.x)+shift,int(c.y),int(c.x+c.w)+shift-1,int(c.y+c.h)-1,lag,ox,oy);
@@ -1965,9 +1965,9 @@ bool ResidentEffects::wait_present_until(void* high_res_timer, double timeout_se
             if(elapsed>=limit)break;
             const double rem=double(limit-elapsed)/double(freq.QuadPart);
             DWORD waited=WAIT_TIMEOUT;
-            if(timer && rem>=0.00025){
+            if(timer && rem>=0.00065){
                 LARGE_INTEGER due{};
-                due.QuadPart=-LONGLONG(rem*1e7);
+                due.QuadPart=-LONGLONG((rem-0.00045)*1e7);
                 if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)){
                     const HANDLE handles[]={impl_->frameLatency,timer};
                     waited=MsgWaitForMultipleObjects(2,handles,FALSE,INFINITE,QS_ALLINPUT);

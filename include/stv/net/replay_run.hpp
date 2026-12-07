@@ -16,6 +16,7 @@ namespace stv::net {
 struct ReplayResult {
     bool ok = false;               // the run completed (not that the score matched)
     bool companions = false;       // AI companions fought in some game of the recording
+    bool insane = false;           // Insane Mode was active in some game of the recording
     // Every high-score record the recording created, in order, and whether AI companions fought
     // in the game that set it (true: the score belongs on the COMPANIONS board).
     std::vector<std::pair<stv::host::ArcadeScore, bool>> entries;
@@ -30,12 +31,12 @@ struct ReplayResult {
 };
 
 // A proof's companion roster bytes as the machine's slot configuration (and back).
-static_assert(std::tuple_size<stv::host::ReplayProof::Roster>::value == std::size_t(stv::gsp::kMaxCompanions) * 3,
-              "a proof roster holds enabled, character and outfit for every companion slot");
+static_assert(std::tuple_size<stv::host::ReplayProof::Roster>::value == std::size_t(stv::gsp::kMaxMenuCompanions) * 3,
+              "a proof roster holds enabled, character and outfit for each ranked companion slot");
 struct CompanionRoster { stv::gsp::CompanionSlotConfig slot[stv::gsp::kMaxCompanions]{}; };
 inline CompanionRoster companion_roster(const stv::host::ReplayProof::Roster& bytes) {
     CompanionRoster r;
-    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+    for (int i = 0; i < stv::gsp::kMaxMenuCompanions; ++i) {
         const std::size_t at = std::size_t(i) * 3;
         r.slot[i].enabled = bytes[at] ? 1 : 0;
         r.slot[i].char_id = bytes[at] ? bytes[at + 1] : 0;
@@ -45,6 +46,27 @@ inline CompanionRoster companion_roster(const stv::host::ReplayProof::Roster& by
 }
 inline stv::host::ReplayProof::Roster companion_roster_bytes(const stv::gsp::Machine& m) {
     stv::host::ReplayProof::Roster bytes{};
+    for (int i = 0; i < stv::gsp::kMaxMenuCompanions; ++i) {
+        const auto& c = m.companions.config[i];
+        if (!c.enabled) continue;
+        bytes[std::size_t(i) * 3] = 1;
+        bytes[std::size_t(i) * 3 + 1] = c.char_id;
+        bytes[std::size_t(i) * 3 + 2] = c.outfit;
+    }
+    return bytes;
+}
+inline CompanionRoster insane_roster(const stv::host::ReplayProof::InsaneRoster& bytes) {
+    CompanionRoster r;
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+        const std::size_t at = std::size_t(i) * 3;
+        r.slot[i].enabled = bytes[at] ? 1 : 0;
+        r.slot[i].char_id = bytes[at] ? bytes[at + 1] : 0;
+        r.slot[i].outfit = bytes[at] ? bytes[at + 2] : 0;
+    }
+    return r;
+}
+inline stv::host::ReplayProof::InsaneRoster insane_roster_bytes(const stv::gsp::Machine& m) {
+    stv::host::ReplayProof::InsaneRoster bytes{};
     for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
         const auto& c = m.companions.config[i];
         if (!c.enabled) continue;
@@ -80,13 +102,18 @@ inline ReplayResult run_replay(stv::gsp::Machine& m, const stv::host::ReplayProo
         return h;
     };
     std::uint64_t table_hash = tables();
-    std::size_t event = 0;
+    std::size_t event = 0, insane_event = 0;
     std::uint64_t frame = 0;
     for (const auto& s : proof.segments) {
         for (unsigned i = 0; i < s.frames; ++i, ++frame) {
             // The roster in force for this frame, applied where the player applies it (before the frame).
             if (event < proof.companions.size() && proof.companions[event].frame == frame)
                 stv::gsp::companions_apply_roster(m, companion_roster(proof.companions[event++].roster).slot);
+            if (insane_event < proof.insane_events.size() && proof.insane_events[insane_event].frame == frame) {
+                m.insane_mode = true;
+                result.insane = true;
+                stv::gsp::companions_apply_roster(m, insane_roster(proof.insane_events[insane_event++].roster).slot);
+            }
             if (s.before) {
                 apply_inputs(m, s.p1, s.p2);
                 m.ports[1] = s.switches;

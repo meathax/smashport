@@ -22,7 +22,7 @@ public:
     struct Info {
         std::string name, board;
         std::uint64_t score = 0, id = 0;
-        int rank = 0, kills = -1, character = -1;
+        int rank = 0, kills = -1, deaths = -1, character = -1;
         bool verified = false;
     };
     struct Cursor {
@@ -108,10 +108,12 @@ public:
         return true;
     }
 
-    // ---- AI companions: the roster in force for the frame about to be played (all zero: none).
+    // ---- AI companions & Insane Mode: the roster in force for the frame about to be played (all zero: none).
     // The owner gives it to its machine before every frame; snapshots carry the companions' state.
     const ReplayProof::Roster& roster() const { return roster_; }
+    const ReplayProof::InsaneRoster& insane_roster() const { return insane_roster_; }
     bool has_companions() const { return !proof_.companions.empty(); }
+    bool is_insane() const { return insane_active_; }
 
     // ---- Seeking: the owner restores its nearest earlier snapshot (seek_to), names the frame
     // count to land on, then plays unseen frames in small slices until frame() reaches it.
@@ -202,6 +204,10 @@ public:
         if (!active_ || seg_ >= proof_.segments.size()) { finished_ = active_; return false; }
         while (event_ < proof_.companions.size() && proof_.companions[event_].frame <= frame_)
             roster_ = proof_.companions[event_++].roster;
+        while (insane_event_ < proof_.insane_events.size() && proof_.insane_events[insane_event_].frame <= frame_) {
+            insane_roster_ = proof_.insane_events[insane_event_++].roster;
+            insane_active_ = true;
+        }
         out = proof_.segments[seg_];
         last_input_ = out;
         if (out.p2 != 0) p2_seen_ = true;
@@ -297,6 +303,13 @@ private:
         event_ = 0;
         while (event_ < proof_.companions.size() && proof_.companions[event_].frame < frame)
             roster_ = proof_.companions[event_++].roster;
+        insane_roster_ = {};
+        insane_event_ = 0;
+        insane_active_ = false;
+        while (insane_event_ < proof_.insane_events.size() && proof_.insane_events[insane_event_].frame < frame) {
+            insane_roster_ = proof_.insane_events[insane_event_++].roster;
+            insane_active_ = true;
+        }
         room_ = -1;
         for (const auto& c : chapters_)
             if (c.frame <= frame) room_ = c.circuit * 64 + c.wave;
@@ -312,6 +325,9 @@ private:
     int slow_phase_ = 0;
     std::size_t event_ = 0;            // next companion roster event
     ReplayProof::Roster roster_{};
+    std::size_t insane_event_ = 0;     // next Insane Mode event
+    ReplayProof::InsaneRoster insane_roster_{};
+    bool insane_active_ = false;
     std::vector<Chapter> chapters_;
     int room_ = -1;
     bool seeking_ = false, seek_room_ = false;

@@ -715,6 +715,14 @@ float3 testGfxHeatHaze(int2 p, float3 rgb, float heatAmt){
 // Color-matched HUD drop-shadow + soft 3px Gaussian halo (adapts to P1 cyan, P2 gold, red alerts).
 void testGfxHudHalo(int2 p, inout float3 rgb){
  if(!hudCount)return;
+ int shift=sourceMode==2?68:0;
+ bool nearHud=false;
+ for(uint hi=0;hi<hudCount;++hi){
+  int4 r=int4(hud[hi]);
+  int x0=r.x+shift-19, y0=r.y-19, x1=r.x+shift+r.z+19, y1=r.y+r.w+19;
+  if(p.x>=x0 && p.x<=x1 && p.y>=y0 && p.y<=y1){nearHud=true;break;}
+ }
+ if(!nearHud)return;
  float bestGlow=0.0;
  float nearDrop=0.0;
  float3 bestCol=0;
@@ -3351,26 +3359,51 @@ void addPackedDirectionalV(inout uint c[8],uint4 k,float dist,float dir){
  }
 }
 uint4 packCandidates(uint c[8]){return uint4(c[0]|(c[1]<<16),c[2]|(c[3]<<16),c[4]|(c[5]<<16),c[6]|(c[7]<<16));}
-[numthreads(8,8,1)] void dilateTagsH(uint3 id:SV_DispatchThreadID){
+groupshared uint gsTagsH[8][8+MotionReach*2];
+[numthreads(8,8,1)] void dilateTagsH(uint3 id:SV_DispatchThreadID,uint3 gtid:SV_GroupThreadID,uint3 gid:SV_GroupID){
+ int baseX=int(gid.x)*8-MotionReach;
+ int gy=int(id.y);
+ if(gy<int(height)){
+  for(int lx=int(gtid.x);lx<8+MotionReach*2;lx+=8){
+   int sx=baseX+lx;
+   gsTagsH[gtid.y][lx]=(sx>=0 && sx<int(width))?motionTags[uint2(sx,gy)]:0u;
+  }
+ }
+ GroupMemoryBarrierWithGroupSync();
  if(id.x>=width || id.y>=height)return;
+ int cx=int(gtid.x)+MotionReach;
  uint c[8]={0,0,0,0,0,0,0,0};
- addMotionCandidate(c,motionTags[id.xy],true);
+ addMotionCandidate(c,gsTagsH[gtid.y][cx],true);
  for(int d=1;d<=MotionReach && c[7]==0;d++){
-  int l=int(id.x)-d,r=int(id.x)+d;
-  if(l>=0){uint tl=motionTags[uint2(l,id.y)];if(tl!=0)addDirectionalCandidate(c,tl,motionVectors[tl*2].x,motionVectors[tl*2+1].x,float(d),-1.);}
-  if(r<int(width)){uint tr=motionTags[uint2(r,id.y)];if(tr!=0)addDirectionalCandidate(c,tr,motionVectors[tr*2].x,motionVectors[tr*2+1].x,float(d),1.);}
+  uint tl=gsTagsH[gtid.y][cx-d];
+  if(tl!=0)addDirectionalCandidate(c,tl,motionVectors[tl*2].x,motionVectors[tl*2+1].x,float(d),-1.);
+  uint tr=gsTagsH[gtid.y][cx+d];
+  if(tr!=0)addDirectionalCandidate(c,tr,motionVectors[tr*2].x,motionVectors[tr*2+1].x,float(d),1.);
  }
  motionCandidates[id.xy]=packCandidates(c);
 }
-[numthreads(8,8,1)] void dilateTagsV(uint3 id:SV_DispatchThreadID){
+groupshared uint4 gsRowsV[8+MotionReach*2][8];
+[numthreads(8,8,1)] void dilateTagsV(uint3 id:SV_DispatchThreadID,uint3 gtid:SV_GroupThreadID,uint3 gid:SV_GroupID){
+ int baseY=int(gid.y)*8-MotionReach;
+ int gx=int(id.x);
+ if(gx<int(width)){
+  for(int ly=int(gtid.y);ly<8+MotionReach*2;ly+=8){
+   int sy=baseY+ly;
+   gsRowsV[ly][gtid.x]=(sy>=0 && sy<int(height))?motionRows[uint2(gx,sy)]:uint4(0,0,0,0);
+  }
+ }
+ GroupMemoryBarrierWithGroupSync();
  if(id.x>=width || id.y>=height)return;
+ int cy=int(gtid.y)+MotionReach;
  uint c[8]={0,0,0,0,0,0,0,0};
  addMotionCandidate(c,motionTags[id.xy],true);
- addPackedCandidates(c,motionRows[id.xy]);
+ uint4 centerK=gsRowsV[cy][gtid.x];
+ if(centerK.x!=0u)addPackedCandidates(c,centerK);
  for(int d=1;d<=MotionReach && c[7]==0;d++){
-  int u=int(id.y)-d,v=int(id.y)+d;
-  if(u>=0)addPackedDirectionalV(c,motionRows[uint2(id.x,u)],float(d),-1.);
-  if(v<int(height))addPackedDirectionalV(c,motionRows[uint2(id.x,v)],float(d),1.);
+  uint4 ku=gsRowsV[cy-d][gtid.x];
+  if(ku.x!=0u)addPackedDirectionalV(c,ku,float(d),-1.);
+  uint4 kv=gsRowsV[cy+d][gtid.x];
+  if(kv.x!=0u)addPackedDirectionalV(c,kv,float(d),1.);
  }
  motionCandidates[id.xy]=packCandidates(c);
 }

@@ -188,7 +188,7 @@ struct Frame {
     bool money = false;
     int season = 0;
     std::array<bool, 2> last_shots{}, brush{}; // last meter segment / enemy within 3 px
-    std::array<CompanionTag, 2> companions{};  // underfoot character name plates (item-name style)
+    std::array<CompanionTag, 4> companions{};  // underfoot character name plates (item-name style)
     int companion_count = 0;
 };
 

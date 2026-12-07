@@ -241,9 +241,10 @@ StageTiming g_time_sim, g_time_scene, g_time_present;
 std::filesystem::path g_rom_path;
 bool g_restart_requested = false, g_disconnect_requested = false;
 bool g_connecting = false, g_cancel_connect = false;
-enum class ConfirmAction { None, Restart, MainMenu, Disconnect, Quit, Unranked };
+enum class ConfirmAction { None, Restart, MainMenu, Disconnect, Quit, Unranked, InsaneWarning, InsaneWarning2 };
 ConfirmAction g_confirm = ConfirmAction::None;
 bool g_confirm_yes = false;
+bool g_insane_mode = false;
 bool g_name_edit = false;
 std::string g_name_draft;
 std::size_t g_name_cursor = 0;
@@ -654,9 +655,9 @@ CompanionOwner companion_owner();
 
 // The roster picked in MAIN MENU > COMPANIONS as machine slot configuration.
 void settings_roster(stv::gsp::CompanionSlotConfig (&cfg)[stv::gsp::kMaxCompanions]) {
-    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) cfg[i] = {};
+    for (int i = 0; i < stv::gsp::kMaxMenuCompanions; ++i) {
         const auto& src = g_settings.companions[std::size_t(i)];
-        cfg[i] = {};
         if (!src.enabled) continue;
         cfg[i].enabled = 1;
         cfg[i].char_id = u8(std::clamp(src.character, 0, stv::host::character::kCount - 1));
@@ -693,6 +694,38 @@ void install_companion_assets(Machine& m) {
         const std::size_t base = std::size_t(stv::gsp::kCompanionPalBaseBank + i) * 64u;
         for (std::size_t p = 0; p < 64u; ++p) m.pens[base + p] = pal[p];
     }
+}
+
+// Roll 4 distinct random AI companions for Insane Mode without touching user settings.
+void roll_insane_companions(Machine& m) {
+    static std::uint64_t s_nonce = 0;
+    std::uint64_t z = GetTickCount64() ^ (std::uint64_t(GetCurrentProcessId()) << 32) ^ (++s_nonce * 0x9e3779b97f4a7c15ull);
+    auto next_u64 = [&]() {
+        z += 0x9e3779b97f4a7c15ull;
+        std::uint64_t x = z;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+        return x ^ (x >> 31);
+    };
+    stv::gsp::CompanionSlotConfig cfg[stv::gsp::kMaxCompanions]{};
+    const int p1_cid = std::clamp(g_settings.character[0], 0, stv::host::character::kCount - 1);
+    int picked[stv::gsp::kMaxCompanions]{-1, -1, -1, -1};
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+        int cid = 0;
+        for (int tries = 0; tries < 64; ++tries) {
+            const int cand = int(next_u64() % std::uint64_t(stv::host::character::kCount));
+            bool clash = (cand == p1_cid && tries < 32);
+            for (int j = 0; j < i; ++j) if (picked[j] == cand) clash = true;
+            if (!clash) { cid = cand; break; }
+            cid = cand;
+        }
+        picked[i] = cid;
+        cfg[i].enabled = 1;
+        cfg[i].char_id = u8(cid);
+        cfg[i].outfit  = (cid == 0) ? u8(next_u64() % 16u) : u8(0);
+    }
+    stv::gsp::companions_apply_roster(m, cfg);
+    install_companion_assets(m);
 }
 
 // Keep the machine's roster current for its owner, then its art.
@@ -2074,8 +2107,15 @@ bool present_current_frame(HANDLE timer = nullptr) {
 // Neither it nor the message queue may block fixed-rate game/audio work.
 void wait_seconds(HANDLE timer, double s, HANDLE compositor_ready = nullptr) {
     if (s < 0.00025) return;
+    // Leave a 0.45 ms OS-scheduler margin when waiting on a timer without an
+    // external compositor event so game ticks and VRR flips never wake late.
+    const double sleep_s = (!compositor_ready && timer && s > 0.00065) ? (s - 0.00045) : s;
+    if (!compositor_ready && timer && s <= 0.00065) {
+        YieldProcessor();
+        return;
+    }
     LARGE_INTEGER due;
-    due.QuadPart = -LONGLONG(s * 1e7);   // relative, 100 ns units
+    due.QuadPart = -LONGLONG(sleep_s * 1e7);   // relative, 100 ns units
     if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
         const HANDLE handles[] = {timer, compositor_ready};
         MsgWaitForMultipleObjects(compositor_ready ? 2 : 1, handles, FALSE, INFINITE, QS_ALLINPUT);
@@ -2147,7 +2187,10 @@ void run_one_frame() {
     apply_companions(g_m);
     // Local play records the roster in force for this frame (before its controls) so the
     // run replays with the same companions; an online room records its roster once, at the start.
-    if (companion_owner() == CompanionOwner::Settings) g_proof.companions(stv::net::companion_roster_bytes(g_m));
+    if (g_insane_mode && g_m.insane_mode && !g_lbr.active())
+        g_proof.insane(stv::net::insane_roster_bytes(g_m));
+    else if (companion_owner() == CompanionOwner::Settings)
+        g_proof.companions(stv::net::companion_roster_bytes(g_m));
     g_frame_done = false;
     // YM synthesis runs on a worker unless an exact per-timeslice PCM audit or
     // online play needs the synchronous path (both read PCM per base).
@@ -2180,6 +2223,57 @@ const Machine& local_video_frame() {
     if (!g_settings.run_ahead || g_lbr.active() || g_m.stop || !g_snd.fault.empty()) return g_m;
     static Machine future;
     static stv::snd::Board sound;
+    static std::unique_ptr<stv::game::CoScheduler> pred_sched;
+    struct PredState {
+        bool valid = false;
+        int depth = 0;
+        u64 base_frame = 0;
+        u64 resets = 0;
+        u64 static_rev = 0;
+        bool enhanced = false;
+        bool hide_blasts = false;
+        bool without_blobs_empty = true;
+        bool variants_enabled = false;
+        std::array<u16, 6> ports{};
+        std::array<u16, 2> move_inputs{};
+        std::array<u16, 2> aim_inputs{};
+        std::array<int, 2> character{};
+        std::array<int, 2> outfit{};
+        std::array<stv::host::PcSettings::CompanionSlot, 2> companions{};
+    };
+    static PredState pred;
+    const bool can_step_incrementally =
+        pred.valid && pred_sched && !g_host_solo &&
+        pred.depth == g_settings.run_ahead &&
+        g_m.frame_number == pred.base_frame + 1 &&
+        g_machine_resets == pred.resets &&
+        g_m.static_revision == pred.static_rev &&
+        g_m.enhanced == pred.enhanced &&
+        g_m.hide_stock_blasts == pred.hide_blasts &&
+        g_m.presentation_without_blobs.empty() == pred.without_blobs_empty &&
+        g_m.variants_active() == pred.variants_enabled &&
+        g_m.ports == pred.ports &&
+        g_m.move_inputs == pred.move_inputs &&
+        g_m.aim_inputs == pred.aim_inputs &&
+        g_settings.character == pred.character &&
+        g_settings.outfit == pred.outfit &&
+        g_settings.companions == pred.companions;
+    if (can_step_incrementally) {
+        // Inputs and configuration match the first predicted step already
+        // simulated in `future`, so `future` is already at exact state
+        // (base + depth). Advance by just 1 frame with zero Machine memcpy.
+        future.skip_presentation_pixels = false;
+        pred_sched->resume();
+        if (future.stop || !sound.fault.empty()) {
+            pred.valid = false;
+            g_toast = "Run-ahead prediction failed. Showing arcade frame.";
+            g_toast_until = GetTickCount64() + 3000;
+            return g_m;
+        }
+        pred.base_frame = g_m.frame_number;
+        return future;
+    }
+    pred.valid = false;
     // Program, native tables, graphics and sound ROMs (about 10 MB) are
     // immutable during play. Keep the fork's copy while their revision matches
     // instead of duplicating them for every displayed frame.
@@ -2198,25 +2292,31 @@ const Machine& local_video_frame() {
     // rows instead of a copy of the live ones.
     struct DisplayRows {
         std::vector<u16> frame, shown, clean, tag, back;
+        std::vector<s32> depth;
+        std::vector<stv::gsp::Fault> faults;
         void take(Machine& m) {
             frame.swap(m.frame);
             shown.swap(m.presentation_frame);
             clean.swap(m.presentation_without_blobs);
             tag.swap(m.presentation_tag);
             back.swap(m.presentation_back);
+            depth.swap(m.presentation_depth);
+            faults.swap(m.faults);
         }
-        void fit(std::size_t frame_rows, std::size_t rows, std::size_t clean_rows) {
+        void fit(std::size_t frame_rows, std::size_t rows, std::size_t clean_rows, std::size_t depth_rows) {
             if (frame.size() != frame_rows) frame.assign(frame_rows, 0);
             if (shown.size() != rows) shown.assign(rows, 0);
             if (tag.size() != rows) tag.assign(rows, 0);
             if (back.size() != rows) back.assign(rows, 0);
             if (clean.size() != clean_rows) clean.assign(clean_rows, 0);
+            if (depth.size() != depth_rows) depth.assign(depth_rows, stv::gsp::Machine::kDepthBackground);
+            faults.clear();
         }
     };
     static DisplayRows display;   // between calls: the rows of the last prediction
     display.take(future);         // empty on the first call or after a failed prediction
     const std::size_t shown_rows = g_m.presentation_frame.size();
-    display.fit(g_m.frame.size(), shown_rows, g_m.presentation_without_blobs.empty() ? 0 : shown_rows);
+    display.fit(g_m.frame.size(), shown_rows, g_m.presentation_without_blobs.empty() ? 0 : shown_rows, g_m.presentation_depth.size());
     DisplayRows live_rows;
     live_rows.take(g_m);
     try {
@@ -2254,26 +2354,42 @@ const Machine& local_video_frame() {
     future.on_sound_probe = {};
     future.on_variant_pickup = {};   // speculative frames never notify
     sound.copy_prediction_state(g_snd);
-    stv::game::CoScheduler scheduler(future, sound);
-    scheduler.copy_prediction_timing(*g_sched);
-    future.on_sound_write = [&](u32 addr, u16 value) {
-        if (addr >= 0x01e00000 && addr < 0x01e00020) scheduler.main_sound_write(value);
+    pred_sched = std::make_unique<stv::game::CoScheduler>(future, sound);
+    pred_sched->copy_prediction_timing(*g_sched);
+    future.on_sound_write = [](u32 addr, u16 value) {
+        if (addr >= 0x01e00000 && addr < 0x01e00020) pred_sched->main_sound_write(value);
     };
-    future.on_vblank = [&] { scheduler.request_stop(); };
-    scheduler.on_base = [](const stv::snd::Atto& time) { sound.ym_update(time); };
+    future.on_vblank = [] { pred_sched->request_stop(); };
+    pred_sched->on_base = [](const stv::snd::Atto& time) { sound.ym_update(time); };
     sound.ym_output = false;   // predicted audio is discarded; YM state is re-copied each call
     for (int i = 0; i < g_settings.run_ahead; ++i) {
         // Only the last predicted frame is shown: earlier ones keep the frame
         // rows and motion bookkeeping (as a live tick under run-ahead does) and
         // the last one rewrites every displayed presentation row.
         future.skip_presentation_pixels = i + 1 < g_settings.run_ahead;
-        scheduler.resume();
+        pred_sched->resume();
         if (future.stop || !sound.fault.empty()) {
+            pred.valid = false;
             g_toast = "Run-ahead prediction failed. Showing arcade frame.";
             g_toast_until = GetTickCount64() + 3000;
             return g_m;
         }
     }
+    pred.valid = !g_host_solo;
+    pred.depth = g_settings.run_ahead;
+    pred.base_frame = g_m.frame_number;
+    pred.resets = g_machine_resets;
+    pred.static_rev = g_m.static_revision;
+    pred.enhanced = g_m.enhanced;
+    pred.hide_blasts = g_m.hide_stock_blasts;
+    pred.without_blobs_empty = g_m.presentation_without_blobs.empty();
+    pred.variants_enabled = g_m.variants_active();
+    pred.ports = g_m.ports;
+    pred.move_inputs = g_m.move_inputs;
+    pred.aim_inputs = g_m.aim_inputs;
+    pred.character = g_settings.character;
+    pred.outfit = g_settings.outfit;
+    pred.companions = g_settings.companions;
     return future;
 }
 
@@ -3087,12 +3203,13 @@ bool extract_snapshot(const std::vector<u16>& words, std::size_t at, std::vector
 // slot); both peers take it off again and give it to both of their machines before frame 0.
 // A drop-in join needs none of this: the snapshot carries the live companions.
 constexpr u16 kRoomRosterTag[2] = {0x4d43, 0x5350};   // "CMPS"
-constexpr std::size_t kRoomRosterWords = 2 + 2 * std::size_t(stv::gsp::kMaxCompanions);
+constexpr std::size_t kRoomRosterWords = 2 + 2 * std::size_t(stv::gsp::kMaxMenuCompanions);
 void append_room_roster(std::vector<u16>& words) {
     stv::gsp::CompanionSlotConfig cfg[stv::gsp::kMaxCompanions]{};
     if (g_enhanced) settings_roster(cfg);
     words.insert(words.end(), std::begin(kRoomRosterTag), std::end(kRoomRosterTag));
-    for (const auto& c : cfg) {
+    for (int i = 0; i < stv::gsp::kMaxMenuCompanions; ++i) {
+        const auto& c = cfg[i];
         words.push_back(u16((c.enabled ? 1u : 0u) | (u32(c.char_id) << 8)));
         words.push_back(c.enabled ? c.outfit : u16(0));
     }
@@ -3101,11 +3218,11 @@ bool take_room_roster(std::vector<u16>& words, std::size_t cmos_words,
                       stv::gsp::CompanionSlotConfig (&cfg)[stv::gsp::kMaxCompanions]) {
     if (words.size() != cmos_words + kRoomRosterWords || words[cmos_words] != kRoomRosterTag[0] ||
         words[cmos_words + 1] != kRoomRosterTag[1]) return false;
-    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) cfg[i] = {};
+    for (int i = 0; i < stv::gsp::kMaxMenuCompanions; ++i) {
         const u16 slot = words[cmos_words + 2 + std::size_t(i) * 2], outfit = words[cmos_words + 3 + std::size_t(i) * 2];
         if ((slot & 0xfe) || (slot >> 8) >= stv::host::character::kCount || outfit > 15 || (!(slot & 1) && (slot || outfit)))
             return false;
-        cfg[i] = {};
         cfg[i].enabled = u8(slot & 1);
         cfg[i].char_id = u8(slot >> 8);
         cfg[i].outfit = u8(outfit);
@@ -3654,7 +3771,7 @@ bool scripted_run() {
 
 CompanionOwner companion_owner() {
     if (!g_enhanced || !g_m.enhanced) return CompanionOwner::None;
-    return g_net.on || g_lbr.active() ? CompanionOwner::Machine : CompanionOwner::Settings;
+    return g_net.on || g_lbr.active() || g_insane_mode ? CompanionOwner::Machine : CompanionOwner::Settings;
 }
 
 // Weapon variants are part of the ranked Widescreen rules (ruleset 4+): online
@@ -3663,7 +3780,7 @@ CompanionOwner companion_owner() {
 // toggle (default on; turning it off taints the run's replay proof / unranked).
 void sync_variant_state() {
     const bool wide_live = g_enhanced && g_m.enhanced;
-    const bool forced_on = g_net.on || g_lbr.active() || scripted_run();
+    const bool forced_on = g_net.on || g_lbr.active() || scripted_run() || g_insane_mode;
     const bool allowed = wide_live && (forced_on || g_settings.weapon_variants);
     const std::uint8_t mode = allowed ? stv::gsp::kWidescreenVariantMode : std::uint8_t(0);
     if (wide_live && !forced_on && !g_settings.weapon_variants) {
@@ -3945,9 +4062,10 @@ void leaderboard_after_frame() {
     if (g_net.on && !g_net.host) return;   // host owns the shared CMOS and unbroken power-on replay proof
     const auto fresh = g_lb_watch[g_enhanced ? 1 : 0].update(g_m.cmos);   // one retail table per profile
     if (fresh.empty()) return;
-    // A Widescreen game in which AI companions fought ranks on the COMPANIONS board, never on
-    // WIDESCREEN; the replay verifier judges the same thing from the proof.
-    const int board = stv::host::leaderboard_board_for(g_enhanced, g_companion_run.used);
+    // Insane Mode ranks on INSANE; Widescreen with AI companions ranks on COMPANIONS;
+    // the replay verifier judges the same thing from the proof.
+    const bool insane = g_insane_mode || g_m.insane_mode;
+    const int board = stv::host::leaderboard_board_for(g_enhanced, g_companion_run.used, insane);
     // Ranked scores need the retail factory operator adjustments (difficulty,
     // lives, pricing...). A changed setting keeps the local table entry but is
     // not submitted, and the player is told why.
@@ -3979,12 +4097,13 @@ void leaderboard_after_frame() {
     const auto proof = g_proof.encode(stv::host::kMaxReplayBytes);
     if (proof.empty()) write_player_log("Leaderboard: this run cannot be attached as a replay proof.");
     for (const auto& score : fresh) {
-        // The entry's player is the one whose last score it is; that player's kills and character.
-        const auto who = g_run_kills.for_score(score.score);
-        const int player = who ? who->first : 0;
-        const int kills = int(std::min<std::uint32_t>(who ? who->second : g_run_kills.kills(0), 9'999'999u));
+        // The entry's player is the one whose last score it is; that player's kills, deaths and character.
+        const auto stats = g_run_kills.stats_for_score(score.score);
+        const int player = stats ? stats->player : 0;
+        const int kills = int(std::min<std::uint32_t>(stats ? stats->kills : g_run_kills.kills(0), 9'999'999u));
+        const int deaths = int(std::min<std::uint32_t>(stats ? stats->deaths : g_run_kills.deaths(0), 99'999u));
         g_lb_client.submit(stv::host::kLeaderboardBoards[board], score.name, score.score, proof, kills, player_character(player),
-                           stv::host::adjustment_text(g_m.cmos));
+                           stv::host::adjustment_text(g_m.cmos), deaths);
     }
 }
 // ---------------------------------------------------------------- leaderboard replays
@@ -4060,8 +4179,14 @@ void request_leaderboard_replay(const rl::lb::Row& row) {
 bool replay_frame(bool unseen) {
     stv::host::ReplayProof::Segment s;
     if (!g_lbr.next(s)) return false;
-    // The recorded AI companion roster for this frame, given to the machine where the run did.
-    stv::gsp::companions_apply_roster(g_m, stv::net::companion_roster(g_lbr.roster()).slot);
+    // The recorded AI companion roster (and Insane Mode flag) for this frame, given to the machine where the run did.
+    if (g_lbr.is_insane()) {
+        g_m.insane_mode = true;
+        stv::gsp::companions_apply_roster(g_m, stv::net::insane_roster(g_lbr.insane_roster()).slot);
+    } else {
+        g_m.insane_mode = false;
+        stv::gsp::companions_apply_roster(g_m, stv::net::companion_roster(g_lbr.roster()).slot);
+    }
     g_m.skip_pixels = unseen;
     if (s.before) {
         stv::net::apply_inputs(g_m, s.p1, s.p2);
@@ -4271,6 +4396,7 @@ void begin_leaderboard_replay(const std::vector<std::uint8_t>& bytes) {
     info.id = g_lbr_row.replay_id;
     info.rank = g_lbr_row.rank;
     info.kills = g_lbr_row.kills;
+    info.deaths = g_lbr_row.deaths;
     info.character = g_lbr_row.character;
     info.verified = g_lbr_row.verified;
     const std::uint64_t frames = d.frames;
@@ -4521,8 +4647,10 @@ void draw_replay_overlay(HDC dc, int cw, int ch) {
         std::string line = (g_paused ? "PAUSED  #" : "REPLAY  #") + std::to_string(info.rank) + "  " + info.name + "  " +
                            stv::host::leaderboard_score_text(info.score);
         if (info.kills >= 0) line += "  " + stv::host::leaderboard_score_text(std::uint64_t(info.kills)) + "K";
+        if (info.deaths >= 0) line += "  " + stv::host::leaderboard_score_text(std::uint64_t(info.deaths)) + "D";
         if (info.verified) line += "  [V]";
-        if (g_lbr.has_companions()) line += "  +AI";
+        if (g_lbr.is_insane()) line += "  INSANE";
+        else if (g_lbr.has_companions()) line += "  +AI";
         if (g_lbr.speed_index() != stv::host::ReplayPlayback::kNormalSpeed) line += std::string("  ") + g_lbr.speed_tag();
         const std::string room = g_lbr.chapter_label();
         text({x0 + bh, y0 + bh / 5, x0 + bw * 56 / 100, y0 + bh - bh / 5}, line, false, rank_ink, red, DT_LEFT);
@@ -5401,7 +5529,12 @@ bool service_frontend_requests() {
         }
         g_record_local = g_host_solo = false; g_room_history.clear(); g_room_frames = 0; g_room_boot_cmos.clear();
         if (depart_guest) g_mode_menu = true;
+        if (g_mode_menu) g_insane_mode = false;
         const bool reset = reset_coupled_game();
+        if (reset && g_insane_mode && !g_mode_menu) {
+            g_m.insane_mode = true;
+            roll_insane_companions(g_m);
+        }
         g_menu = g_paused = g_mode_menu || !reset;
         sync_menu_input();
         InvalidateRect(g_wnd, nullptr, FALSE);
@@ -6249,6 +6382,28 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         int footer_lines = 0;
         if (g_connecting) {
             lines={"SMASH T.V.", "[ CONNECTING CONTESTANTS ]", g_status, "{B} CANCEL"};
+        } else if (g_confirm == ConfirmAction::InsaneWarning) {
+            lines.push_back("!!! EXTREME DANGER - INSANE MODE !!!");
+            lines.push_back("DO NOT PLAY THIS MODE! IT IS TOO DANGEROUS!");
+            lines.push_back("BACK OUT NOW! DO NOT PROCEED!!!");
+            lines.push_back("YOU HAVE BEEN WARNED!! I'M SERIOUS!!");
+            lines.push_back("WEAR PROTECTION!! THE DEV IS NOT RESPONSIBLE");
+            lines.push_back("FOR ANY MELTED COMPUTER COMPONENTS!!");
+            lines.push_back("500% DIFFICULTY + 500% GIANT HORDES + 4 RANDOM COMPANIONS");
+            lines.push_back("GLOBAL INSANE LEADERBOARD - COMPETE WORLDWIDE!");
+            lines.push_back("");
+            lines.push_back(g_confirm_yes ? "  BACK OUT NOW (SAFE)" : "> BACK OUT NOW (SAFE)");
+            lines.push_back(g_confirm_yes ? "> PROCEED ANYWAY - I ACCEPT THE RISK" : "  PROCEED ANYWAY - I ACCEPT THE RISK");
+            lines.push_back("{UD} CHOOSE   {A} SELECT   {B} BACK OUT");
+        } else if (g_confirm == ConfirmAction::InsaneWarning2) {
+            lines.push_back("!!! FINAL WARNING - LAST CHANCE !!!");
+            lines.push_back("REALLY? ARE YOU SURE?");
+            lines.push_back("THERE'S TIME TO BACK OUT!!");
+            lines.push_back("POINT OF NO RETURN - NO MERCY BEYOND THIS SCREEN");
+            lines.push_back("");
+            lines.push_back(g_confirm_yes ? "  NO.. I'M SCARED GO BACK" : "> NO.. I'M SCARED GO BACK");
+            lines.push_back(g_confirm_yes ? "> OK - HURT ME!" : "  OK - HURT ME!");
+            lines.push_back("{UD} CHOOSE   {A} SELECT   {B} GO BACK");
         } else if (g_confirm == ConfirmAction::Unranked) {   // START with non-factory Service settings
             const auto changed = stv::host::non_default_adjustments(g_m.cmos);
             lines.push_back("! UNRANKED GAME !");
@@ -6278,7 +6433,7 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         } else if (g_mode_menu) {
             lines = {"SMASH T.V.", "[ MAIN MENU ]", ""};
             const std::string rows[] = {std::string("GAME  - < ") + stv::host::game_mode_label(g_enhanced) + " >",
-                                        "START", "CHARACTER",
+                                        "START", "INSANE MODE [DANGER!]", "CHARACTER",
                                         g_settings.active_companion_count() > 0
                                             ? ("COMPANIONS (" + std::to_string(g_settings.active_companion_count()) + "/2)")
                                             : "COMPANIONS",
@@ -6371,7 +6526,11 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             lines.push_back(g_menu_status);
             if (footer_lines) footer_lines += 2;
         }
-        if (g_char_select.is_open() && g_confirm == ConfirmAction::None) {
+        if (g_confirm == ConfirmAction::InsaneWarning && g_menu_font_ready) {
+            stv::host::arcade_insane_warning(dc, cw, ch, g_menu_font, g_confirm_yes, GetTickCount64());
+        } else if (g_confirm == ConfirmAction::InsaneWarning2 && g_menu_font_ready) {
+            stv::host::arcade_insane_warning_final(dc, cw, ch, g_menu_font, g_confirm_yes, GetTickCount64());
+        } else if (g_char_select.is_open() && g_confirm == ConfirmAction::None) {
             g_char_select.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_net.on && g_net.mr ? *g_net.mr : g_m,
                                g_settings.character, g_settings.outfit, GetTickCount64(), &g_settings.character_kills);
         } else if (g_companions_select.is_open() && g_confirm == ConfirmAction::None) {
@@ -6612,6 +6771,17 @@ void start_from_title() {
     g_mode_menu = g_menu = g_paused = false;
     sync_menu_input();
 }
+// Main menu INSANE MODE: force Widescreen 16:9, +500% base difficulty & hordes, 4 random companions, ranked on INSANE board.
+void start_insane_from_title() {
+    if (!g_enhanced && !select_profile(true)) return;
+    g_insane_mode = true;
+    g_m.insane_mode = true;
+    sync_variant_state();
+    roll_insane_companions(g_m);
+    start_from_title();
+    g_toast = "INSANE MODE: 500% HORDES + 4 RANDOM COMPANIONS";
+    g_toast_until = GetTickCount64() + 6500;
+}
 void handle_menu_key(HWND wnd, WPARAM wp) {
     {
         const ULONGLONG now = GetTickCount64();
@@ -6660,11 +6830,16 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             if ((wp == VK_RETURN || wp == VK_SPACE) && g_confirm_yes) {
                 if (selected == ConfirmAction::Quit) PostMessageW(wnd, WM_CLOSE, 0, 0);
                 if (selected == ConfirmAction::MainMenu) {
+                    g_insane_mode = false; g_m.insane_mode = false;
                     g_restart_requested = true; g_mode_menu = true; g_title_submenu = false;
                     g_mode_selection = 1; g_pc_menu.close();
                 }
                 if (selected == ConfirmAction::Restart) g_restart_requested = true;
-                if (selected == ConfirmAction::Unranked) start_from_title();
+                if (selected == ConfirmAction::Unranked) { g_insane_mode = false; g_m.insane_mode = false; apply_companions(g_m); start_from_title(); }
+                if (selected == ConfirmAction::InsaneWarning) {
+                    g_confirm = ConfirmAction::InsaneWarning2; g_confirm_yes = false;
+                }
+                if (selected == ConfirmAction::InsaneWarning2) start_insane_from_title();
                 if (selected == ConfirmAction::Disconnect) { g_close_room_requested=true; g_disconnect_requested=true; }
             }
         }
@@ -6763,7 +6938,8 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             const S sfx = (input == L::Back) ? S::Back
                 : (input == L::Replay) ? S::Select
                 : (input == L::Left || input == L::Right || input == L::PrevPeriod || input == L::NextPeriod ||
-                   input == L::Arcade || input == L::Widescreen || input == L::Companions || input == L::Refresh) ? S::Adjust
+                   input == L::Arcade || input == L::Widescreen || input == L::Companions || input == L::Insane ||
+                   input == L::Refresh) ? S::Adjust
                 : S::Move;
             g_menu_sfx.trigger(sfx);
             g_global_lb.input(input);
@@ -6810,10 +6986,13 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         } else if (accept && g_mode_selection == stv::host::kQuickJoinRow) {
             start_quick_join();
         } else if (accept && g_mode_selection == stv::host::kRowLeaderboards) {
-            g_global_lb.open(stv::host::leaderboard_board_for(g_enhanced, g_settings.active_companion_count() > 0));
+            g_global_lb.open(stv::host::leaderboard_board_for(g_enhanced, g_settings.active_companion_count() > 0, g_insane_mode));
             g_global_lb.sync(g_lb_client, lb_now());
-        }
-        else if (accept && g_mode_selection == stv::host::kRowStart) {
+        } else if (accept && g_mode_selection == stv::host::kRowInsane) {
+            g_confirm = ConfirmAction::InsaneWarning; g_confirm_yes = false;
+        } else if (accept && g_mode_selection == stv::host::kRowStart) {
+            g_insane_mode = false; g_m.insane_mode = false;
+            apply_companions(g_m);
             // Non-factory Service settings: warn that the game is unranked (OK or Back).
             if (g_service_changed || (stv::host::service::ready(g_m.cmos) && !stv::host::non_default_adjustments(g_m.cmos).empty())) {
                 g_confirm = ConfirmAction::Unranked; g_confirm_yes = false;

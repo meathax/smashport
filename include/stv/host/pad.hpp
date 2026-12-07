@@ -218,8 +218,6 @@ public:
         }
         s.fresh=now.buttons&~prior.buttons;
         if(s.fresh&PadStart) return PadEvent::Open;
-        constexpr auto chord=PadL3|PadR3;
-        if((now.buttons&chord)==chord && (prior.buttons&chord)!=chord) return PadEvent::Open;
         if(!overlay_) return PadEvent::None;
         if(s.fresh&PadA) return PadEvent::Confirm;
         if(s.fresh&PadB) return PadEvent::Back;

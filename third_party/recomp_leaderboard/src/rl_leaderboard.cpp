@@ -185,7 +185,7 @@ bool parse_page(const std::string& body, Page& out) {
     page.generated = std::int64_t(generated);
     for (std::size_t i = 1; i < lines.size(); ++i) {
         const auto c = split(lines[i], '\t');
-        if (c.size() != 5 && c.size() != 6 && c.size() != 9 && c.size() != 10) return false;
+        if (c.size() != 5 && c.size() != 6 && c.size() != 9 && c.size() != 10 && c.size() != 11) return false;
         Row row;
         std::uint64_t ts = 0;
         if (!to_int(c[0], row.rank) || !to_u64(c[1], row.score) || !to_u64(c[3], ts)) return false;
@@ -199,7 +199,8 @@ bool parse_page(const std::string& body, Page& out) {
             if (!to_int(c[7], row.kills)) row.kills = -1;
             if (!to_int(c[8], row.character)) row.character = -1;
         }
-        if (c.size() == 10 && c[9] != "-") row.version = c[9];
+        if (c.size() >= 10 && c[9] != "-") row.version = c[9];
+        if (c.size() >= 11 && !to_int(c[10], row.deaths)) row.deaths = -1;
         page.rows.push_back(std::move(row));
     }
     out = std::move(page);
@@ -314,11 +315,12 @@ void Client::load_disk() {
         for (const auto& line : lines_of(text)) {
             const auto c = split(line, '\t');
             Pending p;
-            if ((c.size() == 3 || c.size() == 5 || c.size() == 7 || c.size() == 8) && valid_name(c[1]) && to_u64(c[2], p.score)) {
+            if ((c.size() == 3 || c.size() == 5 || c.size() == 7 || c.size() == 8 || c.size() == 9) && valid_name(c[1]) && to_u64(c[2], p.score)) {
                 p.board = c[0]; p.name = c[1];
                 if (c.size() >= 5 && c[3] != "-" && c[3].size() == 64) { p.replay = c[3]; p.sent = c[4] == "1"; }
                 if (c.size() >= 7 && (!to_int(c[5], p.kills) || !to_int(c[6], p.character))) p.kills = p.character = -1;
-                if (c.size() == 8 && valid_settings(c[7])) p.settings = c[7];
+                if (c.size() >= 8 && valid_settings(c[7])) p.settings = c[7];
+                if (c.size() == 9 && !to_int(c[8], p.deaths)) p.deaths = -1;
                 pending_.push_back(std::move(p));
             }
         }
@@ -332,7 +334,8 @@ void Client::save_pending_locked() const {
         text += p.board + "\t" + p.name + "\t" + std::to_string(p.score) + "\t" + (p.replay.empty() ? "-" : p.replay) +
                 "\t" + (p.sent ? "1" : "0") + "\t" + (p.kills >= 0 && p.character >= 0 ? std::to_string(p.kills) : "-") +
                 "\t" + (p.kills >= 0 && p.character >= 0 ? std::to_string(p.character) : "-") +
-                "\t" + (p.settings.empty() ? "-" : p.settings) + "\n";
+                "\t" + (p.settings.empty() ? "-" : p.settings) +
+                "\t" + (p.deaths >= 0 ? std::to_string(p.deaths) : "-") + "\n";
     write_file(config_.data_dir + L"\\pending.txt", text);
 }
 
@@ -342,7 +345,7 @@ std::wstring Client::replay_file(const std::string& hash) const {
 
 void Client::submit(const std::string& board, const std::string& name, std::uint64_t score,
                     const std::vector<std::uint8_t>& replay, int kills, int character,
-                    const std::string& settings) {
+                    const std::string& settings, int deaths) {
     if (!started_ || !valid_name(name) || score == 0) return;
     std::string hash;
     if (!replay.empty() && replay.size() <= (1u << 20)) {
@@ -355,7 +358,10 @@ void Client::submit(const std::string& board, const std::string& name, std::uint
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto& p : pending_) if (p.board == board && p.name == name && p.score == score) return;
         Pending p{board, name, score, hash, false};
-        if (kills >= 0 && character >= 0) { p.kills = kills; p.character = character; }
+        if (kills >= 0 && character >= 0) {
+            p.kills = kills; p.character = character;
+            if (deaths >= 0) p.deaths = std::min(deaths, 99999);
+        }
         if (valid_settings(settings)) p.settings = settings;
         pending_.push_back(std::move(p));
         save_pending_locked();
@@ -600,7 +606,7 @@ void Client::fetch(const Job& job) {
     std::string path = job.kind ? "/v1/rank?" : "/v1/top?";
     path += "g=" + form_escape(config_.game) + "&b=" + form_escape(job.board) + "&p=" + form_escape(job.period);
     if (job.kind) path += "&pid=" + pid_;
-    else path += "&o=" + std::to_string(job.offset) + "&n=" + std::to_string(config_.page_size) + "&ext=3";
+    else path += "&o=" + std::to_string(job.offset) + "&n=" + std::to_string(config_.page_size) + "&ext=4";
     std::string body, new_etag;
     const int status = http(L"GET", path, {}, etag, body, new_etag);
     {
@@ -635,10 +641,16 @@ void Client::flush() {
     if (batch.empty()) { upload_replay(); return; }
     std::string body = "g=" + form_escape(config_.game) + "&id=" + install_id_ + "&v=" + form_escape(config_.version);
     // Every e= carries an x= at the same position ("-" = unknown) so the server can pair them.
-    for (const auto& p : batch)
-        body += "&e=" + form_escape(p.board + ":" + p.name + ":" + std::to_string(p.score)) + "&x=" +
-                (p.kills >= 0 && p.character >= 0 ? form_escape(std::to_string(p.kills) + ":" + std::to_string(p.character)) : "-") +
+    for (const auto& p : batch) {
+        std::string extra = "-";
+        if (p.kills >= 0 && p.character >= 0) {
+            extra = std::to_string(p.kills) + ":" + std::to_string(p.character);
+            if (p.deaths >= 0) extra += ":" + std::to_string(p.deaths);
+            extra = form_escape(extra);
+        }
+        body += "&e=" + form_escape(p.board + ":" + p.name + ":" + std::to_string(p.score)) + "&x=" + extra +
                 "&c=" + (p.settings.empty() ? "-" : p.settings);   // operator settings, paired like x=
+    }
     if (!config_.key.empty()) body += "&h=" + hmac_sha256_hex(config_.key, body);
     std::string reply, etag;
     const int status = http(L"POST", "/v1/submit", body, {}, reply, etag);
