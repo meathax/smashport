@@ -69,3 +69,10 @@ Smash T.V. is by Williams Electronics Games, Inc. This is an unofficial port bui
 No game data is included with this release: no ROMs, game art, sound or prebuilt game executable are distributed. You must provide your own legally obtained Smash T.V. L8 arcade ROM set to build or play it.
 
 The original code, art and audio belong to their rights holders; this source grants no right to redistribute them or the player built from them. Third-party components keep their own licenses: [notices](THIRD_PARTY_NOTICES.md).
+
+## My other PC Recompilation projects
+
+- **Smash T.V. Enhanced PC Recompilation** — https://github.com/meathax/smashport
+- **Sin & Punishment: Star Successor PC Recompiled** — https://github.com/meathax/sinandpun
+- **In the Hunt Enhanced PC Recompilation** — https://github.com/meathax/inthehunt
+- **Gauntlet: Dark Legacy - Enhanced, Native PC Recompilation** — https://github.com/meathax/gauntletdarkleg
