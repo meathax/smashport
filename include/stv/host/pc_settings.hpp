@@ -70,8 +70,8 @@ struct PcSettings {
     bool audio_hifi = true;       // analog-style smoothing, bass and limiter
     bool hires_audio = true;      // hi-res FM, band-limited DAC/CVSD, stereo YM, lookahead limiter
     bool kill_tick = true;        // Widescreen: quiet host tick per enemy death
-    // Weapon variants are not a setting: Widescreen always plays them at the
-    // balanced rate and Arcade never does (stv::gsp::kWidescreenVariantMode).
+    // Widescreen 300+ custom powerups/weapons toggle (default on; Widescreen only).
+    bool weapon_variants = true;
     bool variant_notify = true;    // presentation only: pickup toast
     bool update_check = true;      // main menu "update available" notice
     // Widescreen game-show presentation (host overlay only, never game state).

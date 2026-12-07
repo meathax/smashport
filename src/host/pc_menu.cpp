@@ -149,7 +149,9 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::MenuBackground, "Main menu background", Kind::Adjustment);
 
         break;
-    case PcMenuPage::Game:   // in-game notifications, HUD show elements and contestant outfits
+    case PcMenuPage::Game:   // widescreen gameplay options, in-game notifications and HUD show elements
+        add(Item::WeaponVariants, "300 powerups & weapons", Kind::Adjustment, !context.online,
+            context.online ? "Available offline" : "Widescreen only");
         add(Item::ItemNames, "Pickup name labels", Kind::Adjustment, true, "Widescreen only");
         add(Item::VariantNotify, "Pickup notification cards", Kind::Adjustment);
         add(Item::Announcer, "Announcer call-outs", Kind::Adjustment, true, "Widescreen only");

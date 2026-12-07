@@ -182,7 +182,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "test_graphics") { if (n != 0 && n != 1) return invalid(); } // retired: native-grid pixel-art mode is now always on
         else if (key == "temporal_trails") { if (n < 0 || n > 3) return invalid(); } // retired preference
         else if (key == "reverb") candidate.reverb = n;
-        else if (key == "weapon_variants") { if (n < 0 || n > 2) return invalid(); } // retired: Widescreen always plays variants
+        else if (key == "weapon_variants") { if (n < 0 || n > 2) return invalid(); candidate.weapon_variants = n != 0; }
         else if (key == "variant_notify") { if (n != 0 && n != 1) return invalid(); candidate.variant_notify = n != 0; }
         else if (key == "update_check") { if (n != 0 && n != 1) return invalid(); candidate.update_check = n != 0; }
         else if (key == "score_popups" || key == "room_clear_show" || key == "prize_bursts" || key == "instant_replay") {
@@ -319,6 +319,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nvolume=" << settings.volume << "\nmuted=" << int(settings.muted)
            << "\nextended_sound=" << int(settings.extended_sound) << "\nreverb=" << settings.reverb
            << "\naudio_wide=" << int(settings.audio_wide) << "\naudio_hifi=" << int(settings.audio_hifi) << "\nhires_audio=" << int(settings.hires_audio) << "\nkill_tick=" << int(settings.kill_tick)
+           << "\nweapon_variants=" << int(settings.weapon_variants)
            << "\nvariant_notify=" << int(settings.variant_notify)
            << "\nupdate_check=" << int(settings.update_check)
            << "\nscore_popups=" << int(settings.score_popups)
