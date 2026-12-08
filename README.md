@@ -30,18 +30,18 @@ All 100 playable contestants — the original contestant with outfits plus 99 ne
 ## Key features
 
 - **325 new weapons, turrets, items and power-ups** - tiered drops up to Ultra, each named on pickup, from Ricochet Rounds and Meteor-Storm Nukes to **25 deployable animated turrets**. Browse every one in the **Compendium**, where your own contestant test-fires whichever prize you highlight on a live **Test Range**.
-- **AI Companions** - recruit smart AI squadmates from the 100-character roster for solo or online Widescreen play, each with signature weapons, team-fair difficulty scaling and their own **COMPANIONS 16:9** global leaderboard.
+- **AI Companions** - recruit smart AI squadmates from the 100-character roster for solo or online Widescreen play, each with signature weapons and catchphrases. Fill up to four guard slots by hand or at random, with team-fair enemy scaling on every difficulty.
 - **Encyclopedia** - inspect every enemy and boss in the game on a spotlit TV-studio podium with live animations, threat ratings, attack breakdowns and tips on how to beat them.
-- **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, killable Spinning Razors, kill chains and room bonuses, on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
+- **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, killable Spinning Razors, kill chains and room bonuses, with **NORMAL**, **HARD** and **INSANE** difficulties on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
 - **100 playable characters** - pick your contestant from a fighting-game style portrait grid with podium showcase and per-character kill counts (full list above).
 - **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! pop up right under your character.
 - **106 achievements** - 1000 points to earn, unlocked live mid-game.
 - **Post-round slo-mo replay** - relive your biggest kill streak after each room.
 - **3D TV-studio menus** - a live broadcast booth with animated monitors, game-show menus, Quick Join and Xbox/PlayStation/keyboard button prompts.
 - **Online and LAN multiplayer** - browse or host public games, drop-in partners, AI companions, direct IP, LAN and couch co-op.
-- **Global leaderboards & VCR replays** - Arcade 4:3, Widescreen 16:9 and Companions 16:9 boards (all-time, 7-day and 24-hour), replay-verified with built-in VCR playback (0.5x–8x speed, rewind bookmarks and offline-cached downloads), game version tracking on Widescreen boards, and live global rank pop-ups.
+- **Global leaderboards & VCR replays** - Arcade 4:3 and Widescreen 16:9 boards (all-time, 7-day and 24-hour; Widescreen scores record their difficulty and companion count), replay-verified with built-in VCR playback (0.5x–8x speed, rewind bookmarks and offline-cached downloads), game version tracking on Widescreen boards, and live global rank pop-ups.
 - **Unlocked frame rates** - display-rate presentation, smooth room-to-room camera panning, VRR/exclusive fullscreen and optional run-ahead.
-- **Ray tracing and effects** - optional DXR ray tracing, per-room lighting, persistent gore and a toggle for every effect.
+- **Ray tracing and effects** - optional DXR ray tracing, per-room lighting, persistent gore, flat CRT shader presets and picture filters, and a toggle for every effect.
 - **Hi-res audio** - chip-exact sound with extra channels so the announcer never cuts gunfire; optional stereo and reverb, or the original mono mix.
 - **Twin-stick controls** - analog move and aim, fully remappable keyboard and controller.
 - **Native code** - main and sound programs statically recompiled; no emulator, no interpreter.
