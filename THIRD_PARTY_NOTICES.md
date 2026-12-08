@@ -75,6 +75,13 @@ The shader subset is pinned to slang-shaders commit
 `2345ee91602a7404d3a1a6a5df6108d7305fdad4`. No source ROM or gameplay code comes
 from that donor. This remains a private build, not a redistribution approval.
 
+On 8 December 2026 six more CRT presets were added from slang-shaders commit
+`04d615b86b236e391a12306cb5feefc68d408e3c`, unmodified: CRT Hyllian, CRT Yah and
+CRT Beans (MIT), CRT Easymode Halation (GPL), CRT Cyclon and ZFast CRT
+(GPL-2.0-or-later). The player's own presets in `shaders/smash/` only reference
+them with curvature, corners, borders and vignette off; the table of presets,
+authors and licences is `third_party/graphics/shaders/smash/README.md`.
+
 ## SDL3 and Recomp Achievements
 
 The ROM-free Linux x64 kit bundles SDL3 3.2.24 headers and `libSDL3.so.0` in `kit/third_party/SDL3-linux-x64/` (with `LICENSE.txt` and `BUILDINFO.json` recording the pinned source SHA-256 and build options), built by `tools/release/linux_sdl3/build_sdl3.sh` on an Ubuntu 20.04 baseline; desktop backends (X11, Wayland, libdecor, ALSA, PulseAudio, D-Bus, udev) are loaded from the user's system at run time and are not redistributed. The SDL player and Windows gamepad backend (bundled as SDL3.dll) use SDL3 under its zlib

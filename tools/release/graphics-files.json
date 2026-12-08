@@ -17,8 +17,24 @@
       "sha256": "a8259485245991570a0214485c3d24f7cf996c4a9e7f8c058c84b6e33e5a5702"
     },
     {
+      "path": "shaders/crt/crt-beans-rgb.slangp",
+      "sha256": "0c3278ce0d340cfe0b8399458f879d67b3a6b38e740a95fd7d9e6bf040c83605"
+    },
+    {
+      "path": "shaders/crt/crt-Cyclon.slangp",
+      "sha256": "61c769dced16feb38b63f0d22edac1938b95b63ace40f974cbebe43411125129"
+    },
+    {
+      "path": "shaders/crt/crt-easymode-halation.slangp",
+      "sha256": "927eee4e31f22e91393cfcc67f83daa9a807902268445fac94615e1285c8e050"
+    },
+    {
       "path": "shaders/crt/crt-guest-advanced.slangp",
       "sha256": "8927f4c441ca238e30d120a5f1b51022f63f4e35b2d633b1f82db0fee1801215"
+    },
+    {
+      "path": "shaders/crt/crt-hyllian.slangp",
+      "sha256": "45af6424551c2c7da1a4760a1eef7128a696631c644f437de40d8f30ce95a9e3"
     },
     {
       "path": "shaders/crt/crt-lottes.slangp",
@@ -27,6 +43,106 @@
     {
       "path": "shaders/crt/crt-royale.slangp",
       "sha256": "14d99d7a73b7121dceecf189f5969bfa2043d4131677e30e9689aaeb052128e8"
+    },
+    {
+      "path": "shaders/crt/crt-yah.slangp",
+      "sha256": "47fde6a35bbd92567cb97e0205b828eab29f0d35bc4d4b21bd5719cb2d8e7190"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/bilinear_upsample.slang",
+      "sha256": "1cfa9d785a5d6673b1b7835f5d71e8445346c876ef3560279359dac6286823d9"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/blue_noise.png",
+      "sha256": "2de4ab4751688917a90910bdf94d465057ed32b0066381e699256330bcd12708"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/blur_horizontal.slang",
+      "sha256": "c10937e1347852a9f2972f4dcb7b2846a37b7a1f88214849afb79be4fd51991e"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/blur_vertical.slang",
+      "sha256": "3003c1ed40661a25e9e26374376767639d193fd694e35ac39c38dfabef7647ac"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/calculate_widths.slang",
+      "sha256": "48ecb4882c12570f539ad427e7d1be6d15a6d6480e3cae8ba7bba68ca221f02e"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/composite_output.slang",
+      "sha256": "31dea8c87bb047087c0025e80f981eb747b0ccfb3445bd2d26a0030bd5269ce9"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/cubic_downsample.slang",
+      "sha256": "88d4172edebb8fe662ca1985ebe8578407a646757cd0bd2855f8bdfb72e41a70"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/filter.slang",
+      "sha256": "42382e1b8166d811eb03628b4cc640be75e6998dd94af668080691a06e756da4"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/line_handling.inc",
+      "sha256": "5c559e784cc74e077b5f5817a89d9a765b2aa821b5f83daf6c069c88bc55a05c"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/mask.inc",
+      "sha256": "a4e8c61cdf7717b309f21994b9a7c57fbeac25da2fd3df3b2183b2554be920b2"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/parameters_common.inc",
+      "sha256": "c90f2e440bb0f946b3bcd8a3f4e6a4409ad2f10b971062083358aed889622fd8"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/parameters_sampled.inc",
+      "sha256": "4becf1d900e11577651e0a48b7283b5b2ec243de59e025212dedf0382621d633"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/scanlines_cubic.slang",
+      "sha256": "37735d8ce3118cf247d224e270a2c9823d036301fea7fd08e5f2f1783b593f32"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-beans/transform.slang",
+      "sha256": "70f4651cb9a45ec617e79fd3442ec7625ea7cdb84bd872c233bd4b72d17b3577"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-consumer/bezel.png",
+      "sha256": "8c97fc15983170fe1b73fe1445c1254abae82603c6ced4cd9238933b8b724625"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-consumer/linearize.slang",
+      "sha256": "2a7ebd89c2f088dc2aa1098b7902a301e37f696f551af56a60bf22f53187cf5a"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-consumer/reflect_blur.slang",
+      "sha256": "01926e4aaf0627e2b501fd010e8ee729be5c7109cf90881da158f0152f9e12a2"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-Cyclon.slang",
+      "sha256": "c7431ebe75ced9968c2c0770e29488d58b21b28619e37f94672a404f794a3a19"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-easymode-halation/blur_horiz.slang",
+      "sha256": "55b9bc2e15ffe14bb9ef7c0adf6ed0ef93a325916374c7fbc864438121e247f2"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-easymode-halation/blur_params.inc",
+      "sha256": "a696923081f131e35ceebda638b336d9d051f15a882b115387f6134a86e81d42"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-easymode-halation/blur_vert.slang",
+      "sha256": "e2dd10c88f7854a9ab0647ea29b0726b5e1ed3537cb9486209781a1f1567e3e2"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-easymode-halation/crt-easymode-halation.slang",
+      "sha256": "646012158500b69a0135c8682494dde619349aa105091f587ef40c52ca0d9f2b"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-easymode-halation/linearize.slang",
+      "sha256": "351bb2ba4774cc33e46a91963d6cc7e7d8273f92fe8ec6d182c787a642a9ecfe"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-easymode-halation/threshold.slang",
+      "sha256": "29afe515d575ad889425b56eb489760e0c2d9ca051334194ea3c405a0c0d5063"
     },
     {
       "path": "shaders/crt/shaders/crt-lottes.slang",
@@ -149,6 +265,186 @@
       "sha256": "1aae7facfd307ffc064c6e9252654863bfbb1755a3d2a5ff33381a4a39068c30"
     },
     {
+      "path": "shaders/crt/shaders/crt-yah/blur.stage-f.h",
+      "sha256": "13aae01e55d3f3a78766f0ba7ca4c0c8796d653c515156e07a88a94ad453690b"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/blur.stage-v.h",
+      "sha256": "0c92c64d47de12947d3e66da9b915d81ef891b2e683ce3a038dade971ef9bae1"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/color-helper.h",
+      "sha256": "2b93e255442c949a89a29a81a9e168577c36ca6115373fd65b6d310c7c302359"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/colorspace-srgb.h",
+      "sha256": "79ca7a6dedbdd139a1d4bd4cf35f5e0d81d9a6db527f722a6b9af43b5366018f"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/colorspace-yiq.h",
+      "sha256": "3d91856fbc043375b430985b64aedfe38ebd61e4a4189a5f2fb57a6ad5b3762d"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/constants.h",
+      "sha256": "830f1340ca6a6b2a03f230dafe46abce289ea1217af65625c8337b0639617a03"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/frame-helper.h",
+      "sha256": "809f5afd7e5d6ada0c41e02130bae8e173fce4c661960a97c56c376332b1caa0"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/geometry-helper.h",
+      "sha256": "a8301d9db7cf7d5875a45f13808ddcd2430a5e851d21b05765b08587513b546a"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/interpolation-helper.h",
+      "sha256": "0c2d9c251402a221b3cb2d54f258fd934535b662576d5fd740466d6f86296f94"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/math-helper.h",
+      "sha256": "6fec8c3f7eaff9052cb5f18c82221cd5e88bff7fd87f89bbae5dedd6e1ee7eb7"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/screen-helper.h",
+      "sha256": "56a75877323ded4ba942b683c0a01641f0c5240e0576ac68895a73268f60cfea"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/common/subpixel-color.h",
+      "sha256": "1dd87d95ce548bd27d3055538313aedfe4dc85ad399e52eb76c8b17da11f3866"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/crt-yah.layout.h",
+      "sha256": "ef141099134489070b7c25099859bdc62e9d02d76ea2fa5ea8abc66aad65275c"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/crt-yah.slang",
+      "sha256": "77a345d8419b6c3ee335800f7395c7546a696433aa1410b86be4b01b77b0a0c1"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/crt-yah.slangp",
+      "sha256": "870341532c8542d4b5e3ca9939e5709108657d3e4ab704e1b5d2109a51bd43ba"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/crt-yah.stage-f.core.h",
+      "sha256": "d9c81d2cb7478fbf85f7490a873370fbd621e0236d0486defcd0cf1620c10970"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/crt-yah.stage-f.h",
+      "sha256": "e7b8e0c56dee9f6c2c5f81051123d8e88fd40734d43f7ccfcf07466edd950071"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/crt-yah.stage-v.core.h",
+      "sha256": "c2691ae72d10ceb956d21059c211480ae1f86b51d6b0e6e65089d54ca8d1df27"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/crt-yah.stage-v.h",
+      "sha256": "1c7114881f174d220c39da686a15048fe80918c7698c8513d503ac4b607f4652"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/deconverge.slang",
+      "sha256": "607dd1ab4ed842af0f67aef536fac29a613632d3c747121350e207d2bce3c607"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/halation-blur-horizontal.slang",
+      "sha256": "96ca61c25df5e4ebe932b358a60bf26622df78f6dac993812607633e1d3a14e6"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/halation-blur-vertical.slang",
+      "sha256": "bd92fec27b97df93d8a388e96947b09b00bbc6d14238dc295f5ce6eb7322ad89"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/halation-blur.layout.h",
+      "sha256": "ea9f5d86af360942017bd4b6db9a321bc44df06b2865be35036889b08fb7590d"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/lut/ntsc-lut.png",
+      "sha256": "a23ae9d27d6d5f9073d4a84678187f54758b329387c47686294ea979dcde6d03"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/lut/trinitron-lut.png",
+      "sha256": "e1c2f3ce2284ae0a4bb67d6d2d8bc26d22f25e940056d6c1233a432accd02c33"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/lut.slang",
+      "sha256": "c3073052465d93377f9a91ee4b31fabf67209c4b35a5aa0efa4a8abe07e14702"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass1-horizontal.slang",
+      "sha256": "053f15d1c9318019f411c6c6592e0e0cc1e8a0e70b758024360221af6af81f5c"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass1-vertical.slang",
+      "sha256": "bf4d1f97187daead3247ee7b0ef04be86c647e747c9601618cdcd3c9ecff8a8f"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass1.layout.h",
+      "sha256": "e9c64f0568673b830d81b818a303735ce6d8b464d349d92968244a8f4cc596a7"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass1.stage-f.core.h",
+      "sha256": "f98c58dd16503c72df69776d0bad29bd0c7118d4a5ec291eea133253a86cc162"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass1.stage-f.h",
+      "sha256": "b304f467fa75cb177377f037772eb7dfb5eb3fa0d7991c96fe7dd61fc9c08827"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass1.stage-v.h",
+      "sha256": "0d9bbabb4f5228cec02100c3c8413b04170fd5f7da9cd9da15fd8ce82e46c7b1"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass2-horizontal.slang",
+      "sha256": "1eecfab275ff7773bfc5bb7809b3a8651399dbc92c8644ad42ea7d92597b2a85"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass2-vertical.slang",
+      "sha256": "4f08e9b3b4ecb6f54e737f50bef051b7f238748b7b3b545510b661a607254e0b"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass2.layout.h",
+      "sha256": "e78c0c7965d1eab1809b8dc288010ee09369771a92aabd3205ba672debfcd009"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass2.stage-f.core.h",
+      "sha256": "e86d508117a3a008838fad26770b6777aba0be5ddfea282a371aeffb9cbd0fa6"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass2.stage-f.h",
+      "sha256": "741a4bd347df3ec99cb5ae490bff84c394a45e7ba94ee51c324bf3bc6af89579"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/ntsc-pass2.stage-v.h",
+      "sha256": "53179ad891d3f0dc17c5cf252707e7a69a4fbee07501005bcfa857a4ed37c3fe"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/offset.slang",
+      "sha256": "012eeb1a1d546d0467821336e8f84702391f58ead3b6078e8e8be04e1c107e40"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/parameters.h",
+      "sha256": "2f7b7c68531a9c269a7d1f99fed8c4749a12ab17e93634e76dfcb11889757af0"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/parameters.shared.h",
+      "sha256": "14708c33cd92873025eeec09c86f89676ba726cb1fa5f4b187292694dbf8b759"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/phosphor.slang",
+      "sha256": "036e543baf33b39c662eb9b2e76693b0a18ee48ad6ca95471b9a8bad765610f5"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/sharp-blur-horizontal.slang",
+      "sha256": "4f9d52af7a44ed423b7db09719093287999bb0296bc8d96daaa279c671b02f12"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/sharp-blur-vertical.slang",
+      "sha256": "0c4209de9d96ebca0538da9bc8b1a6d1ca1f70b131f7fc301965aa6b97b76a75"
+    },
+    {
+      "path": "shaders/crt/shaders/crt-yah/sharp-blur.layout.h",
+      "sha256": "53035f2fe4fb2b41e32aa007e12921489f23d26f946373a3869eb63361dfc28e"
+    },
+    {
       "path": "shaders/crt/shaders/guest/advanced/afterglow0.slang",
       "sha256": "7e6ba7d2896cc7a1f37e07e9efc61fa77a179c0e6c3e1f6a0fcc4f7cc0de7ccc"
     },
@@ -209,6 +505,46 @@
       "sha256": "427561946575838d800ae55d65b9ac6e8863f96d525f3e4c391af6e5f46e7590"
     },
     {
+      "path": "shaders/crt/shaders/hyllian/crt-hyllian-base.slang",
+      "sha256": "65b2b77e3a618bd2d0110339fe8040e79c7a12dff43cb4d9c98d1cfaad892027"
+    },
+    {
+      "path": "shaders/crt/shaders/hyllian/support/glow/blur-glow-mask-geom.slang",
+      "sha256": "6cba556a147c070fa3fa31aad14e7a5a89b0f760c3bda721e2b3eaeb52f9577b"
+    },
+    {
+      "path": "shaders/crt/shaders/hyllian/support/glow/blur_horiz.slang",
+      "sha256": "fc77b1cb685bb3d54efa97bcdfea5654e1a7fc24133d08eeba94859259e394c3"
+    },
+    {
+      "path": "shaders/crt/shaders/hyllian/support/glow/threshold.slang",
+      "sha256": "db53c060908be7ef8f91f187047ab10fa7569adc2bff8334085df9b465075ad7"
+    },
+    {
+      "path": "shaders/crt/shaders/hyllian/support/LUT/Sony_Wega_29FA310_no_gamma-v2.png",
+      "sha256": "f8a3131e2782d64f548b3cbbfdfdc77cc9b72169940f50d73916811c6f9a5e6f"
+    },
+    {
+      "path": "shaders/crt/shaders/hyllian/support/LUT/Sony_Wega_29FA310_no_gamma.png",
+      "sha256": "303392f028ce76aa91ccc4ed82fcd705b4a074f7ab5bdcbdac00d25a5e986369"
+    },
+    {
+      "path": "shaders/crt/shaders/hyllian/support/multiLUT-linear-fast.slang",
+      "sha256": "b304190bef3420a9961acecd0bdbec54290310a7fe71ecab2d6bde6f420a7156"
+    },
+    {
+      "path": "shaders/crt/shaders/zfast_crt/zfast_crt_coarsemask.slang",
+      "sha256": "f2500bbc207f68d5135257809a55e42e84ccb44371367d5c6d8853cdf237afba"
+    },
+    {
+      "path": "shaders/crt/shaders/zfast_crt/zfast_crt_impl.inc",
+      "sha256": "ea21ca2b8f4459874de6f3ff7320207ddc256cc81f45261bed630099a2df25f0"
+    },
+    {
+      "path": "shaders/crt/zfast-crt-hdmask.slangp",
+      "sha256": "d22d9e66197f8702fbaedb2d48458b2c9bf39cc2ae9c8c176dd06996e2a9366f"
+    },
+    {
       "path": "shaders/include/blur-functions.h",
       "sha256": "95356b36e40fe242a193e6b6ad3666e1008c0fa899b8d7aaf3223cc52b5e244a"
     },
@@ -227,6 +563,46 @@
     {
       "path": "shaders/include/special-functions.h",
       "sha256": "01e45dcd26c6e811288f74917ac4276ef6c8fed7908e9c69bb34ce601fe1b04d"
+    },
+    {
+      "path": "shaders/smash/beans.slangp",
+      "sha256": "1ebec45de5d2fdb6eaec51391f3365abf1dd8fa0d5a7b395c76971dd913481d8"
+    },
+    {
+      "path": "shaders/smash/cyclon.slangp",
+      "sha256": "631ccf0eba6de9c6b9aa2785d241cefc7b4bd9374e529d0fe0bfa645b73227eb"
+    },
+    {
+      "path": "shaders/smash/easymode-halation.slangp",
+      "sha256": "29229534e4ec50b8e0f07bbb601f7fea50f54357ade4730046edc39968c7d033"
+    },
+    {
+      "path": "shaders/smash/guest.slangp",
+      "sha256": "d7b20106466d54c85d5cecd4c03a4e684ec7f648d732192e0b13b36f3fd1ec7a"
+    },
+    {
+      "path": "shaders/smash/hyllian.slangp",
+      "sha256": "180e45e60aebbc37b37897db09398ef417064d95f6cf2554b50748485b245f0b"
+    },
+    {
+      "path": "shaders/smash/lottes.slangp",
+      "sha256": "cf2ccd90292b069e90405fd9f87e1ce2d953d79142cd28a2950093dac2c0441c"
+    },
+    {
+      "path": "shaders/smash/README.md",
+      "sha256": "86fa2b076d426038cfafb48463bc84b23195b27a4c7037ada52d0d7ab95ec3fc"
+    },
+    {
+      "path": "shaders/smash/royale.slangp",
+      "sha256": "06ff6cd7c06d34f00d578508258e154baeddb3c31963c5bc581499343f64ac4d"
+    },
+    {
+      "path": "shaders/smash/yah.slangp",
+      "sha256": "524c91655a5cd548ab43d86a8a1b1c5a283c6d1d5aa9556f71ec84b90c9264e0"
+    },
+    {
+      "path": "shaders/smash/zfast.slangp",
+      "sha256": "b46001ad0bfe9710e03521ef08f4945df58054167ee1e06a3156389d350eb6a7"
     },
     {
       "path": "librashader.dll",

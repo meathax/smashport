@@ -86,45 +86,55 @@ constexpr LeaderboardBoardName ruleset_board_name(const char* prefix, unsigned r
     return b;
 }
 constexpr LeaderboardBoardName widescreen_board_name(unsigned ruleset) { return ruleset_board_name("wide", ruleset); }
-constexpr LeaderboardBoardName companions_board_name(unsigned ruleset) { return ruleset_board_name("comp", ruleset); }
-constexpr LeaderboardBoardName insane_board_name(unsigned ruleset) { return ruleset_board_name("insane", ruleset); }
 static_assert(kWidescreenRuleset >= 2 && kWidescreenRuleset < 100, "Widescreen board name needs a two-digit ruleset");
 inline constexpr LeaderboardBoardName kWidescreenBoard = widescreen_board_name(kWidescreenRuleset);
-// COMPANIONS: Widescreen runs in which AI companions fought ("compN", same ruleset number).
-// INSANE: Widescreen Insane Mode runs (+500% hordes + 4 random companions, "insaneN").
-// A run ranks on exactly one board; the replay verifier names the profile a proof really played.
-inline constexpr LeaderboardBoardName kCompanionsBoard = companions_board_name(kWidescreenRuleset);
-inline constexpr LeaderboardBoardName kInsaneBoard = insane_board_name(kWidescreenRuleset);
+// Ruleset 21 ("wide21"): one Widescreen board for every difficulty and team. Each row carries
+// the difficulty the run was played on and how many AI companions fought (LeaderboardRunTag);
+// the former COMPANIONS ("compN") and INSANE ("insaneN") boards are retired.
 // Build label sent with every submission. The Worker accepts scores only from
 // the release labels listed in its GAMES "versions" rule, so bump this with
 // each public release and add the new label there before publishing.
 inline constexpr const char* kLeaderboardClientVersion = "l8-player-1.0.15";
-inline constexpr int kLeaderboardBoardCount = 4;
-enum : int { kBoardArcade = 0, kBoardWidescreen = 1, kBoardCompanions = 2, kBoardInsane = 3 };
-inline constexpr const char* kLeaderboardBoards[kLeaderboardBoardCount] = {
-    "arcade", kWidescreenBoard.text, kCompanionsBoard.text, kInsaneBoard.text};
-inline constexpr const char* kLeaderboardBoardLabels[kLeaderboardBoardCount] = {
-    "ARCADE  4:3", "WIDESCREEN  16:9", "COMPANIONS  16:9", "INSANE  16:9"};
-inline constexpr const char* kLeaderboardBoardTabs[kLeaderboardBoardCount] = {
-    "ARCADE", "WIDESCREEN", "COMPANIONS", "INSANE"};
+inline constexpr int kLeaderboardBoardCount = 2;
+enum : int { kBoardArcade = 0, kBoardWidescreen = 1 };
+inline constexpr const char* kLeaderboardBoards[kLeaderboardBoardCount] = {"arcade", kWidescreenBoard.text};
+inline constexpr const char* kLeaderboardBoardLabels[kLeaderboardBoardCount] = {"ARCADE  4:3", "WIDESCREEN  16:9"};
+inline constexpr const char* kLeaderboardBoardTabs[kLeaderboardBoardCount] = {"ARCADE", "WIDESCREEN"};
 inline constexpr const char* kLeaderboardBoardNotes[kLeaderboardBoardCount] = {
-    "ORIGINAL 4:3", "16:9 SOLO / CO-OP", "16:9 + AI BOTS", "500% HORDES + 4 BOTS"};
+    "ORIGINAL 4:3", "16:9  NORMAL / HARD / INSANE"};
 inline constexpr const char* kLeaderboardBoardEntry[kLeaderboardBoardCount] = {
     "NO SCORE HERE YET  -  PLAY ARCADE 4:3 TO ENTER",
-    "NO SCORE HERE YET  -  PLAY WIDESCREEN TO ENTER",
-    "NO SCORE HERE YET  -  PLAY WIDESCREEN WITH AI COMPANIONS TO ENTER",
-    "NO SCORE HERE YET  -  SURVIVE INSANE MODE TO ENTER"};
+    "NO SCORE HERE YET  -  PLAY WIDESCREEN TO ENTER"};
+// What a Widescreen row says about its run: the difficulty (0 NORMAL, 1 HARD, 2 INSANE) and the
+// AI companions that fought (0-4). The leaderboard service has kills, character and deaths
+// columns only, so both ride in the deaths column of a Widescreen row:
+// deaths (at most 999) + 1000 x (difficulty x 5 + companions). Arcade rows keep plain deaths.
+inline constexpr const char* kLeaderboardDifficultyNames[3] = {"NORMAL", "HARD", "INSANE"};
+struct LeaderboardRunTag {
+    int difficulty = 0, companions = 0, deaths = -1;   // deaths -1: the row carries no run details
+};
+constexpr int leaderboard_pack_deaths(int deaths, int difficulty, int companions) {
+    const int d = deaths < 0 ? 0 : deaths > 999 ? 999 : deaths;
+    const int diff = difficulty < 0 ? 0 : difficulty > 2 ? 2 : difficulty;
+    const int comp = companions < 0 ? 0 : companions > 4 ? 4 : companions;
+    return d + 1000 * (diff * 5 + comp);
+}
+constexpr LeaderboardRunTag leaderboard_run_tag(int packed_deaths, bool wide) {
+    if (packed_deaths < 0) return {};
+    if (!wide) return {0, 0, packed_deaths};
+    const int tag = packed_deaths / 1000;
+    if (tag >= 15) return {0, 0, packed_deaths % 1000};   // not a tag this build knows
+    return {tag / 5, tag % 5, packed_deaths % 1000};
+}
 inline constexpr const char* kLeaderboardPeriods[3] = {"all", "week", "day"};
 inline constexpr const char* kLeaderboardPeriodLabels[3] = {"ALL TIME", "LAST 7 DAYS", "LAST 24 HOURS"};
 // The board a finished run ranks on, and the profile a board's replays play in.
-constexpr int leaderboard_board_for(bool wide, bool companions, bool insane = false) {
-    return !wide ? kBoardArcade : insane ? kBoardInsane : companions ? kBoardCompanions : kBoardWidescreen;
-}
+constexpr int leaderboard_board_for(bool wide) { return wide ? kBoardWidescreen : kBoardArcade; }
 constexpr bool leaderboard_board_wide(int board) { return board != kBoardArcade; }
 
 enum class LeaderboardInput { Up, Down, Left, Right, PageUp, PageDown, Home, End,
                               PrevPeriod, NextPeriod, FindMe, Refresh, Back, Replay,
-                              Arcade, Widescreen, Companions, Insane };
+                              Arcade, Widescreen };
 
 struct LeaderboardNav {
     int board = 0, period = 0;
@@ -180,8 +190,6 @@ struct LeaderboardNav {
         case LeaderboardInput::Right: show(board + 1, period); break;
         case LeaderboardInput::Arcade: show(kBoardArcade, period); break;
         case LeaderboardInput::Widescreen: show(kBoardWidescreen, period); break;
-        case LeaderboardInput::Companions: show(kBoardCompanions, period); break;
-        case LeaderboardInput::Insane: show(kBoardInsane, period); break;
         case LeaderboardInput::PrevPeriod: show(board, period - 1); break;
         case LeaderboardInput::NextPeriod: show(board, period + 1); break;
         case LeaderboardInput::FindMe:
@@ -218,8 +226,6 @@ inline bool leaderboard_key(WPARAM vk, LeaderboardInput& out) {
     case 'R': case VK_F5: out = LeaderboardInput::Refresh; return true;
     case '1': case VK_NUMPAD1: out = LeaderboardInput::Arcade; return true;
     case '2': case VK_NUMPAD2: out = LeaderboardInput::Widescreen; return true;
-    case '3': case VK_NUMPAD3: out = LeaderboardInput::Companions; return true;
-    case '4': case VK_NUMPAD4: out = LeaderboardInput::Insane; return true;
     case VK_ESCAPE: case VK_BACK: out = LeaderboardInput::Back; return true;
     default: return false;
     }
@@ -379,16 +385,18 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     const COLORREF off_plate = RGB(28, 24, 42), off_ink = RGB(92, 90, 114), blood = RGB(244, 98, 84);
     const COLORREF bar_dim = RGB(132, 104, 42), bar_bg = RGB(9, 6, 18);
 
-    // Per-board broadcast studio themes: Arcade crimson, Widescreen electric teal, Companions emerald, Insane toxic crimson.
+    // Per-board broadcast studio themes: Arcade crimson, Widescreen electric teal.
     const COLORREF toxic = RGB(178, 255, 58), coral = RGB(255, 146, 96);
-    const COLORREF board_plate[kLeaderboardBoardCount] = {red, RGB(14, 82, 112), RGB(18, 102, 58), RGB(148, 14, 24)};
-    const COLORREF board_accent[kLeaderboardBoardCount] = {RGB(255, 126, 92), cyan, green, toxic};
-    const BoardIcon board_icon[kLeaderboardBoardCount] = {BoardIcon::Trophy, BoardIcon::Monitor, BoardIcon::Companions, BoardIcon::Toxic};
-    const std::uint32_t stage_accent[kLeaderboardBoardCount] = {0xff3c48u, 0x38c8f4u, 0x38e080u, 0xb2ff3au};
-    const std::uint32_t stage_ray_a[kLeaderboardBoardCount] = {0x380e34u, 0x141840u, 0x0f2c28u, 0x440812u};
-    const std::uint32_t stage_ray_b[kLeaderboardBoardCount] = {0x1c072cu, 0x0a0b24u, 0x07181au, 0x1e040au};
+    const COLORREF board_plate[kLeaderboardBoardCount] = {red, RGB(14, 82, 112)};
+    const COLORREF board_accent[kLeaderboardBoardCount] = {RGB(255, 126, 92), cyan};
+    const BoardIcon board_icon[kLeaderboardBoardCount] = {BoardIcon::Trophy, BoardIcon::Monitor};
+    const std::uint32_t stage_accent[kLeaderboardBoardCount] = {0xff3c48u, 0x38c8f4u};
+    const std::uint32_t stage_ray_a[kLeaderboardBoardCount] = {0x380e34u, 0x141840u};
+    const std::uint32_t stage_ray_b[kLeaderboardBoardCount] = {0x1c072cu, 0x0a0b24u};
+    // Difficulty colours of a Widescreen row: NORMAL green, HARD amber, INSANE crimson with toxic ink.
+    const COLORREF diff_plate[3] = {RGB(34, 150, 72), RGB(236, 150, 24), RGB(206, 22, 40)};
+    const COLORREF diff_ink[3] = {RGB(232, 255, 236), RGB(40, 20, 0), toxic};
     const int board = std::clamp(v.board, 0, kLeaderboardBoardCount - 1);
-    const bool is_insane = board == kBoardInsane;
     const COLORREF accent = board_accent[board];
     const bool flash = ((ms / 220) & 1) != 0;
     const bool pulse = ((ms / 450) & 1) != 0;
@@ -419,9 +427,9 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 d = mix_rgb(d, c, t256);
             }
         };
-        const std::uint32_t ray_a = mix_rgb(stage_ray_a[board], stage_accent[board], is_insane ? 36 : 52);
+        const std::uint32_t ray_a = mix_rgb(stage_ray_a[board], stage_accent[board], 52);
         const std::uint32_t ray_b = mix_rgb(stage_ray_b[board], stage_accent[board], 16);
-        const double spin = double(ms % (is_insane ? 14000ull : 22000ull)) / (is_insane ? 14000.0 : 22000.0) * 6.2831853;
+        const double spin = double(ms % 22000ull) / 22000.0 * 6.2831853;
         const int cx = kW / 2, cy = 72;
         for (int y = 0; y < kFloorY; ++y) {
             const int scan = (y & 1) ? 20 : 0;
@@ -435,9 +443,9 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             }
         }
         const int scroll = int(ms / 60) % 16;
-        const std::uint32_t tile_a = is_insane ? 0x38121eu : 0x1d4454u;
-        const std::uint32_t tile_b = is_insane ? 0x260b14u : 0x143240u;
-        const std::uint32_t grout_c = is_insane ? 0x16050au : 0x09171eu;
+        const std::uint32_t tile_a = 0x1d4454u;
+        const std::uint32_t tile_b = 0x143240u;
+        const std::uint32_t grout_c = 0x09171eu;
         for (int y = kFloorY; y < kH; ++y)
             for (int x = 0; x < kW; ++x) {
                 const int ty = (y - kFloorY + scroll) / 8, tx = (x + (y - kFloorY) / 2) / 16;
@@ -449,19 +457,19 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         for (int dy = 1; dy <= 5; ++dy)
             for (int x = 0; x < kW; ++x)
                 sblend(x, kFloorY - 1 - dy, stage_accent[board], (6 - dy) * 14);
-        srect(0, kFloorY - 1, kW, kFloorY + 1, is_insane ? 0xb2ff3au : 0xffd44eu);
+        srect(0, kFloorY - 1, kW, kFloorY + 1, 0xffd44eu);
         // Perimeter marquee frame with chasing incandescent bulbs.
         const int chase = int(ms / 85);
         int bi_idx = 0;
         auto bulb = [&](int x, int y) {
             const int phase = (bi_idx++ + chase) % 4;
             const bool on = phase == 0;
-            const std::uint32_t lit_c = is_insane && ((bi_idx & 1) == 0) ? 0xc8ff68u : 0xfffadcu;
-            const std::uint32_t glow_c = is_insane && ((bi_idx & 1) == 0) ? 0x98e838u : 0xffe6a0u;
+            const std::uint32_t lit_c = 0xfffadcu;
+            const std::uint32_t glow_c = 0xffe6a0u;
             srect(x, y, x + 2, y + 2, on ? lit_c : 0xc86e1eu);
             if (on) { sblend(x - 1, y, glow_c, 120); sblend(x + 2, y, glow_c, 120); }
         };
-        const std::uint32_t rim_bg = is_insane ? 0x8e0e16u : 0x7f1a1cu;
+        const std::uint32_t rim_bg = 0x7f1a1cu;
         srect(0, 0, kW, 4, rim_bg); srect(0, kH - 4, kW, kH, rim_bg);
         srect(0, 0, 4, kH, rim_bg); srect(kW - 4, 0, kW, kH, rim_bg);
         for (int x = 2; x < kW - 2; x += 6) bulb(x, 1);
@@ -491,6 +499,11 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         }
         fill(il, it, ir, it + u, mix_cr(top_c, pale, 44));
     };
+    // The band a glass panel shows at height y: the paper for text drawn straight onto the panel.
+    auto glass_paper = [&](int t, int b, int y, COLORREF top_c, COLORREF bot_c) {
+        const int it = t + 2 * u, h = std::max(1, b - 2 * u - it), bands = 8;
+        return mix_cr(top_c, bot_c, std::clamp((y - it) * bands / h, 0, bands - 1) * 256 / (bands - 1));
+    };
 
     // Layout inside the marquee bulb border.
     const int edge_x = std::max(10, cw * 5 / 320);
@@ -505,8 +518,8 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     const int head = std::max(28, bh / 12);
     const int title_w = wide_hdr ? bw * 52 / 100 : bw;
     const int title_x0 = x0 + (bw - title_w) / 2, title_x1 = title_x0 + title_w;
-    const COLORREF hdr_rim = is_insane ? (flash ? toxic : gold) : gold;
-    const COLORREF hdr_face = is_insane ? RGB(144, 14, 22) : red;
+    const COLORREF hdr_rim = gold;
+    const COLORREF hdr_face = red;
     fill(title_x0 + 2 * u, y0 + 2 * u, title_x1 + 2 * u, y0 + head + 2 * u, ink);
     fill(title_x0, y0, title_x1, y0 + head, hdr_rim);
     fill(title_x0 + u, y0 + u, title_x1 - u, y0 + head - u, espresso);
@@ -516,9 +529,9 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         const int tsz = std::max(9, (head * 56 / 100) / 9 * 9);
         const int ty = y0 + (head - tsz) / 2;
         const int pad_t = std::max(8, title_w / 24);
-        const BoardIcon title_icon = is_insane ? BoardIcon::Toxic : BoardIcon::Trophy;
-        const COLORREF ti_a = is_insane ? toxic : gold;
-        const COLORREF ti_b = is_insane ? gold : pale;
+        const BoardIcon title_icon = BoardIcon::Trophy;
+        const COLORREF ti_a = gold;
+        const COLORREF ti_b = pale;
         draw_board_icon(dc, title_icon, title_x0 + pad_t, ty, tsz, ti_a, ti_b);
         draw_board_icon(dc, title_icon, title_x1 - pad_t - tsz, ty, tsz, ti_a, ti_b);
         text({title_x0 + pad_t + tsz + m / 2, y0 + head * 18 / 100, title_x1 - pad_t - tsz - m / 2, y0 + head * 82 / 100},
@@ -561,16 +574,15 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     int y = y0 + head + m;
     const int foot = std::max(22, bh / 16);
 
-    // 3) Board selector tabs: ARCADE / WIDESCREEN / COMPANIONS / INSANE.
+    // 3) Board selector tabs: ARCADE / WIDESCREEN.
     const int tab_h = std::max(28, bh / 10);
     const int tab_gap = std::max(4, m * 3 / 4);
     const int tab_w = (bw - (kLeaderboardBoardCount - 1) * tab_gap) / kLeaderboardBoardCount;
     for (int i = 0; i < kLeaderboardBoardCount; ++i) {
         const int l = x0 + i * (tab_w + tab_gap), r = i == kLeaderboardBoardCount - 1 ? x1 : l + tab_w;
         const bool on = i == board;
-        const bool insane_tab = i == kBoardInsane;
-        const COLORREF plate = on ? board_plate[i] : (insane_tab ? RGB(54, 10, 16) : RGB(20, 14, 34));
-        const COLORREF border = on ? (insane_tab && flash ? toxic : gold) : (insane_tab ? RGB(176, 36, 40) : RGB(68, 56, 98));
+        const COLORREF plate = on ? board_plate[i] : RGB(20, 14, 34);
+        const COLORREF border = on ? gold : RGB(68, 56, 98);
         fill(l + 2 * u, y + 2 * u, r + 2 * u, y + tab_h + 2 * u, ink);
         fill(l, y, r, y + tab_h, border);
         fill(l + u, y + u, r - u, y + tab_h - u, plate);
@@ -579,21 +591,21 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             fill(l + u, y + tab_h - 3 * u, r - u, y + tab_h - u, board_accent[i]);
         } else {
             fill(l + u, y + u, r - u, y + 2 * u, mix_cr(plate, white, 18));
-            fill(l + u, y + tab_h - 2 * u, r - u, y + tab_h - u, insane_tab ? RGB(204, 38, 42) : board_plate[i]);
+            fill(l + u, y + tab_h - 2 * u, r - u, y + tab_h - u, board_plate[i]);
         }
         int tx0 = l + m / 2;
         if (tab_w >= 180) {
             const int isz = std::max(9, (tab_h * 44 / 100) / 9 * 9);
             const int ix = l + m * 3 / 4, iy = y + (tab_h - isz) / 2;
             draw_board_icon(dc, board_icon[i], ix, iy, isz,
-                            on ? board_accent[i] : (insane_tab ? RGB(236, 86, 72) : dim),
+                            on ? board_accent[i] : dim,
                             on ? pale : RGB(120, 118, 146));
             tx0 = ix + isz + m / 3;
         }
         text({tx0, y + tab_h * 13 / 100, r - m / 2, y + tab_h * 56 / 100}, kLeaderboardBoardTabs[i], true,
-             on ? (insane_tab ? toxic : gold) : (insane_tab ? RGB(255, 164, 148) : RGB(176, 172, 202)), plate, DT_CENTER);
+             on ? gold : RGB(176, 172, 202), plate, DT_CENTER);
         text({tx0, y + tab_h * 60 / 100, r - m / 2, y + tab_h * 87 / 100}, kLeaderboardBoardNotes[i], false,
-             on ? white : (insane_tab ? RGB(212, 134, 128) : dim), plate, DT_CENTER);
+             on ? white : dim, plate, DT_CENTER);
     }
     y += tab_h + m * 3 / 4;
 
@@ -634,8 +646,8 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     // Main ranking glass panel (left) and Spotlight podium glass panel (right).
     const int spot_w = spot ? bw * 30 / 100 : 0;
     const int list_panel_r = spot ? x1 - spot_w - m : x1;
-    const COLORREF panel_tint = mix_cr(glass_a, board_plate[board], is_insane ? 52 : 40);
-    glass_panel(x0, body_t, list_panel_r, body_b, is_insane ? mix_cr(gold, toxic, 96) : gold, panel_tint, glass_b);
+    const COLORREF panel_tint = mix_cr(glass_a, board_plate[board], 40);
+    glass_panel(x0, body_t, list_panel_r, body_b, gold, panel_tint, glass_b);
 
     const int pad_x = std::max(6, m);
     const int list_l = x0 + 2 * u + pad_x;
@@ -644,16 +656,19 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     const int rows_r = list_inner_r - bar_w - 2 * u;
     const bool show_ver = leaderboard_board_wide(board);
     const int tw = rows_r - list_l;
-    const int c_rank_r = list_l + tw * 10 / 100;
-    const int c_sprite = list_l + tw * 11 / 100;
-    const int c_name = list_l + tw * 19 / 100;
-    const int c_name_r = list_l + tw * (show_ver ? 30 : 37) / 100;
-    const int c_ver_l = list_l + tw * 31 / 100, c_ver_r = list_l + tw * 41 / 100;
-    const int c_kills_l = list_l + tw * (show_ver ? 42 : 38) / 100;
-    const int c_kills_r = list_l + tw * (show_ver ? 53 : 51) / 100;
-    const int c_deaths_l = list_l + tw * (show_ver ? 54 : 53) / 100;
-    const int c_deaths_r = list_l + tw * (show_ver ? 66 : 65) / 100;
-    const int c_score_l = list_l + tw * 68 / 100;
+    // Widescreen rows add the difficulty plate (MODE) and the AI companion count (AI).
+    const int c_rank_r = list_l + tw * (show_ver ? 9 : 10) / 100;
+    const int c_sprite = list_l + tw * (show_ver ? 10 : 11) / 100;
+    const int c_name = list_l + tw * (show_ver ? 17 : 19) / 100;
+    const int c_name_r = list_l + tw * (show_ver ? 26 : 37) / 100;
+    const int c_mode_l = list_l + tw * 27 / 100, c_mode_r = list_l + tw * 38 / 100;
+    const int c_ai_l = list_l + tw * 39 / 100, c_ai_r = list_l + tw * 43 / 100;
+    const int c_ver_l = list_l + tw * 44 / 100, c_ver_r = list_l + tw * 51 / 100;
+    const int c_kills_l = list_l + tw * (show_ver ? 52 : 38) / 100;
+    const int c_kills_r = list_l + tw * (show_ver ? 59 : 51) / 100;
+    const int c_deaths_l = list_l + tw * (show_ver ? 60 : 53) / 100;
+    const int c_deaths_r = list_l + tw * (show_ver ? 68 : 65) / 100;
+    const int c_score_l = list_l + tw * (show_ver ? 69 : 68) / 100;
     const int c_score_r = list_l + tw * 93 / 100;
     const int c_play_l = list_l + tw * 94 / 100;
 
@@ -661,10 +676,14 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     const int cap_t = body_t + 2 * u + m / 2;
     const int cap_h = std::max(11, pill_h * 7 / 10);
     text({list_l, cap_t, c_rank_r, cap_t + cap_h}, "RANK", false, hint, panel_tint, DT_CENTER);
-    text({c_sprite, cap_t, c_name_r, cap_t + cap_h}, "CONTESTANT", false, hint, panel_tint);
-    if (show_ver) text({c_ver_l, cap_t, c_ver_r, cap_t + cap_h}, "VER", false, hint, panel_tint, DT_CENTER);
+    text({c_sprite, cap_t, c_name_r, cap_t + cap_h}, show_ver ? "PLAYER" : "CONTESTANT", false, hint, panel_tint);
+    if (show_ver) {
+        text({c_mode_l, cap_t, c_mode_r, cap_t + cap_h}, "MODE", false, hint, panel_tint, DT_CENTER);
+        text({c_ai_l, cap_t, c_ai_r, cap_t + cap_h}, "AI", false, hint, panel_tint, DT_CENTER);
+        text({c_ver_l, cap_t, c_ver_r, cap_t + cap_h}, "VER", false, hint, panel_tint, DT_CENTER);
+    }
     text({c_kills_l, cap_t, c_kills_r, cap_t + cap_h}, "KILLS", false, hint, panel_tint, DT_RIGHT);
-    text({c_deaths_l, cap_t, c_deaths_r, cap_t + cap_h}, tw < 440 ? "DTH" : "DEATHS", false, hint, panel_tint, DT_RIGHT);
+    text({c_deaths_l, cap_t, c_deaths_r, cap_t + cap_h}, tw < 440 ? "DTH" : "DEATHS", false, hint, panel_tint, DT_CENTER);
     text({c_score_l, cap_t, c_score_r, cap_t + cap_h}, "SCORE", false, hint, panel_tint, DT_RIGHT);
     const int rule_y = cap_t + cap_h + u;
     fill(list_l, rule_y, list_inner_r, rule_y + u, mix_cr(RGB(78, 64, 112), accent, 64));
@@ -694,7 +713,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         fill(list_l + u, t + u, rows_r + u, b + u, ink);
         fill(list_l, t, rows_r, b, plate);
         if (on) {
-            fill(list_l, t, list_l + 3 * u, b, is_insane ? toxic : gold);
+            fill(list_l, t, list_l + 3 * u, b, gold);
             fill(list_l, t, rows_r, t + u, gold);
             fill(list_l, b - u, rows_r, b, gold);
             fill(list_l + 3 * u, t + u, rows_r, t + 2 * u, mix_cr(plate, pale, 48));
@@ -728,19 +747,25 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             else text({sl + u, st + u, sl + sw - u, st + sh - u}, "?", true, off_ink, on ? maroon : dark, DT_CENTER);
         }
         text({c_name, tt, c_name_r, tb}, r->name, true, on ? gold : own ? cyan : white, plate);
-        if (r->verified) {
-            const int d = std::max(3, row_h / 6), dx = c_name_r - d - u, dy = (tt + tb) / 2;
-            fill(dx, dy - d / 2, dx + d, dy + d / 2 + 1, green);
-        }
+        const LeaderboardRunTag tag = leaderboard_run_tag(r->deaths, show_ver);
         if (show_ver) {
             const int vpad = (tb - tt) / 6;
+            {   // Difficulty plate: the colour is the indicator, the name says it outright.
+                const COLORREF dp = diff_plate[tag.difficulty];
+                fill(c_mode_l, tt, c_mode_r, tb, on ? gold : mix_cr(dp, ink, 96));
+                fill(c_mode_l + u, tt + u, c_mode_r - u, tb - u, dp);
+                text({c_mode_l + u, tt + vpad, c_mode_r - u, tb - vpad}, kLeaderboardDifficultyNames[tag.difficulty], true,
+                     diff_ink[tag.difficulty], dp, DT_CENTER);
+            }
+            text({c_ai_l, tt, c_ai_r, tb}, tag.companions ? "+" + std::to_string(tag.companions) : std::string("-"), true,
+                 tag.companions ? (on ? pale : green) : off_ink, plate, DT_CENTER);
             text({c_ver_l, tt + vpad, c_ver_r, tb - vpad}, leaderboard_version_text(r->version), false,
                  r->version.empty() ? off_ink : on ? pale : hint, plate, DT_CENTER);
         }
         text({c_kills_l, tt, c_kills_r, tb}, leaderboard_kills_text(r->kills), true,
              r->kills < 0 ? off_ink : on ? pale : blood, plate, DT_RIGHT);
-        text({c_deaths_l, tt, c_deaths_r, tb}, leaderboard_deaths_text(r->deaths), true,
-             deaths_ink(r->deaths, on), plate, DT_RIGHT);
+        text({c_deaths_l, tt, c_deaths_r, tb}, leaderboard_deaths_text(tag.deaths), true,
+             deaths_ink(tag.deaths, on), plate, DT_CENTER);
         text({c_score_l, tt, c_score_r, tb}, leaderboard_score_text(r->score), true,
              on ? white : r->rank <= 3 ? medal_of(r->rank) : gold, plate, DT_RIGHT);
         if (best) {   // recessed score bar at the bottom edge of the row
@@ -753,29 +778,30 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             if (w > 2 * u) fill(c_name + w - 2 * u, by, c_name + w, by + bar_h, pale);
         }
         if (r->replay_id) {
-            const bool cached = v.replay_cached && v.replay_cached(r->replay_id);
+            // Green: the server re-simulated this replay and the score held. Bronze: recorded, not checked yet.
             const int isz = std::max(4, std::min(rows_r - m / 2 - c_play_l, row_h / 2));
             const int it = (t + b - isz) / 2;
-            play_icon(c_play_l, it, isz, on ? gold : cached ? cyan : go_hot);
+            play_icon(c_play_l, it, isz, on ? gold : r->verified ? go_hot : bronze);
         }
     }
     if (v.total == 0 || (v.total < 0 && !v.loading && v.offline)) {
         const int mid = (rows_t + rows_b) / 2;
         const int isz = std::max(9, (row_h * 2) / 9 * 9);
-        draw_board_icon(dc, is_insane ? BoardIcon::Toxic : BoardIcon::Trophy, (list_l + rows_r - isz) / 2, mid - isz - m,
-                        isz, is_insane ? toxic : gold, pale);
+        draw_board_icon(dc, BoardIcon::Trophy, (list_l + rows_r - isz) / 2, mid - isz - m,
+                        isz, gold, pale);
         text({list_l, mid, rows_r, mid + row_h}, v.total == 0 ? (v.configured ? "BE THE FIRST!" : "NOT SET UP") : "OFFLINE",
-             true, gold, glass_b, DT_CENTER);
+             true, gold, glass_paper(body_t, body_b, mid + row_h / 2, panel_tint, glass_b), DT_CENTER);
     } else if (v.total < 0 && v.loading) {
         const int mid = (rows_t + rows_b) / 2;
-        text({list_l, mid - row_h / 2, rows_r, mid + row_h / 2}, "TUNING IN ...", true, hint, glass_b, DT_CENTER);
+        text({list_l, mid - row_h / 2, rows_r, mid + row_h / 2}, "TUNING IN ...", true, hint,
+             glass_paper(body_t, body_b, mid, panel_tint, glass_b), DT_CENTER);
     }
     if (count > visible) {
         const int bx0 = list_inner_r - bar_w, bb = rows_t + visible * (row_h + gap) - gap;
         fill(bx0, rows_t, list_inner_r, bb, dark);
         const int th = std::max(row_h, (bb - rows_t) * visible / count);
         const int tp = rows_t + (bb - rows_t - th) * top / std::max(1, count - visible);
-        fill(bx0 + 1, tp, list_inner_r - 1, tp + th, is_insane ? toxic : gold);
+        fill(bx0 + 1, tp, list_inner_r - 1, tp + th, gold);
     }
 
     // Selected run replay state (shared by Spotlight and narrow info bar).
@@ -796,7 +822,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         if (!selected_row) {
             text({cl, pt + ph * 44 / 100, cr, pt + ph * 54 / 100},
                  v.total == 0 ? "NO RUNS YET" : v.loading ? "TUNING IN ..." : v.total < 0 ? "NO SIGNAL" : "PICK A RUN",
-                 true, dim, glass_b, DT_CENTER);
+                 true, dim, glass_paper(pt, pb, pt + ph * 49 / 100, panel_tint, glass_b), DT_CENTER);
         } else {
             const rl::lb::Row& s = *selected_row;
             const COLORREF rank_ink = s.rank <= 3 ? medal_of(s.rank) : gold;
@@ -859,11 +885,12 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
 
             const int small_h = std::max(9, ph * 36 / 1000);
             text({cl, c, cr, c + small_h}, sel_who ? std::string(sel_who) : std::string("UNKNOWN CONTESTANT"),
-                 false, hint, glass_b, DT_CENTER);
+                 false, hint, glass_paper(pt, pb, c + small_h / 2, panel_tint, glass_b), DT_CENTER);
             c += small_h + pad / 4;
 
             const int score_h = std::max(13, ph * 65 / 1000);
-            text({cl, c, cr, c + score_h}, leaderboard_score_text(s.score), true, white, glass_b, DT_CENTER);
+            text({cl, c, cr, c + score_h}, leaderboard_score_text(s.score), true, white,
+                 glass_paper(pt, pb, c + score_h / 2, panel_tint, glass_b), DT_CENTER);
             c += score_h + pad / 3;
 
             // Replay action button anchored at the bottom of the Spotlight panel.
@@ -874,15 +901,25 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             // Compact recessed Facts card between score and replay button.
             struct Fact { std::string label, value; COLORREF ink; };
             std::vector<Fact> facts;
-            if (s.kills >= 0) facts.push_back({"KILLS", leaderboard_kills_text(s.kills), blood});
-            if (s.deaths >= 0)
-                facts.push_back({"DEATHS", s.deaths == 0 ? "0  (FLAWLESS)" : leaderboard_deaths_text(s.deaths),
-                                 deaths_ink(s.deaths, false)});
-            if (show_ver && !s.version.empty())
-                facts.push_back({"VERSION", leaderboard_version_text(s.version), hint});
+            const LeaderboardRunTag stag = leaderboard_run_tag(s.deaths, show_ver);
+            if (show_ver) {
+                facts.push_back({"DIFFICULTY", kLeaderboardDifficultyNames[stag.difficulty],
+                                 stag.difficulty == 2 ? toxic : mix_cr(diff_plate[stag.difficulty], white, 96)});
+                facts.push_back({"AI COMPANIONS", stag.companions ? std::to_string(stag.companions) : std::string("NONE"),
+                                 stag.companions ? green : hint});
+            }
+            // The Widescreen row already carries kills and deaths beside four more columns, so there
+            // they come last and are the first lines dropped when the card is short.
+            auto kills_deaths = [&] {
+                if (s.kills >= 0) facts.push_back({"KILLS", leaderboard_kills_text(s.kills), blood});
+                if (stag.deaths >= 0)
+                    facts.push_back({"DEATHS", stag.deaths == 0 ? "0  (FLAWLESS)" : leaderboard_deaths_text(stag.deaths),
+                                     deaths_ink(stag.deaths, false)});
+            };
+            if (!show_ver) kills_deaths();
+            facts.push_back({"REPLAY", s.verified ? "VERIFIED" : s.replay_id ? "NOT CHECKED YET" : "NONE",
+                             s.verified ? green : s.replay_id ? bronze : dim});
             if (s.ts > 0 && v.now > 0) facts.push_back({"PLAYED", leaderboard_age_text(s.ts, v.now), white});
-            facts.push_back({"REPLAY", s.verified ? "VERIFIED" : s.replay_id ? "RECORDED" : "NONE",
-                             s.verified ? green : s.replay_id ? cyan : dim});
             if (v.selected > 0) {
                 const rl::lb::Row* above = v.row ? v.row(v.selected - 1) : nullptr;
                 if (above && above->score >= s.score)
@@ -893,13 +930,18 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 if (v.me.score >= s.score) facts.push_back({"YOU", "+" + leaderboard_score_text(v.me.score - s.score), green});
                 else facts.push_back({"YOU", "-" + leaderboard_score_text(s.score - v.me.score), bronze});
             }
+            if (show_ver) kills_deaths();
             const int card_b = btn_t - note_h - pad / 3;
             if (card_b - c >= small_h + 4 * u) {
                 fill(cl, c, cr, card_b, RGB(64, 54, 96));
                 fill(cl + u, c + u, cr - u, card_b - u, dark);
                 fill(cl + u, c + u, cr - u, c + 2 * u, mix_cr(dark, accent, 48));
                 int fc = c + pad / 3;
-                const int line_h = std::max(8, ph * 34 / 1000), line_gap = std::max(2, line_h / 4);
+                // Lines tighten a little to fit every fact; past that the last ones are dropped.
+                const int room = card_b - 2 * u - fc, want = std::max(8, ph * 34 / 1000);
+                const int per = std::max(1, room / std::max<int>(1, int(facts.size())));
+                const int line_h = std::clamp(per * 4 / 5, std::max(8, want * 85 / 100), want);
+                const int line_gap = std::max(2, line_h / 4);
                 for (const auto& f : facts) {
                     if (fc + line_h > card_b - u * 2) break;
                     text({cl + pad / 2, fc, cl + (cr - cl) * 40 / 100, fc + line_h}, f.label, false, dim, dark);
@@ -907,7 +949,8 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                     fc += line_h + line_gap;
                 }
             }
-            if (note_h) text({cl, btn_t - note_h, cr, btn_t - u}, v.replay_note, false, bronze, glass_b, DT_CENTER);
+            if (note_h) text({cl, btn_t - note_h, cr, btn_t - u}, v.replay_note, false, bronze,
+                             glass_paper(pt, pb, btn_t - note_h / 2, panel_tint, glass_b), DT_CENTER);
 
             // Replay button: gold-framed green when playable, smooth progress fill while cueing/fetching.
             const COLORREF face = !sel_can ? off_plate : sel_busy ? go : go_hot;
@@ -944,9 +987,14 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             left = sel_who ? std::string(sel_who) : std::string("UNKNOWN CONTESTANT");
             if (show_ver && !selected_row->version.empty())
                 left += " - " + leaderboard_version_text(selected_row->version);
+            const LeaderboardRunTag ltag = leaderboard_run_tag(selected_row->deaths, show_ver);
+            if (show_ver) {
+                left += std::string(" - ") + kLeaderboardDifficultyNames[ltag.difficulty];
+                if (ltag.companions) left += " +" + std::to_string(ltag.companions) + " AI";
+            }
             if (selected_row->kills >= 0) left += " - " + leaderboard_kills_text(selected_row->kills) + " KILLS";
-            if (selected_row->deaths >= 0)
-                left += " - " + leaderboard_deaths_text(selected_row->deaths) + (selected_row->deaths == 1 ? " DEATH" : " DEATHS");
+            if (ltag.deaths >= 0)
+                left += " - " + leaderboard_deaths_text(ltag.deaths) + (ltag.deaths == 1 ? " DEATH" : " DEATHS");
             if (selected_row->ts > 0 && v.now > 0) left += " - " + leaderboard_age_text(selected_row->ts, v.now);
             if (!v.replay_note.empty()) { right = v.replay_note; right_ink = bronze; }
             else if (sel_busy)
@@ -980,6 +1028,10 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             text({x0 + bw * 75 / 100, tt, x1 - m, tb}, sel_own ? "{Y:F} BACK TO #1" : "{Y:F} JUMP TO ME", false, pale, plate, DT_RIGHT);
         } else if (!v.configured) {
             text({x0 + m + 4 * u, tt, x1 - m, tb}, "THIS BUILD HAS NO LEADERBOARD SERVICE", false, dim, plate);
+        } else if (v.total < 0) {
+            // Nothing is known about this board yet: say so, not "no score here".
+            text({x0 + m + 4 * u, tt, x1 - m, tb}, v.loading ? "TUNING IN ..." : "NO SIGNAL  -  SCORES YOU SET ARE KEPT AND SENT LATER",
+                 false, dim, plate);
         } else {
             text({x0 + m + 4 * u, tt, x1 - m, tb}, kLeaderboardBoardEntry[board], false, pale, plate);
         }
@@ -1174,7 +1226,7 @@ public:
         std::string name;
         std::uint64_t score = 0;
         int rank = 0;
-        int board = 0;   // kBoardArcade / kBoardWidescreen / kBoardCompanions / kBoardInsane
+        int board = 0;   // kBoardArcade / kBoardWidescreen
     };
 
     explicit GlobalLeaderboardFeed(std::int64_t session_start_unix = 0) : session_start_(session_start_unix) {

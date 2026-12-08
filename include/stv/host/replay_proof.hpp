@@ -5,8 +5,8 @@
 // (run-length coded, the same tuple the online drop-in history uses) and attaches
 // them to a submitted score. Anyone who owns the retail ROM can re-simulate the
 // run and confirm that the claimed high-score entry appears in the table.
-// A Widescreen run may also carry its AI companion roster (version 3): companions are
-// deterministic machine state, so the roster changes are the only extra input.
+// A Widescreen run may also carry its game setup (version 5): the difficulty and the AI
+// companion roster are machine state, so their changes are the only extra input.
 // Platform neutral; the verifier tool and the player share this file.
 #pragma once
 #include <array>
@@ -44,9 +44,13 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // gangs and mega-swarms, a thin floor refills 25% faster for everyone, and no gang takes the
 // process pool under 20 free; companions are legal online and in replay proofs (format 3)
 // and their runs rank on the COMPANIONS board "compN").
+// Ruleset 21 (8 December 2026: NORMAL / HARD / INSANE difficulty chosen at game start, which
+// replaces Insane Mode; 0-4 AI companions in every difficulty with a tapering enemy tax and
+// score share; one Widescreen board whose rows carry the difficulty and the companion count;
+// proof format 5 records the difficulty and the four-slot roster - include/stv/gsp/difficulty.hpp).
 // Bump whenever Widescreen gameplay rules change so a verifier only replays proofs recorded
 // under its own rules.
-inline constexpr std::uint8_t kWidescreenRuleset = 20;
+inline constexpr std::uint8_t kWidescreenRuleset = 21;
 
 class ReplayProof {
 public:
@@ -72,24 +76,21 @@ public:
             return game_start == o.game_start && character == o.character && outfit == o.outfit;
         }
     };
-    // AI companion roster of a Widescreen run (version 3 proofs): per slot, enabled,
-    // character and outfit. Unlike Meta this IS gameplay: the roster in force before
-    // frame `frame` runs. A proof with no companion events is written as version 2,
-    // so runs without companions keep their previous bytes.
-    using Roster = std::array<std::uint8_t, 6>;
-    struct CompanionEvent {
+    // Game setup of a Widescreen run (version 5 proofs): the difficulty (0 NORMAL, 1 HARD,
+    // 2 INSANE) and the AI companion roster (four slots: enabled, character, outfit). Unlike
+    // Meta this IS gameplay: the setup in force before frame `frame` runs. A run that never
+    // leaves NORMAL without companions has no events and is written as version 2.
+    using Roster = std::array<std::uint8_t, 12>;
+    static constexpr std::uint8_t kDifficulties = 3;
+    struct SetupEvent {
         std::uint64_t frame = 0;
+        std::uint8_t difficulty = 0;
         Roster roster{};
-        bool operator==(const CompanionEvent& o) const { return frame == o.frame && roster == o.roster; }
+        bool same_setup(const SetupEvent& o) const { return difficulty == o.difficulty && roster == o.roster; }
+        bool operator==(const SetupEvent& o) const { return frame == o.frame && same_setup(o); }
+        int companions() const { return int(roster[0] + roster[3] + roster[6] + roster[9]); }
     };
-    // Insane Mode roster (version 4 proofs): 4 AI companions (enabled, character, outfit each).
-    using InsaneRoster = std::array<std::uint8_t, 12>;
-    struct InsaneEvent {
-        std::uint64_t frame = 0;
-        InsaneRoster roster{};
-        bool operator==(const InsaneEvent& o) const { return frame == o.frame && roster == o.roster; }
-    };
-    static constexpr std::size_t kMaxCompanionEvents = 4096;
+    static constexpr std::size_t kMaxSetupEvents = 4096;
     struct Decoded {
         bool wide = false;
         std::uint8_t version = 1;
@@ -97,11 +98,9 @@ public:
         Meta meta;
         std::vector<std::uint16_t> boot_cmos;
         std::vector<Segment> segments;
-        std::vector<CompanionEvent> companions;   // ascending frames (version 3)
-        std::vector<InsaneEvent> insane_events;   // ascending frames (version 4)
+        std::vector<SetupEvent> setup;            // ascending frames (version 5)
         std::uint64_t frames = 0;
-        bool has_companions() const { return !companions.empty(); }
-        bool has_insane() const { return !insane_events.empty(); }
+        bool has_setup() const { return !setup.empty(); }
     };
 
     static constexpr std::size_t kMaxSegments = 2'000'000;   // about 32 MB of history
@@ -116,33 +115,21 @@ public:
         segments_.shrink_to_fit();
         frames_ = 0;
         meta_ = {};
-        companions_.clear();
-        roster_ = {};
-        insane_events_.clear();
-        insane_roster_ = {};
-        insane_active_ = false;
+        setup_.clear();
+        now_ = {};
         valid_ = true;
     }
-    // The companion roster in force for the frame about to be recorded (call before add()).
-    // Only changes are stored; the roster is all zero at power-on.
-    void companions(const Roster& roster) {
-        if (!valid_ || roster == roster_) return;
-        if (!wide_ || companions_.size() >= kMaxCompanionEvents) { taint(); return; }
-        if (!companions_.empty() && companions_.back().frame == frames_) companions_.pop_back();   // same frame: last one wins
-        if (roster != (companions_.empty() ? Roster{} : companions_.back().roster)) companions_.push_back({frames_, roster});
-        roster_ = roster;
+    // The difficulty and companion roster in force for the frame about to be recorded (call
+    // before add()). Only changes are stored; power-on is NORMAL with an empty roster.
+    void setup(std::uint8_t difficulty, const Roster& roster) {
+        if (!valid_ || (difficulty == now_.difficulty && roster == now_.roster)) return;
+        if (!wide_ || difficulty >= kDifficulties || setup_.size() >= kMaxSetupEvents) { taint(); return; }
+        if (!setup_.empty() && setup_.back().frame == frames_) setup_.pop_back();   // same frame: last one wins
+        const SetupEvent next{frames_, difficulty, roster};
+        if (!next.same_setup(setup_.empty() ? SetupEvent{} : setup_.back())) setup_.push_back(next);
+        now_ = next;
     }
-    // Insane Mode activation + 4-companion roster for the frame about to be recorded (version 4).
-    void insane(const InsaneRoster& roster) {
-        if (!valid_ || (insane_active_ && roster == insane_roster_)) return;
-        if (!wide_ || insane_events_.size() >= kMaxCompanionEvents) { taint(); return; }
-        if (!insane_events_.empty() && insane_events_.back().frame == frames_) insane_events_.pop_back();
-        insane_events_.push_back({frames_, roster});
-        insane_roster_ = roster;
-        insane_active_ = true;
-    }
-    bool has_companions() const { return !companions_.empty(); }
-    bool has_insane() const { return !insane_events_.empty(); }
+    bool has_setup() const { return !setup_.empty(); }
     // A game began on the frame about to be recorded (playback starts shortly before it).
     void mark_game_start() { if (valid_) meta_.game_start = frames_ ? frames_ - 1 : 0; }
     void set_players(std::array<std::uint8_t, 2> character, std::array<std::uint8_t, 2> outfit) {
@@ -156,9 +143,7 @@ public:
         valid_ = false;
         segments_.clear();
         segments_.shrink_to_fit();
-        companions_.clear();
-        insane_events_.clear();
-        insane_active_ = false;
+        setup_.clear();
     }
     void add(std::uint32_t p1, std::uint32_t p2, std::optional<std::uint16_t> switches) {
         if (!valid_) return;
@@ -187,7 +172,7 @@ public:
         if (!valid_ || segments_.empty()) return out;
         const char magic[4] = {'S', 'T', 'V', 'R'};
         out.insert(out.end(), magic, magic + 4);
-        out.push_back(!insane_events_.empty() ? 4 : !companions_.empty() ? 3 : 2);   // version (3 = companions, 4 = Insane Mode)
+        out.push_back(!setup_.empty() ? 5 : 2);   // version (5 = difficulty / companion setup events)
         out.push_back(wide_ ? kWidescreenRuleset : 0);   // profile / Widescreen ruleset (the server reads byte 5)
         varint(out, meta_.game_start);
         for (int p = 0; p < 2; ++p) { out.push_back(meta_.character[std::size_t(p)]); out.push_back(meta_.outfit[std::size_t(p)]); }
@@ -221,20 +206,13 @@ public:
             if (s.before) prev_switches = s.switches;
             if (out.size() + 8 > max_bytes) return {};
         }
-        if (!insane_events_.empty()) {
-            varint(out, insane_events_.size());
+        if (!setup_.empty()) {
+            varint(out, setup_.size());
             std::uint64_t at = 0;
-            for (const auto& e : insane_events_) {
+            for (const auto& e : setup_) {
                 varint(out, e.frame - at);
                 at = e.frame;
-                out.insert(out.end(), e.roster.begin(), e.roster.end());
-            }
-        } else if (!companions_.empty()) {
-            varint(out, companions_.size());
-            std::uint64_t at = 0;
-            for (const auto& e : companions_) {
-                varint(out, e.frame - at);
-                at = e.frame;
+                out.push_back(e.difficulty);
                 out.insert(out.end(), e.roster.begin(), e.roster.end());
             }
         }
@@ -246,7 +224,7 @@ public:
 
     static bool decode(const std::uint8_t* data, std::size_t size, Decoded& out) {
         if (size < 4 + 2 + 8 || data[0] != 'S' || data[1] != 'T' || data[2] != 'V' || data[3] != 'R' ||
-            (data[4] != 1 && data[4] != 2 && data[4] != 3 && data[4] != 4))
+            (data[4] != 1 && data[4] != 2 && data[4] != 5))   // 3 and 4 were the Ruleset 20 companion / Insane Mode forms
             return false;
         std::uint64_t sum = 0;
         for (int i = 0; i < 8; ++i) sum |= std::uint64_t(data[size - 8 + i]) << (8 * i);
@@ -311,33 +289,23 @@ public:
             frames += run;
             d.segments.push_back(s);
         }
-        if (d.version == 3) {
-            if (!d.wide || !read(p, end, value) || !value || value > kMaxCompanionEvents) return false;
+        if (d.version == 5) {
+            if (!d.wide || !read(p, end, value) || !value || value > kMaxSetupEvents) return false;
             std::uint64_t at = 0;
-            Roster last{};
+            SetupEvent last{};
             for (std::uint64_t n = 0; n < value; ++n) {
                 std::uint64_t step = 0;
-                if (!read(p, end, step) || (n && !step) || step > d.frames - at || std::size_t(end - p) < last.size()) return false;
+                if (!read(p, end, step) || (n && !step) || step > d.frames - at || std::size_t(end - p) < 1 + last.roster.size()) return false;
                 at += step;
-                CompanionEvent e;
+                SetupEvent e;
                 e.frame = at;
+                e.difficulty = *p++;
                 for (auto& b : e.roster) b = *p++;
-                if (e.roster[0] > 1 || e.roster[3] > 1 || e.roster == last) return false;
-                last = e.roster;
-                d.companions.push_back(e);
-            }
-        } else if (d.version == 4) {
-            if (!d.wide || !read(p, end, value) || !value || value > kMaxCompanionEvents) return false;
-            std::uint64_t at = 0;
-            for (std::uint64_t n = 0; n < value; ++n) {
-                std::uint64_t step = 0;
-                if (!read(p, end, step) || (n && !step) || step > d.frames - at || std::size_t(end - p) < 12u) return false;
-                at += step;
-                InsaneEvent e;
-                e.frame = at;
-                for (auto& b : e.roster) b = *p++;
-                if (e.roster[0] > 1 || e.roster[3] > 1 || e.roster[6] > 1 || e.roster[9] > 1) return false;
-                d.insane_events.push_back(e);
+                if (e.difficulty >= kDifficulties || e.roster[0] > 1 || e.roster[3] > 1 || e.roster[6] > 1 || e.roster[9] > 1 ||
+                    e.same_setup(last))
+                    return false;
+                last = e;
+                d.setup.push_back(e);
             }
         }
         if (p != end || frames != d.frames || d.meta.game_start > d.frames) return false;
@@ -374,11 +342,8 @@ private:
     std::vector<Segment> segments_;
     std::uint64_t frames_ = 0;
     Meta meta_;
-    std::vector<CompanionEvent> companions_;
-    Roster roster_{};
-    std::vector<InsaneEvent> insane_events_;
-    InsaneRoster insane_roster_{};
-    bool insane_active_ = false;
+    std::vector<SetupEvent> setup_;
+    SetupEvent now_{};   // the setup in force (frame unused)
 };
 
 }  // namespace stv::host

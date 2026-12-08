@@ -765,7 +765,9 @@ void turrets_deploy(Machine& m, int player, u16 variant_id, s32 world_x, s32 wor
 
     int slot = -1;
     u32 lowest_pct = 0xffffffffu;
-    for (int i = 0; i < TurretState::kMaxTurrets; ++i) {
+    // HARD holds 6 live turrets, the other difficulties all 8: the weakest one is replaced.
+    const int live_cap = std::clamp<int>(difficulty_tuning(m.difficulty).turrets, 1, TurretState::kMaxTurrets);
+    for (int i = 0; i < live_cap; ++i) {
         if (!st.turrets[i].active) { slot = i; break; }
         const u32 pct = st.turrets[i].max_ammo
                             ? (u32(st.turrets[i].ammo) * 1000u / u32(st.turrets[i].max_ammo))

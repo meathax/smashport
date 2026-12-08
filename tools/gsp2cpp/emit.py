@@ -1131,9 +1131,12 @@ def main():
                             raise SystemExit(f"Changed SCRADD2 kill award at {i.pc:08x}")
                         body.insert(0, "if (m.enhanced) c.a[1] = enhanced_kill_award(m, c.a[1], c.a[2]);")
                     elif rule.get("policy") == "wave_start_skill":
-                        # ROBO GOTIT after the wave copy into WAVE_RAM: co-op wave scale
-                        # and room baseline. RAM-only; the MOVI, flags and cycles stay retail.
-                        if note != "ROBO.ASM:1250" or i.text != "MOVI {L1},A0" or i.ops[0].value != 0x010ddef0:
+                        # ROBO GOTIT after the wave copy into WAVE_RAM (the MOVI that opens the
+                        # on-screen pass): wave scale and room baseline. RAM-only; the MOVI, flags
+                        # and cycles stay retail. Checked by address: the code map's ROBO.ASM:1250
+                        # note sits on the pre-copy MOVI at ffe187b0, where WAVE_RAM is still clear
+                        # (the rule ran there until 8 December 2026 and scaled nothing).
+                        if i.pc != 0xffe18830 or i.text != "MOVI {L1},A0" or i.ops[0].value != 0x010ddef0:
                             raise SystemExit(f"Changed GOTIT wave copy at {i.pc:08x}")
                         body.insert(0, "if (m.enhanced) enhanced_wave_start(m);")
                     elif rule.get("policy") == "encore_season":

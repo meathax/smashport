@@ -13,16 +13,20 @@
 
 namespace stv::net {
 
+// What a leaderboard row says about the game that set a score: the lowest difficulty in force
+// while it was played and the most AI companions that fought at once.
+struct RunTag {
+    std::uint8_t difficulty = 0, companions = 0;
+    bool operator==(const RunTag& o) const { return difficulty == o.difficulty && companions == o.companions; }
+};
+
 struct ReplayResult {
     bool ok = false;               // the run completed (not that the score matched)
-    bool companions = false;       // AI companions fought in some game of the recording
-    bool insane = false;           // Insane Mode was active in some game of the recording
-    // Every high-score record the recording created, in order, and whether AI companions fought
-    // in the game that set it (true: the score belongs on the COMPANIONS board).
-    std::vector<std::pair<stv::host::ArcadeScore, bool>> entries;
-    bool entry_with_companions(const std::string& name, std::uint64_t score, bool& companions_out) const {
+    // Every high-score record the recording created, in order, with the tag of the game that set it.
+    std::vector<std::pair<stv::host::ArcadeScore, RunTag>> entries;
+    bool entry_tag(const std::string& name, std::uint64_t score, RunTag& tag_out) const {
         for (const auto& e : entries)
-            if (e.first.score == score && e.first.name == name) { companions_out = e.second; return true; }
+            if (e.first.score == score && e.first.name == name) { tag_out = e.second; return true; }
         return false;
     }
     std::vector<std::uint16_t> final_cmos;
@@ -31,12 +35,13 @@ struct ReplayResult {
 };
 
 // A proof's companion roster bytes as the machine's slot configuration (and back).
-static_assert(std::tuple_size<stv::host::ReplayProof::Roster>::value == std::size_t(stv::gsp::kMaxMenuCompanions) * 3,
-              "a proof roster holds enabled, character and outfit for each ranked companion slot");
+static_assert(std::tuple_size<stv::host::ReplayProof::Roster>::value == std::size_t(stv::gsp::kMaxCompanions) * 3,
+              "a proof roster holds enabled, character and outfit for each companion slot");
+static_assert(stv::host::ReplayProof::kDifficulties == stv::gsp::kDifficultyCount, "a proof names every difficulty");
 struct CompanionRoster { stv::gsp::CompanionSlotConfig slot[stv::gsp::kMaxCompanions]{}; };
 inline CompanionRoster companion_roster(const stv::host::ReplayProof::Roster& bytes) {
     CompanionRoster r;
-    for (int i = 0; i < stv::gsp::kMaxMenuCompanions; ++i) {
+    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
         const std::size_t at = std::size_t(i) * 3;
         r.slot[i].enabled = bytes[at] ? 1 : 0;
         r.slot[i].char_id = bytes[at] ? bytes[at + 1] : 0;
@@ -46,27 +51,6 @@ inline CompanionRoster companion_roster(const stv::host::ReplayProof::Roster& by
 }
 inline stv::host::ReplayProof::Roster companion_roster_bytes(const stv::gsp::Machine& m) {
     stv::host::ReplayProof::Roster bytes{};
-    for (int i = 0; i < stv::gsp::kMaxMenuCompanions; ++i) {
-        const auto& c = m.companions.config[i];
-        if (!c.enabled) continue;
-        bytes[std::size_t(i) * 3] = 1;
-        bytes[std::size_t(i) * 3 + 1] = c.char_id;
-        bytes[std::size_t(i) * 3 + 2] = c.outfit;
-    }
-    return bytes;
-}
-inline CompanionRoster insane_roster(const stv::host::ReplayProof::InsaneRoster& bytes) {
-    CompanionRoster r;
-    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
-        const std::size_t at = std::size_t(i) * 3;
-        r.slot[i].enabled = bytes[at] ? 1 : 0;
-        r.slot[i].char_id = bytes[at] ? bytes[at + 1] : 0;
-        r.slot[i].outfit = bytes[at] ? bytes[at + 2] : 0;
-    }
-    return r;
-}
-inline stv::host::ReplayProof::InsaneRoster insane_roster_bytes(const stv::gsp::Machine& m) {
-    stv::host::ReplayProof::InsaneRoster bytes{};
     for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
         const auto& c = m.companions.config[i];
         if (!c.enabled) continue;
@@ -75,6 +59,11 @@ inline stv::host::ReplayProof::InsaneRoster insane_roster_bytes(const stv::gsp::
         bytes[std::size_t(i) * 3 + 2] = c.outfit;
     }
     return bytes;
+}
+// The game setup a proof event names, given to the machine where the player gives it.
+inline void apply_setup(stv::gsp::Machine& m, const stv::host::ReplayProof::SetupEvent& e) {
+    m.difficulty = e.difficulty;
+    stv::gsp::companions_apply_roster(m, companion_roster(e.roster).slot);
 }
 
 // Builds the machine exactly as the player does at power-on, then steps every
@@ -102,18 +91,12 @@ inline ReplayResult run_replay(stv::gsp::Machine& m, const stv::host::ReplayProo
         return h;
     };
     std::uint64_t table_hash = tables();
-    std::size_t event = 0, insane_event = 0;
+    std::size_t event = 0;
     std::uint64_t frame = 0;
     for (const auto& s : proof.segments) {
         for (unsigned i = 0; i < s.frames; ++i, ++frame) {
-            // The roster in force for this frame, applied where the player applies it (before the frame).
-            if (event < proof.companions.size() && proof.companions[event].frame == frame)
-                stv::gsp::companions_apply_roster(m, companion_roster(proof.companions[event++].roster).slot);
-            if (insane_event < proof.insane_events.size() && proof.insane_events[insane_event].frame == frame) {
-                m.insane_mode = true;
-                result.insane = true;
-                stv::gsp::companions_apply_roster(m, insane_roster(proof.insane_events[insane_event++].roster).slot);
-            }
+            // The setup in force for this frame, applied where the player applies it (before the frame).
+            if (event < proof.setup.size() && proof.setup[event].frame == frame) apply_setup(m, proof.setup[event++]);
             if (s.before) {
                 apply_inputs(m, s.p1, s.p2);
                 m.ports[1] = s.switches;
@@ -121,11 +104,10 @@ inline ReplayResult run_replay(stv::gsp::Machine& m, const stv::host::ReplayProo
             runner.step(s.p1, s.p2);
             if (s.before) m.ports[1] = s.switches;
             watch.frame(m);
-            if (watch.used) result.companions = true;
             if (const std::uint64_t h = tables(); h != table_hash) {
                 table_hash = h;
                 for (const auto& record : stv::host::arcade_score_records(m.cmos))
-                    if (known.insert(record).second) result.entries.emplace_back(record, watch.used);
+                    if (known.insert(record).second) result.entries.emplace_back(record, RunTag{watch.difficulty, watch.count});
             }
             if (m.stop) { result.error = "machine stopped at frame " + std::to_string(runner.frame()); return result; }
         }

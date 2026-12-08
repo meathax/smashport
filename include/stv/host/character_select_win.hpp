@@ -1,5 +1,5 @@
 #pragma once
-// MAIN MENU > CHARACTER: pick each player's contestant and style, fighting-game style.
+// PLAY setup (and the pause menu) > CHARACTER: pick each player's contestant and style, fighting-game style.
 // A 320x180 pixel stage (integer-scaled): rotating studio sunburst, chasing marquee bulbs, a
 // clean single-screen 100-character roster wall (13x8 grid with subtle per-character signature
 // backlights, diagonal wave deal-in, and '?' random tile), and compact spotlit hero podiums on either side with 8-way turntables and comic typewriter catchphrase
@@ -89,6 +89,7 @@ public:
     };
 
     void open() {
+        accepted_ = false;
         open_ = true;
         active_ = 0;
         joined_ = {true, false};
@@ -98,6 +99,8 @@ public:
     }
     void close() { open_ = false; }
     bool is_open() const { return open_; }
+    // How the page was left: true = the contestants were accepted (Done), false = backed out.
+    bool accepted() const { return accepted_; }
     bool player_joined(int player) const { return joined_[std::size_t(player & 1)]; }
 
     // 13x8 grid inside the centre glass panel: 100 characters + '?' RANDOM + 3 corner trim tiles.
@@ -134,6 +137,7 @@ public:
     bool input(int player, Action act, std::array<int, 2>& chr, std::array<int, 2>& style, unsigned long long ms) {
         if (act == Action::Done || act == Action::Back) {
             open_ = false;
+            accepted_ = act == Action::Done;
             return false;
         }
         const std::size_t p = std::size_t(player & 1);
@@ -188,7 +192,7 @@ public:
         case Action::Confirm: {
             if (on_random_[p]) { roll_random(); break; }
             const bool all_ready = locked_[0] && (!joined_[1] || locked_[1]);
-            if (all_ready) { open_ = false; break; }
+            if (all_ready) { open_ = false; accepted_ = true; break; }
             if (!locked_[p]) {
                 locked_[p] = true;
                 lock_ms_[p] = swap_ms_[p] = ms ? ms : 1;
@@ -229,6 +233,7 @@ public:
     }
 
 private:
+    friend class CompanionsSelect;   // shares the bubble word-wrap
     std::vector<std::uint32_t> canvas_;
     void put(int x, int y, std::uint32_t c) { if (x >= 0 && y >= 0 && x < kW && y < kH) canvas_[std::size_t(y) * kW + x] = c; }
     void rect(int x0, int y0, int x1, int y1, std::uint32_t c) {
@@ -583,6 +588,15 @@ private:
             const int tx = pl ? x + kCell - 8 : x - 1, ty = y + kCell - 6;
             rect(tx, ty, tx + 9, ty + 7, locked_[std::size_t(pl)] ? 0x1c8038u : pl ? 0x2a64e6u : 0xe62a2au);
             glyphs(tx + 1, ty + 1, pl, 0xffffffu);
+            if (locked_[std::size_t(pl)]) {   // locked in: a tick stays on the portrait
+                static constexpr const char* kTick[4] = {"....X", "...X.", "X.X..", ".X..."};
+                const int bx = pl ? x - 2 : x + kCell - 6, by = y - 2;
+                rect(bx - 1, by - 1, bx + 8, by + 7, 0x0a2c14u);
+                rect(bx, by, bx + 7, by + 6, 0x24b050u);
+                for (int j = 0; j < 4; ++j)
+                    for (int i = 0; i < 5; ++i)
+                        if (kTick[j][i] == 'X') put(bx + 1 + i, by + 1 + j, 0xffffffu);
+            }
         }
     }
 
@@ -775,6 +789,7 @@ private:
     }
 
     bool open_ = false;
+    bool accepted_ = false;
     int active_ = 0;
     std::array<bool, 2> joined_{true, false};
     std::array<bool, 2> locked_{}, on_random_{};

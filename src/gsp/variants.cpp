@@ -1266,9 +1266,14 @@ u32 Machine::variant_hook(u32 pc) {
             constexpr u8 kSubType[11] = {1, 2, 3, 4, 5, 6, 8, 9, 7, 10, 11};
             if (sub >= 0 && sub < 11) { c.a[14] = kSubType[sub]; return 0; }
         }
-        if (t == 0 || t == 5 || t == 7 || t > 11 || x.w(kGameState) == 0x30) return 0;   // extra man, keys and attract stay retail
+        if (t == 0 || t == 7 || t > 11 || x.w(kGameState) == 0x30) return 0;   // keys and attract stay retail
         const u64 h = mix64(frame_number * 0x100000001b3ull ^ (u64(c.a[0]) << 8) ^ (u64(c.a[10] & 0xffff) << 40) ^
                             (u64(c.a[11] & 0xffff) << 52) ^ c.cyc);
+        if (t == 5) {   // extra man: retail chance. HARD keeps 3 of 4 and INSANE 1 of 2; the rest roll a weapon pickup.
+            const DifficultyTuning& tune = difficulty_tuning(difficulty);
+            if (tune.extra_man_keep >= tune.extra_man_of ||
+                uniform(mix64(h ^ 0x5851f42d4c957f2dull), tune.extra_man_of) < tune.extra_man_keep) return 0;
+        }
         c.a[14] = pickup_type_roll(h);
         return 0;
     }
@@ -1289,7 +1294,8 @@ u32 Machine::variant_hook(u32 pc) {
         const u16 progress = variant_run_progress(season, circuit);
         if (variant_mode && s.run.progress && progress < s.run.progress) s.run = {};
         if (variant_mode) s.run.progress = progress;
-        const unsigned stage = season ? 3u : std::min(3u, std::min(circuit, 2u) + (boss ? 1u : 0u));
+        // INSANE rolls one tier stage richer (more Powerful and Ultra offers) from the first room.
+        const unsigned stage = season ? 3u : std::min(3u, std::min(circuit, 2u) + (boss ? 1u : 0u) + difficulty_tuning(difficulty).tier_shift);
         s.icon[k] = vid(variant_roll(id & 0x3f, variant_mode, boss, h, variant_mode ? &s.run : nullptr, stage));
         if (force_variant && variant_subtype(Variant(force_variant)) == int(id & 0x3f)) s.icon[k] = force_variant;   // test hook
         return 0;
@@ -1404,9 +1410,11 @@ u32 Machine::variant_hook(u32 pc) {
         case V::MortarBarrage: pct = 55; break;
         case V::QuakeShell: c.a[0] = 1u; return 0;   // 1 shell per meter bar x 6 bars = 6 Quake Shells
         default:
-            if (const VariantRecipe* r = recipe_of(vid(v)); r && r->pct) { pct = r->pct; break; }
-            return 0;
+            if (const VariantRecipe* r = recipe_of(vid(v)); r && r->pct) pct = r->pct;
+            break;
         }
+        pct = pct * int(difficulty_tuning(difficulty).ammo_pct) / 100;   // HARD: 90% of every special weapon's charges
+        if (pct == 100) return 0;
         const u32 shots = c.a[0] & 0xffffu;
         c.a[0] = std::max<u32>(1u, shots * u32(pct) / 100u);
         return 0;
@@ -1875,16 +1883,18 @@ u32 Machine::variant_hook(u32 pc) {
                 const bool coop = x.w(0x010ee600u) == 3;
                 const unsigned circuit = std::min<unsigned>(x.w(kCircuit), 2u);
                 const unsigned season = enhanced_season(*this);
-                const unsigned bots = insane_mode ? 0u : unsigned(std::clamp(companions.active_count_for_players(x.w(0x010ee600u)), 0, kMaxCompanions));
+                const unsigned bots = unsigned(std::clamp(companions.active_count_for_players(x.w(0x010ee600u)), 0, kMaxCompanions));
                 unsigned num, den;
                 if (circuit == 0) { num = coop ? 2u : 1u; den = coop ? 5u : 2u; }
                 else if (circuit == 1) { num = coop ? 1u : 4u; den = coop ? 3u : 9u; }
                 else if (otype == 0x0au) { num = coop ? 3u : 2u; den = coop ? 10u : 5u; }   // C3 Cobra
                 else { num = 1u; den = coop ? 4u : 3u; }                                  // C3 Final Mutoid
                 if (season) den = (den * (4u + season) + 2u) / 4u;
-                if (insane_mode) den *= 6u;                                               // +500% Insane base boss armour (no companion scaling)
-                if (bots)   den = (den * (20u + 3u * bots) + 10u) / 20u;   // Ruleset 20: +15% per AI companion
-                den = std::min<unsigned>(den, 240u);
+                // Ruleset 21: the difficulty's armour (NORMAL 115%, HARD 150%, INSANE 200%) and +15% per
+                // AI companion, applied exactly and then held to a u8 accumulator (denominator 240).
+                num *= 100u * 20u;
+                den *= difficulty_tuning(difficulty).boss_pct * (20u + 3u * bots);
+                if (den > 240u) { num = std::max<unsigned>(1u, unsigned((u64(num) * 240u + den / 2u) / den)); den = 240u; }
                 auto& acc = s.player[0].boss_armor;
                 const unsigned next = unsigned(acc) + num;
                 if (next >= den) acc = u8(next - den);

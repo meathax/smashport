@@ -1,5 +1,6 @@
 #include "stv/host/gpu_resident.hpp"
 #include "stv/host/aim_crosshair.hpp"
+#include "stv/host/video_filter.hpp"
 #include "stv/gsp/object_lifecycle.hpp"
 #ifdef _WIN32
 #include <windows.h>
@@ -157,7 +158,7 @@ struct ResidentEffects::Impl {
  // GPU time of the scene pass steers its internal resolution (CPU-side
  // paint time includes the GDI overlay and says nothing about the GPU).
  struct MenuTimer{ComPtr<ID3D11Query> dj,a,b;bool pending{};};
- std::array<MenuTimer,4> menuTimers;int menuTimerSlot{};float menuAuto{1},menuBudget{6};ComPtr<ID3D11Buffer> menuConstants;ComPtr<ID3D11BlendState> overlayBlend,fadeBlend;float fadeLevel{1};ComPtr<ID3D11Buffer> overlayConstants;float overlayAlpha{1};
+ std::array<MenuTimer,4> menuTimers;int menuTimerSlot{};float menuAuto{.25f},menuBudget{6};int menuUntimed{};ComPtr<ID3D11Buffer> menuConstants;ComPtr<ID3D11BlendState> overlayBlend,fadeBlend;float fadeLevel{1};ComPtr<ID3D11Buffer> overlayConstants;float overlayAlpha{1};
  ComPtr<ID3D11Texture2D> menuHdr;ComPtr<ID3D11RenderTargetView> menuRTV;ComPtr<ID3D11ShaderResourceView> menuSRV;int menuW{},menuH{};
  bool menuScene{},menuStatic{};float menuTime{},menuScale{1},menuCalm{};
  ComPtr<ID3D11Texture2D> menuPoster;ComPtr<ID3D11ShaderResourceView> menuPosterSRV;bool menuPosterTried{};float menuPosterAspect{16.f/9.f}; // static main-menu poster (3D booth off)
@@ -271,7 +272,10 @@ struct ResidentEffects::Impl {
  PFN_libra_preset_create presetCreate{};PFN_libra_preset_free presetFree{};
  PFN_libra_d3d11_filter_chain_create_deferred chainCreate{};
  PFN_libra_d3d11_filter_chain_free chainFree{};PFN_libra_d3d11_filter_chain_frame chainFrame{};
- PFN_libra_error_free errorFree{};
+ int shownFilter{},shownPath{};uint64_t chainFrames{}; // diagnostic: what the last game picture actually used
+ PFN_libra_error_free errorFree{};PFN_libra_error_write errorWrite{};PFN_libra_error_free_string errorFreeString{};
+ // librashader's own message (missing file, failing pass, compiler output) reaches the player log.
+ std::string libraFailure(const char* what,libra_error_t& e){std::string m=what;char* text=nullptr;if(errorWrite&&errorWrite(e,&text)==0&&text){m+=": ";m+=text;errorFreeString(&text);}errorFree(&e);if(m.size()>600)m.resize(600);return m;}
  struct Prepared {libra_d3d11_filter_chain_t chain{};ComPtr<ID3D11CommandList> commands;int mode{};std::string error;};
  libra_d3d11_filter_chain_t chain{};int requested{},active{};std::future<Prepared> preparing;
  ~Impl(){leaveExclusive();closeLatency();if(preparing.valid()){auto p=preparing.get();if(p.chain)chainFree(&p.chain);}if(chain)chainFree(&chain);destroyUI();}
@@ -1389,7 +1393,9 @@ struct ResidentEffects::Impl {
   const float overall=s.enhance?effect_level(s.combat_feedback):0;
   const float phase=motionLag>=0?std::clamp(1.f-motionLag,0.f,1.f):1.f;
   const auto mix=[&](float a,float b){return a+(b-a)*phase;};
-  Display d{float(sw),float(sh),float(w),float(h),testGfx?0u:unsigned(s.filter),testGfx?0.f:float(s.glow),testGfx?0.f:float(s.sharpen),testGfx?0.f:float(s.curvature),dx,dy};
+  // The picture filter always applies: native-grid graphics once forced mode 0
+  // here, which silently discarded every filter and the whole CRT shader chain.
+  Display d{float(sw),float(sh),float(w),float(h),unsigned(s.filter),testGfx?0.f:float(s.glow),testGfx?0.f:float(s.sharpen),testGfx?0.f:float(s.curvature),dx,dy};
   d.hitFlash=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.hit_flash,director.hit_flash)*overall*effect_level(s.hit_flash);
   d.vignette=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.vignette,director.vignette)*overall*effect_level(s.edge_effects);
   d.chromatic=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.chromatic_split,director.chromatic_split)*overall*effect_level(s.edge_effects);
@@ -1404,7 +1410,7 @@ struct ResidentEffects::Impl {
   d.padD1=testGfx?1.f:0.f;
   if(testGfx && combatPresentation){d.heroRect[0]=heroRects[0];d.heroRect[1]=heroRects[1];d.heroLight=heroLight;}
   d.padD2=(panActive || (dx*dx+dy*dy)>1e-5f)?1.f:0.f;
-  const bool moving=motionValid && (testGfx || s.filter<8) && allowMotion && motionLag>=0;
+  const bool moving=motionValid && s.filter<8 && allowMotion && motionLag>=0;
   d.pad[0]=moving?motionLag:0.f;d.pad[1]=moving?1.f:0.f;
   ctx->UpdateSubresource(displayConstants.Get(),0,nullptr,&d,0,0);auto cb=displayConstants.Get();ctx->PSSetConstantBuffers(1,1,&cb);
   DisplayFxGpu fx{};
@@ -1476,7 +1482,7 @@ struct ResidentEffects::Impl {
  void ensurePreset(int mode){
   if(mode<5){requested=mode;return;}
   if(!library){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);auto dll=std::filesystem::path(path).parent_path()/L"librashader_d3d11.dll";library=LoadLibraryW(dll.c_str());if(!library)throw std::runtime_error("librashader_d3d11.dll unavailable");
-   load(presetCreate,"libra_preset_create");load(presetFree,"libra_preset_free");load(chainCreate,"libra_d3d11_filter_chain_create_deferred");load(chainFree,"libra_d3d11_filter_chain_free");load(chainFrame,"libra_d3d11_filter_chain_frame");load(errorFree,"libra_error_free");}
+   load(presetCreate,"libra_preset_create");load(presetFree,"libra_preset_free");load(chainCreate,"libra_d3d11_filter_chain_create_deferred");load(chainFree,"libra_d3d11_filter_chain_free");load(chainFrame,"libra_d3d11_filter_chain_frame");load(errorFree,"libra_error_free");load(errorWrite,"libra_error_write");load(errorFreeString,"libra_error_free_string");}
   if(preparing.valid()&&preparing.wait_for(std::chrono::seconds(0))==std::future_status::ready){auto p=preparing.get();if(!p.error.empty()){failedPreset=p.mode;throw std::runtime_error(p.error);}if(chain)chainFree(&chain);ctx->ExecuteCommandList(p.commands.Get(),FALSE);chain=p.chain;active=p.mode;}
   // A missing or broken preset is not recompiled every frame; the Modern
   // GPU path stays in use until another picture mode is chosen.
@@ -1484,10 +1490,10 @@ struct ResidentEffects::Impl {
   failedPreset=-1;
   requested=mode;
   preparing=std::async(std::launch::async,[this,mode]{Prepared out;out.mode=mode;libra_shader_preset_t preset{};
-   try{wchar_t exe[32768];GetModuleFileNameW(nullptr,exe,32768);const char* names[]={"crt-guest-advanced.slangp","crt-royale.slangp","crt-lottes.slangp"};auto path=std::filesystem::path(exe).parent_path()/"shaders"/"crt"/names[mode-5];auto utf=path.u8string();
-    auto error=presetCreate(reinterpret_cast<const char*>(utf.c_str()),&preset);if(error){errorFree(&error);throw std::runtime_error("CRT preset parse failed");}
+   try{wchar_t exe[32768];GetModuleFileNameW(nullptr,exe,32768);if(mode>=kVideoFilterCount)throw std::runtime_error("Unknown CRT shader");auto path=std::filesystem::path(exe).parent_path()/"shaders"/"smash"/kCrtShaderPresets[mode-kFirstCrtShaderFilter].file;auto utf=path.u8string();
+    auto error=presetCreate(reinterpret_cast<const char*>(utf.c_str()),&preset);if(error)throw std::runtime_error(libraFailure("CRT preset parse failed",error));
     ComPtr<ID3D11DeviceContext> deferred;check(device->CreateDeferredContext(0,&deferred),"preset deferred context");
-    filter_chain_d3d11_opt_t options{};options.version=0;error=chainCreate(&preset,device.Get(),deferred.Get(),&options,&out.chain);if(error){errorFree(&error);throw std::runtime_error("D3D11 CRT compilation failed");}
+    filter_chain_d3d11_opt_t options{};options.version=0;error=chainCreate(&preset,device.Get(),deferred.Get(),&options,&out.chain);if(error)throw std::runtime_error(libraFailure("D3D11 CRT compilation failed",error));
     check(deferred->FinishCommandList(FALSE,&out.commands),"preset commands");
    }catch(const std::exception& e){out.error=e.what();if(preset)presetFree(&preset);if(out.chain)chainFree(&out.chain);}
    return out;});
@@ -1579,6 +1585,7 @@ struct ResidentEffects::Impl {
   else if(menuScene)drawMenuScene(width,height);
   else{
   const bool crtActive=s.filter>=5&&active==s.filter&&chain;
+  shownFilter=s.filter;shownPath=crtActive?1:s.filter>=4?2:0;
   const bool needPost=crtActive || (s.filter>=4 && !composedHdr && motionLag<0);
   const bool motionChanged=motionLag>=0 && (motionValid || composed.binGroups) && std::abs(motionLag-postLag)>=.004f;
   if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||motionChanged)){
@@ -1592,8 +1599,8 @@ struct ResidentEffects::Impl {
    const int fwW=baseW>0?baseW:w,fwH=baseH>0?baseH:h;
    if(fw!=fwW||fh!=fwH){unbind();texture(fwW,fwH,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,filteredTexture);check(device->CreateRenderTargetView(filteredTexture.Get(),nullptr,filteredRTV.ReleaseAndGetAddressOf()),"filtered RTV");check(device->CreateShaderResourceView(filteredTexture.Get(),nullptr,filteredSRV.ReleaseAndGetAddressOf()),"filtered SRV");fw=fwW;fh=fwH;chainPost=~uint64_t(0);}
    if(chainPost!=postSerial||chainMode!=s.filter||chainHandle!=static_cast<void*>(chain)){
-   libra_viewport_t viewport{0,0,unsigned(fw),unsigned(fh)};frame_d3d11_opt_t options{};options.version=0;options.frame_direction=1;options.total_subframes=options.current_subframe=1;auto e=chainFrame(&chain,ctx.Get(),size_t(frame),postSRV.Get(),filteredRTV.Get(),&viewport,nullptr,&options);if(e){errorFree(&e);throw std::runtime_error("D3D11 CRT frame failed");}
-   chainPost=postSerial;chainMode=s.filter;chainHandle=static_cast<void*>(chain);}
+   libra_viewport_t viewport{0,0,unsigned(fw),unsigned(fh)};frame_d3d11_opt_t options{};options.version=0;options.frame_direction=1;options.total_subframes=options.current_subframe=1;auto e=chainFrame(&chain,ctx.Get(),size_t(frame),postSRV.Get(),filteredRTV.Get(),&viewport,nullptr,&options);if(e)throw std::runtime_error(libraFailure("D3D11 CRT frame failed",e));
+   chainPost=postSerial;chainMode=s.filter;chainHandle=static_cast<void*>(chain);++chainFrames;}
    PcSettings final=s;final.filter=8;final.glow=final.sharpen=0;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
   else if(s.filter>=4 && !composedHdr && motionLag<0){PcSettings final=s;final.filter=9;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
   else if(s.filter>=4){PcSettings final=s;final.filter=4;quad(target.Get(),x,y,w,h,final,dx,dy,true,motionLag>=0,zoom,panActive);}
@@ -1741,9 +1748,14 @@ struct ResidentEffects::Impl {
    if(dj.Disjoint||!dj.Frequency||ctx->GetData(slot.a.Get(),&a,sizeof a,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK||
       ctx->GetData(slot.b.Get(),&b,sizeof b,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK||b<=a)continue;
    const float ms=float(double(b-a)*1000.0/double(dj.Frequency));
-   const float want=std::clamp(menuAuto*std::sqrt(menuBudget/std::max(ms,.1f)),.4f,1.f);
-   menuAuto+=(want-menuAuto)*(want<menuAuto?.35f:.08f);
+   const float want=std::clamp(menuAuto*std::sqrt(menuBudget/std::max(ms,.1f)),.25f,1.f);
+   menuAuto+=(want-menuAuto)*(want<menuAuto?.35f:.08f);menuUntimed=0;
   }
+  // The scene starts at a quarter of the output and grows from measured GPU
+  // time: a first frame at full resolution could exceed the 2 s driver
+  // watchdog on a slow GPU (device removed, black menu). Drivers that never
+  // report timestamps grow slowly instead of staying small.
+  if(++menuUntimed>30)menuAuto=std::min(1.f,menuAuto*1.03f);
   const float limit=std::min(1.f,1440.f/float(height))*std::min(menuScale,menuAuto);
   const int iw=std::max(64,int(width*limit)),ih=std::max(36,int(height*limit));
   if(iw!=menuW||ih!=menuH){unbind();ID3D11ShaderResourceView* none=nullptr;ctx->PSSetShaderResources(5,1,&none);
@@ -1908,7 +1920,7 @@ bool ResidentEffects::recover(bool dxr){
   next->chainCreate=impl_->chainCreate;
   next->chainFree=impl_->chainFree;
   next->chainFrame=impl_->chainFrame;
-  next->errorFree=impl_->errorFree;
+  next->errorFree=impl_->errorFree;next->errorWrite=impl_->errorWrite;next->errorFreeString=impl_->errorFreeString;
  }
  impl_=std::move(next);
  return dxr?prepare_dxr():prepare();
@@ -1928,6 +1940,7 @@ void ResidentEffects::set_exclusive_fullscreen(bool on){if(!impl_)return;impl_->
  const bool wantLatency=impl_->presentPacing&&!on;
  if(impl_->swap&&impl_->chainLatency!=wantLatency)impl_->releaseChain();}
 bool ResidentEffects::exclusive_fullscreen() const{return impl_&&impl_->inExclusive;}
+std::string ResidentEffects::picture_filter_json() const{if(!impl_)return "{}";char t[200];std::snprintf(t,sizeof t,"{\"selected\": %d, \"shader_active\": %d, \"shader_failed\": %d, \"compiling\": %s, \"shown\": \"%s\", \"shader_frames\": %llu}",impl_->shownFilter,impl_->active,impl_->failedPreset,impl_->preparing.valid()?"true":"false",impl_->shownPath==1?"crt_shader":impl_->shownPath==2?"modern":"plain",(unsigned long long)impl_->chainFrames);return t;}
 std::string ResidentEffects::exclusive_json() const{if(!impl_)return "{}";char t[200];std::snprintf(t,sizeof t,"{\"wanted\": %s, \"active\": %s, \"requests\": %llu, \"entries\": %llu, \"error\": \"%08lx\"}",impl_->wantExclusive?"true":"false",impl_->inExclusive?"true":"false",(unsigned long long)impl_->exclusiveRequests,(unsigned long long)impl_->exclusiveEntries,(unsigned long)impl_->exclusiveError);return t;}
 uint64_t ResidentEffects::present_retries() const{return impl_?impl_->presentRetries:0;}
 bool ResidentEffects::present_tearing() const{return impl_&&impl_->useTearing;}

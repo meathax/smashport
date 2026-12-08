@@ -108,12 +108,16 @@ public:
         return true;
     }
 
-    // ---- AI companions & Insane Mode: the roster in force for the frame about to be played (all zero: none).
-    // The owner gives it to its machine before every frame; snapshots carry the companions' state.
-    const ReplayProof::Roster& roster() const { return roster_; }
-    const ReplayProof::InsaneRoster& insane_roster() const { return insane_roster_; }
-    bool has_companions() const { return !proof_.companions.empty(); }
-    bool is_insane() const { return insane_active_; }
+    // ---- Game setup: the difficulty and AI companion roster in force for the frame about to be
+    // played (NORMAL, all zero: none). The owner gives it to its machine before every frame;
+    // snapshots carry the companions' state.
+    const ReplayProof::SetupEvent& setup() const { return setup_; }
+    const ReplayProof::Roster& roster() const { return setup_.roster; }
+    std::uint8_t difficulty() const { return setup_.difficulty; }
+    bool has_companions() const {
+        for (const auto& e : proof_.setup) if (e.companions()) return true;
+        return false;
+    }
 
     // ---- Seeking: the owner restores its nearest earlier snapshot (seek_to), names the frame
     // count to land on, then plays unseen frames in small slices until frame() reaches it.
@@ -183,7 +187,12 @@ public:
     }
     const Info& info() const { return info_; }
     const ReplayProof::Decoded& proof() const { return proof_; }
-    int character(int p) const { return proof_.meta.character[std::size_t(p & 1)]; }
+    int character(int p) const {
+        const int c = proof_.meta.character[std::size_t(p & 1)];
+        if (c > 0) return c;
+        if ((p & 1) == 0 && proof_.meta.outfit[0] == 0 && info_.character > 0) return info_.character;
+        return c;
+    }
     int outfit(int p) const { return proof_.meta.outfit[std::size_t(p & 1)]; }
     const ReplayProof::Segment& last_input() const { return last_input_; }
     bool p2_active_seen() const { return p2_seen_; }
@@ -202,12 +211,7 @@ public:
     bool next(ReplayProof::Segment& out) {
         while (seg_ < proof_.segments.size() && used_ >= proof_.segments[seg_].frames) { ++seg_; used_ = 0; }
         if (!active_ || seg_ >= proof_.segments.size()) { finished_ = active_; return false; }
-        while (event_ < proof_.companions.size() && proof_.companions[event_].frame <= frame_)
-            roster_ = proof_.companions[event_++].roster;
-        while (insane_event_ < proof_.insane_events.size() && proof_.insane_events[insane_event_].frame <= frame_) {
-            insane_roster_ = proof_.insane_events[insane_event_++].roster;
-            insane_active_ = true;
-        }
+        while (event_ < proof_.setup.size() && proof_.setup[event_].frame <= frame_) setup_ = proof_.setup[event_++];
         out = proof_.segments[seg_];
         last_input_ = out;
         if (out.p2 != 0) p2_seen_ = true;
@@ -299,17 +303,9 @@ private:
     }
     // Roster and room for a playhead placed at `frame` (the next frame to play).
     void place(std::uint64_t frame) {
-        roster_ = {};
+        setup_ = {};
         event_ = 0;
-        while (event_ < proof_.companions.size() && proof_.companions[event_].frame < frame)
-            roster_ = proof_.companions[event_++].roster;
-        insane_roster_ = {};
-        insane_event_ = 0;
-        insane_active_ = false;
-        while (insane_event_ < proof_.insane_events.size() && proof_.insane_events[insane_event_].frame < frame) {
-            insane_roster_ = proof_.insane_events[insane_event_++].roster;
-            insane_active_ = true;
-        }
+        while (event_ < proof_.setup.size() && proof_.setup[event_].frame < frame) setup_ = proof_.setup[event_++];
         room_ = -1;
         for (const auto& c : chapters_)
             if (c.frame <= frame) room_ = c.circuit * 64 + c.wave;
@@ -323,11 +319,8 @@ private:
     bool active_ = false, finished_ = false, menu_open_ = false;
     int menu_sel_ = 0, speed_idx_ = 1;
     int slow_phase_ = 0;
-    std::size_t event_ = 0;            // next companion roster event
-    ReplayProof::Roster roster_{};
-    std::size_t insane_event_ = 0;     // next Insane Mode event
-    ReplayProof::InsaneRoster insane_roster_{};
-    bool insane_active_ = false;
+    std::size_t event_ = 0;            // next setup event
+    ReplayProof::SetupEvent setup_{};  // setup in force
     std::vector<Chapter> chapters_;
     int room_ = -1;
     bool seeking_ = false, seek_room_ = false;

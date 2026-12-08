@@ -4,12 +4,33 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <string>
 #include <vector>
 
 namespace stv::host {
 enum class VideoFilterMode { Nearest, Linear, Sharp, CRT, Modern, Guest, Royale, Lottes };
+// Picture modes from Guest upward are upstream libretro Slang presets run by
+// librashader. Each row is one menu choice: its file lives in shaders/smash/
+// and wraps the unmodified upstream preset with curvature, rounded corners,
+// borders and vignette switched off (flat tube). Saved settings store the
+// index, so append new rows at the end.
+struct CrtShaderPreset { const char* name; const char* file; const char* hint; };
+inline constexpr CrtShaderPreset kCrtShaderPresets[] = {
+    {"CRT Guest Advanced", "guest.slangp", "RICH ARCADE TUBE"},
+    {"CRT Royale", "royale.slangp", "FINE PHOSPHOR MASK"},
+    {"CRT Lottes", "lottes.slangp", "FAST CLASSIC"},
+    {"CRT Hyllian", "hyllian.slangp", "SHARP TRINITRON"},
+    {"CRT Easymode Halation", "easymode-halation.slangp", "BRIGHT WITH SOFT GLOW"},
+    {"CRT Beans", "beans.slangp", "FINE MASK, WIDE GLOW"},
+    {"CRT Cyclon", "cyclon.slangp", "ARCADE SLOT MASK"},
+    {"CRT Yah", "yah.slangp", "CLEAN MODERN TUBE"},
+    {"ZFast CRT", "zfast.slangp", "LIGHT, FOR SLOWER GPUS"},
+};
+inline constexpr int kFirstCrtShaderFilter = 5;
+inline constexpr int kVideoFilterCount = kFirstCrtShaderFilter + int(std::size(kCrtShaderPresets));
 const char* video_filter_name(VideoFilterMode mode) noexcept;
+const char* video_filter_hint(VideoFilterMode mode) noexcept; // one short menu line, upper case
 
 // The caller supplies its aspect-correct destination rectangle. This class never
 // changes game geometry, timing, palette or source pixels. Pixels are 0xAARRGGBB;

@@ -5,6 +5,7 @@
 // bounded parser and atomic replacement; only local PC preferences are saved.
 // Full upstream notice: third_party/tmnt-port/LICENSE.
 #include "stv/host/pc_settings.hpp"
+#include "stv/host/video_filter.hpp"
 #include <charconv>
 #include <fstream>
 #include <iterator>
@@ -39,7 +40,7 @@ std::string pc_player_name(std::string_view text) {
 namespace {
 bool valid(const PcSettings& s) {
     return s.run_ahead >= 0 && s.run_ahead <= 3 && s.window_scale >= 0 && s.window_scale <= 6 && s.scaling >= 0 && s.scaling <= 2 &&
-           s.filter >= 0 && s.filter <= 7 && s.glow >= 0 && s.glow <= 3 && s.sharpen >= 0 && s.sharpen <= 3 && s.curvature >= 0 && s.curvature <= 3 &&
+           s.filter >= 0 && s.filter < kVideoFilterCount && s.glow >= 0 && s.glow <= 3 && s.sharpen >= 0 && s.sharpen <= 3 && s.curvature >= 0 && s.curvature <= 3 &&
            s.room_cinema >= 0 && s.room_cinema <= 3 &&
            s.atmosphere >= 0 && s.atmosphere <= 3 && s.sprite_rim >= 0 && s.sprite_rim <= 3 &&
            s.contact_shadows >= 0 && s.contact_shadows <= 3 && s.wet_materials >= 0 && s.wet_materials <= 3 &&
@@ -56,6 +57,7 @@ bool valid(const PcSettings& s) {
            s.post_room_grade >= 0 && s.post_room_grade <= 3 &&
            s.volume >= 0 && s.volume <= 100 && s.reverb >= 0 && s.reverb <= 2 &&
            s.announcer >= 0 && s.announcer <= 3 && s.prompt_style >= 0 && s.prompt_style <= 3 &&
+           s.difficulty >= 0 && s.difficulty <= 2 &&
            s.outfit[0] >= 0 && s.outfit[0] <= 15 && s.outfit[1] >= 0 && s.outfit[1] <= 15 &&
            s.character[0] >= 0 && s.character[0] <= 255 && s.character[1] >= 0 && s.character[1] <= 255 &&
            [&] {
@@ -191,6 +193,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
              key == "prize_bursts" ? candidate.prize_bursts : candidate.instant_replay) = n != 0;
         }
         else if (key == "announcer") { if (n < 0 || n > 3) return invalid(); candidate.announcer = n; }
+        else if (key == "difficulty") { if (n < 0 || n > 2) return invalid(); candidate.difficulty = n; }
         else if (key == "item_names") { if (n != 0 && n != 1) return invalid(); candidate.item_names = n != 0; }
         else if (key == "outfit_p1" || key == "outfit_p2") { if (n < 0 || n > 15) return invalid(); candidate.outfit[key == "outfit_p2"] = n; }
         else if (key == "button_prompts") { if (n < 0 || n > 3) return invalid(); candidate.prompt_style = n; }

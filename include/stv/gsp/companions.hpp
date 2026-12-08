@@ -13,8 +13,8 @@ namespace stv::gsp {
 
 struct Machine;
 
-inline constexpr int kMaxMenuCompanions = 2; // up to 2 user-selected AI bodyguards (Companions menu, ranked replays, online)
-inline constexpr int kMaxCompanions = 4;     // up to 4 runtime AI companions (Insane Mode deploys 4 random companions)
+inline constexpr int kMaxCompanions = 4;     // up to 4 AI companions fight at once
+inline constexpr int kMaxMenuCompanions = kMaxCompanions; // all four are the player's choice (game setup, ranked replays, online)
 inline constexpr int kCompanionCharacterCount = 100; // 0 = The Contestant, 1..99 = kPack[0..98]
 
 // Palette bank assignments inside Machine::pens (4096 entries = 64 banks of 64 pens).
@@ -207,11 +207,16 @@ void companions_apply_roster(Machine& m, const CompanionSlotConfig (&cfg)[kMaxCo
 bool companions_in_play(const Machine& m);
 // Whether AI companions fought in the game being played, by the retail game-start rule the
 // kill counter uses: a new game (intro after attract) starts clean, a continue does not. The
-// player and the replay verifier both run this once after every frame, so a score is ranked
-// on the COMPANIONS board by both or by neither.
+// player and the replay verifier both run this once after every frame, so both give a score
+// the same tag.
+// It also keeps what the leaderboard row shows for that game: the most companions that fought
+// at once and the lowest difficulty in force while it was played (a run cannot claim a harder
+// difficulty than every frame of it had).
 struct CompanionRunWatch {
     bool used = false;     // companions fought since this game began
     bool active = false;   // a game is in progress
+    u8 count = 0;          // most AI companions fighting at once in this game (0-4)
+    u8 difficulty = 0;     // lowest Machine::difficulty since this game began
     void frame(const Machine& m);
 };
 void companions_install_fx_palette(Machine& m);

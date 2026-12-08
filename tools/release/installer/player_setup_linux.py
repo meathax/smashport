@@ -34,6 +34,7 @@ HOST_CXX_SOURCES = [
     "src/snd/hifi.cpp",
     "src/snd/voices.cpp",
     "src/game/cosched.cpp",
+    "src/host/audio_fx.cpp",
     "src/host/sdl_main.cpp",
     "third_party/ymfm/ymfm_opm.cpp",
 ]
@@ -102,7 +103,18 @@ def parallel_map(function, items, workers):
 BUNDLED_SDL = KIT / "third_party/SDL3-linux-x64"
 
 # Packages for a compiler toolchain, by /etc/os-release ID or ID_LIKE.
+STEAMOS_HINT = (
+    "SteamOS (Steam Deck) has no compiler on its read-only system. In Desktop Mode, open Konsole in "
+    "this folder and build once inside a distrobox container:\n"
+    "  distrobox create --yes --name smashtv --image debian:12\n"
+    "  distrobox enter smashtv -- sudo apt-get update\n"
+    "  distrobox enter smashtv -- sudo apt-get install -y g++ python3\n"
+    "  distrobox enter smashtv -- ./SmashTV --prepare --rom=/path/to/smashtv.zip "
+    "--data=\"$HOME/.local/share/SmashTV\"\n"
+    "Then start ./SmashTV normally (add it to Steam as a Non-Steam Game for Gaming Mode)."
+)
 TOOLCHAIN_HINTS = {
+    "steamos": STEAMOS_HINT,
     "debian": "sudo apt install g++ python3",
     "ubuntu": "sudo apt install g++ python3",
     "fedora": "sudo dnf install gcc-c++ python3",
@@ -367,7 +379,14 @@ def compile_player(rom, work, log_file):
 
     print("progress 0.85 Linking the private native player", flush=True)
     exe = work / "SmashTV"
-    run_logged([cxx, *[str(o) for o in objects], *sdl_libs, "-lpthread", "-o", str(exe)])
+    link = [cxx, *[str(o) for o in objects], *sdl_libs, "-lpthread", "-o", str(exe)]
+    try:
+        # Prefer a self-contained C++ runtime: the player then survives distro
+        # upgrades and runs on the host when built in a container (SteamOS).
+        run_logged([*link, "-static-libstdc++", "-static-libgcc"])
+    except RuntimeError:
+        log_file.write("Static C++ runtime unavailable; linking the shared one.\n")
+        run_logged(link)
     os.chmod(exe, 0o755)
     for runtime in sdl_runtime:
         shutil.copyfile(runtime, work / runtime.name)

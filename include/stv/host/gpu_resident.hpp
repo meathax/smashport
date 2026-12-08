@@ -92,6 +92,7 @@ public:
  // Unlocked frame rate: request DXGI exclusive fullscreen (applied on the next draw).
  void set_exclusive_fullscreen(bool on);
  bool exclusive_fullscreen() const;
+ std::string picture_filter_json() const; // diagnostic: selected picture mode, CRT shader state and what was shown
  std::string exclusive_json() const; // diagnostic: exclusive fullscreen requests/entries/last error
  uint64_t present_retries() const; // nonblocking Presents refused as still drawing (benchmark diagnostic)
  bool present_tearing() const;

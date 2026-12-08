@@ -201,12 +201,12 @@
       "role": "Galaga smart-bomb kill award, CALLA SCRADD2 (GAL.ASM:1053). Live Widescreen with BOSSON clear: pay two fifths (co-op one third) of the BCD amount in A1 before the call; every kill extends the chain (weapons-pass ordinary populations are about 2.5x retail). Boss rooms and Classic retain retail."
     },
     {
-      "pc": "0xffe187b0",
+      "pc": "0xffe18830",
       "instruction": "MOVI {L1},A0",
       "operands": [["IMM", null, 17686256], ["R", "A0", null]],
       "policy": "wave_start_skill",
       "source": "ROBO.ASM:1250",
-      "role": "ROBO GOTIT after the wave info copy into WAVE_RAM. Live Widescreen (Ruleset 14): co-op (STATUS 3) scales ordinary counts x1.45 and tanks/Mr. Shrapnel x1.25; each encore season adds +20% (robots unlocked to 0x7fff); records room start frame, lives and weighted budget for the room-clear par bonus. Classic retains retail."
+      "role": "ROBO GOTIT after the wave info copy into WAVE_RAM (third MOVI WAVE_RAM,A0, before the on-screen pass; the rule sat on the pre-copy MOVI at 0xffe187b0 until 8 December 2026, where the table was still clear and no count was scaled). Live Widescreen (Ruleset 14): co-op (STATUS 3) scales ordinary counts x1.45 and tanks/Mr. Shrapnel x1.25; each encore season adds +20% (robots unlocked to 0x7fff); records room start frame, lives and weighted budget for the room-clear par bonus. Classic retains retail."
     },
     {
       "pc": "0xffec2600",

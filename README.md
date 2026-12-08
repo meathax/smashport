@@ -16,6 +16,7 @@ An enhanced native PC port of the Smash T.V. arcade game: play the arcade-exact 
 | ![Live TV-studio main menu on a wall of monitors](screenshots/main-menu.jpg) | ![The monitor wall turning into giant eyes behind the menu](screenshots/menu-wall.jpg) |
 | ![Widescreen 16:9 arena with the spread gun](screenshots/widescreen.jpg) | ![Arena floor soaked in persistent blood and gibs](screenshots/gore.jpg) |
 | ![Tank fight in a blood-covered widescreen arena](screenshots/gore-tank.jpg) | ![Global online leaderboard](screenshots/leaderboard.jpg) |
+| ![Companion select: four bodyguard slots with signature weapons and catchphrases, framed by the 100-character roster](screenshots/companion-select.jpg) | ![Ready to start? prompt over the companion squad](screenshots/companion-start.jpg) |
 
 > [!IMPORTANT]
 > Bring your own **Smash T.V. retail L8 arcade ROM set**. Setup builds the native player on your PC from your ROMs. No game data is included with this release — no ROMs, game art, audio or prebuilt game executable — so you must provide your own legally obtained copy.

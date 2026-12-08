@@ -23,6 +23,8 @@ constexpr char kTurretTag[4] = {'T', 'U', 'R', '1'};
 constexpr char kCompanionTag[4] = {'C', 'M', 'P', '1'};
 // Optional enhanced trailer: Widescreen combat wave director (CombatWaveState, non-empty only).
 constexpr char kCombatWaveTag[4] = {'C', 'W', 'V', '1'};
+// Widescreen difficulty above NORMAL (one byte). NORMAL writes nothing: its snapshots keep the previous layout.
+constexpr char kDifficultyTag[4] = {'D', 'I', 'F', '1'};
 static_assert(std::is_trivially_copyable_v<VariantState>);
 static_assert(std::is_trivially_copyable_v<TurretState>);
 static_assert(std::is_trivially_copyable_v<CompanionState>);
@@ -140,6 +142,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         if (!turrets.empty()) { sz.raw(kTurretTag, sizeof kTurretTag); sz.pod(turrets); }
         if (!companions.empty()) { sz.raw(kCompanionTag, sizeof kCompanionTag); sz.pod(companions); }
         if (!combat_wave.empty()) { sz.raw(kCombatWaveTag, sizeof kCombatWaveTag); sz.pod(combat_wave); }
+        if (difficulty) { sz.raw(kDifficultyTag, sizeof kDifficultyTag); sz.pod(difficulty); }
     }
     out.reserve(sz.n);
     Out o{out};
@@ -155,6 +158,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         if (!turrets.empty()) { o.raw(kTurretTag, sizeof kTurretTag); o.pod(turrets); }
         if (!companions.empty()) { o.raw(kCompanionTag, sizeof kCompanionTag); o.pod(companions); }
         if (!combat_wave.empty()) { o.raw(kCombatWaveTag, sizeof kCombatWaveTag); o.pod(combat_wave); }
+        if (difficulty) { o.raw(kDifficultyTag, sizeof kDifficultyTag); o.pod(difficulty); }
     }
 }
 
@@ -233,6 +237,13 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 chk.at += sizeof kCombatWaveTag;
                 chk.skip(sizeof(combat_wave));
             }
+            if (chk.ok && in.size() - chk.at >= sizeof kDifficultyTag + sizeof(difficulty) &&
+                std::memcmp(in.data() + chk.at, kDifficultyTag, sizeof kDifficultyTag) == 0) {
+                chk.at += sizeof kDifficultyTag;
+                u8 level = 0;
+                chk.pod(level);
+                if (level == 0 || level >= kDifficultyCount) return false;
+            }
             if (chk.ok && in.size() - chk.at == 24) chk.at += 24;
         }
         if (!chk.ok || chk.at != in.size()) return false;
@@ -251,6 +262,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         turrets = kNoTurrets;
         companions = kNoCompanions;
         combat_wave = kNoCombatWave;
+        difficulty = 0;
         if (enhanced && i.at < in.size()) {
             i.pod(aim_inputs); i.pod(shot_aim);
             if (i.at < in.size()) i.pod(shot_muzzles);
@@ -279,6 +291,11 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 std::memcmp(in.data() + i.at, kCombatWaveTag, sizeof kCombatWaveTag) == 0) {
                 i.at += sizeof kCombatWaveTag;
                 i.pod(combat_wave);
+            }
+            if (i.ok && in.size() - i.at >= sizeof kDifficultyTag + sizeof(difficulty) &&
+                std::memcmp(in.data() + i.at, kDifficultyTag, sizeof kDifficultyTag) == 0) {
+                i.at += sizeof kDifficultyTag;
+                i.pod(difficulty);
             }
         }
         ++palette_epoch;
@@ -330,6 +347,12 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.at += sizeof kCombatWaveTag;
                 i.pod(staged.combat_wave);
             }
+            if (i.ok && in.size() - i.at >= sizeof kDifficultyTag + sizeof staged.difficulty &&
+                std::memcmp(in.data() + i.at, kDifficultyTag, sizeof kDifficultyTag) == 0) {
+                i.at += sizeof kDifficultyTag;
+                i.pod(staged.difficulty);
+                if (i.ok && (staged.difficulty == 0 || staged.difficulty >= kDifficultyCount)) return false;
+            }
             // Older widescreen snapshots appended two 12-byte movement records.
             if (i.ok && in.size() - i.at == 24) i.at += 24;
         }
@@ -364,6 +387,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         turrets=staged.turrets;
         companions=staged.companions;
         combat_wave=staged.combat_wave;
+        difficulty=staged.difficulty;
         ++palette_epoch;
         sprite_coverage.swap(staged.sprite_coverage);
         display_queue_coverage.swap(staged.display_queue_coverage);

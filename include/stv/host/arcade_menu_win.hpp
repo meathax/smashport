@@ -160,15 +160,12 @@ inline ArcadeTitleLayout arcade_title_layout(int client_width, int client_height
 struct MainMenuEntry { const char* label; BoardIcon icon; const char* pitch; };
 // Selection 0 is the game-mode card; rows 1..kMainMenuRows are the entries below.
 // QUICK JOIN is greyed and skipped while no joinable public game is detected.
-inline constexpr int kMainMenuRows = 12;
-inline constexpr int kRowStart = 1, kRowInsane = 2, kRowCharacter = 3, kRowCompanions = 4, kRowMultiplayer = 5,
-                     kQuickJoinRow = 6, kRowOptions = 7, kRowLeaderboards = 8, kRowAchievements = 9,
-                     kRowCompendium = 10, kRowEncyclopedia = 11, kRowExit = 12;
+// PLAY walks through the game setup (difficulty, contestants, AI companions) before the game starts.
+inline constexpr int kMainMenuRows = 9;
+inline constexpr int kRowStart = 1, kRowMultiplayer = 2, kQuickJoinRow = 3, kRowOptions = 4, kRowLeaderboards = 5,
+                     kRowAchievements = 6, kRowCompendium = 7, kRowEncyclopedia = 8, kRowExit = 9;
 inline constexpr MainMenuEntry kMainMenu[kMainMenuRows] = {
-    {"START", BoardIcon::Play, "STEP INTO THE ARENA"},
-    {"INSANE MODE", BoardIcon::Toxic, "DANGER! 500% HORDES + 4 RANDOM COMPANIONS"},
-    {"CHARACTER", BoardIcon::Head, "PICK YOUR CONTESTANT AND STYLE"},
-    {"COMPANIONS", BoardIcon::Companions, "UP TO 2 AI BODYGUARDS (LOCAL WIDESCREEN)"},
+    {"PLAY", BoardIcon::Play, "PICK YOUR DIFFICULTY, CONTESTANT AND COMPANIONS"},
     {"MULTIPLAYER", BoardIcon::People, "ONLINE ROOMS, LAN AND LOCAL CO-OP"},
     {"QUICK JOIN", BoardIcon::Antenna, "JOIN THE FASTEST OPEN GAME NOW"},
     {"OPTIONS", BoardIcon::Gear, "GAME, VIDEO, AUDIO AND CONTROLS"},
@@ -182,7 +179,7 @@ inline constexpr MainMenuEntry kMainMenu[kMainMenuRows] = {
 // face (dark board, or the translucent glass key over the live arena).
 inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int w, int h, int selection, bool enhanced,
                            unsigned long long ms, COLORREF paper, const char* title, bool pitch_line,
-                           bool quick_join = false, int active_companions = 0) {
+                           bool quick_join = false) {
     auto fill = [&](int l, int t, int r, int b, COLORREF c) {
         RECT box{l, t, r, b}; SetDCBrushColor(dc, c); FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
@@ -254,39 +251,18 @@ inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int
         const int t = first + i * row;
         const bool live = i + 1 != kQuickJoinRow || quick_join;
         const bool on = selection == i + 1;
-        const bool insane = i + 1 == kRowInsane;
         const COLORREF plate = on ? (blink ? hot : red) : paper;
         // A joinable online game turns QUICK JOIN into a live studio feed: a
         // glowing plate, flashing edge and an ON AIR pill so nobody misses it.
         const bool feed = i + 1 == kQuickJoinRow && quick_join;
         const bool lit = ((ms / 400) & 1) == 0;
-        const COLORREF insane_plate = on
-            ? (blink ? RGB(224, 20, 22) : RGB(178, 14, 18))
-            : (lit ? RGB(142, 14, 18) : RGB(118, 12, 16));
-        const COLORREF row_plate = insane ? insane_plate : (!on && feed ? RGB(70, 12, 14) : plate);
-        if (insane) {
-            // Whole selection box is RED — unmistakable danger highlight even when unselected.
-            fill(x + unit, t, x + w - unit, t + row - unit, row_plate);
-            const COLORREF rim = on ? (blink ? RGB(255, 232, 64) : RGB(255, 86, 60)) : RGB(228, 34, 34);
-            fill(x + unit, t, x + w - unit, t + unit, rim);
-            fill(x + unit, t + row - 2 * unit, x + w - unit, t + row - unit, rim);
-            fill(x + unit, t, x + 4 * unit, t + row - unit, on ? RGB(255, 232, 64) : (lit ? RGB(255, 64, 48) : RGB(210, 24, 24)));
-        } else if (on || feed) {
+        const COLORREF row_plate = !on && feed ? RGB(70, 12, 14) : plate;
+        if (on || feed) {
             fill(x + unit, t, x + w - unit, t + row - unit, row_plate);
             fill(x + unit, t, x + 4 * unit, t + row - unit, feed && !on && !lit ? RGB(228, 32, 30) : gold);
         }
         int label_right = x + w - pad;
-        if (insane) {
-            const int a = std::max(3, row / 6), ph = row * 56 / 100, pw = ph * 3;
-            const int pr = x + w - pad - (on ? 2 * a + pad / 2 : 0), pl = pr - pw, pt = t + (row - unit - ph) / 2;
-            const COLORREF pill = on && blink ? RGB(255, 220, 40) : RGB(78, 6, 10);
-            const COLORREF brim = on || lit ? RGB(255, 228, 56) : RGB(230, 52, 44);
-            fill(pl - unit, pt - unit, pr + unit, pt + ph + unit, brim);
-            fill(pl, pt, pr, pt + ph, pill);
-            font.draw(dc, {pl + ph / 5, pt + ph / 5, pr - ph / 5, pt + ph * 4 / 5}, "DANGER", false,
-                      on && blink ? RGB(24, 4, 6) : RGB(255, 228, 72), pill, DT_CENTER);
-            label_right = pl - pad / 2;
-        } else if (feed) {
+        if (feed) {
             const int a = std::max(3, row / 6), ph = row * 58 / 100, pw = ph * 3;
             const int pr = x + w - pad - (on ? 2 * a + pad / 2 : 0), pl = pr - pw, pt = t + (row - unit - ph) / 2;
             const COLORREF pill = lit ? RGB(228, 32, 30) : RGB(84, 14, 16);
@@ -297,22 +273,10 @@ inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int
             font.draw(dc, {pl + ph / 4 + dot + ph / 5, pt + ph / 5, pr - ph / 5, pt + ph * 4 / 5}, "ON AIR", true,
                       lit ? RGB(255, 244, 220) : RGB(160, 70, 66), pill, DT_CENTER);
             label_right = pl - pad / 2;
-        } else if (i + 1 == kRowCompanions && active_companions > 0) {
-            const int a = std::max(3, row / 6), ph = row * 58 / 100, pw = ph * 3;
-            const int pr = x + w - pad - (on ? 2 * a + pad / 2 : 0), pl = pr - pw, pt = t + (row - unit - ph) / 2;
-            const COLORREF pill = enhanced ? RGB(22, 92, 54) : RGB(68, 56, 32);
-            const COLORREF rim = enhanced ? RGB(92, 238, 136) : RGB(180, 150, 80);
-            fill(pl - unit, pt - unit, pr + unit, pt + ph + unit, rim);
-            fill(pl, pt, pr, pt + ph, pill);
-            const std::string tag = enhanced ? (std::to_string(active_companions) + "/2 ON") : "16:9";
-            font.draw(dc, {pl + ph / 5, pt + ph / 5, pr - ph / 5, pt + ph * 4 / 5}, tag, false,
-                      enhanced ? RGB(230, 255, 236) : RGB(220, 200, 140), pill, DT_CENTER);
-            label_right = pl - pad / 2;
         }
-        const COLORREF icon_ink = insane ? RGB(176, 255, 44) : (on || feed ? gold : live ? steel : dim);
-        const COLORREF icon_hi  = insane ? RGB(255, 248, 96) : (on || feed ? RGB(255, 240, 180) : live ? cyan : dim);
-        const COLORREF text_ink = insane ? (on ? RGB(255, 246, 120) : RGB(255, 232, 224))
-                                         : (on || feed ? gold : live ? white : dim);
+        const COLORREF icon_ink = on || feed ? gold : live ? steel : dim;
+        const COLORREF icon_hi  = on || feed ? RGB(255, 240, 180) : live ? cyan : dim;
+        const COLORREF text_ink = on || feed ? gold : live ? white : dim;
         draw_board_icon(dc, kMainMenu[i].icon, x + pad, t + (row - unit - isz) / 2, isz, icon_ink, icon_hi);
         const int lt = t + (row - unit - lab_h) / 2;
         font.draw(dc, {label_l, lt, label_right, lt + lab_h}, kMainMenu[i].label, true, text_ink, row_plate);
@@ -332,14 +296,14 @@ inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int
 }
 
 inline void arcade_title_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& font,int selection,bool enhanced,unsigned long long ms=0,
-                                  bool quick_join=false,int active_companions=0) {
+                                  bool quick_join=false) {
     const auto layout=arcade_title_layout(cw,ch);
     const int x=layout.controls.left,w=layout.controls.right-layout.controls.left;
     const int h=layout.controls.bottom-layout.controls.top,y=layout.controls.top;
     const int unit=std::max(1,h/130);
     RECT shadow{x+3*unit,y+3*unit,x+w+3*unit,y+h+3*unit};
     SetDCBrushColor(dc,RGB(4,8,12));FillRect(dc,&shadow,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    main_menu_body(dc,font,x,y,w,h,selection,enhanced,ms,RGB(9,21,30),"MAIN MENU",true,quick_join,active_companions);
+    main_menu_body(dc,font,x,y,w,h,selection,enhanced,ms,RGB(9,21,30),"MAIN MENU",true,quick_join);
 }
 
 // GPU live-arena main menu. RGB(255,0,255) is a transparent overlay key and
@@ -358,7 +322,7 @@ inline RECT arcade_scene_panel(int cw,int ch) {
     return {margin,top,margin+w,top+h};
 }
 inline void arcade_scene_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& font,int selection,bool enhanced,
-                                  unsigned long long ms,bool quick_join=false,int active_companions=0) {
+                                  unsigned long long ms,bool quick_join=false) {
     const RECT panel=arcade_scene_panel(cw,ch);
     const int x=panel.left,y=panel.top,w=panel.right-panel.left,h=panel.bottom-panel.top;
     auto fill=[&](int l,int t,int r,int b,COLORREF c) {
@@ -373,7 +337,7 @@ inline void arcade_scene_controls(HDC dc,int cw,int ch,const ArcadeMenuFont& fon
     if((ms/600)%2==0)fill(x+pad,y+(strip-dot)/2,x+pad+dot,y+(strip+dot)/2,RGB(255,236,200));
     font.draw(dc,{x+pad+dot*2,y+strip/4,x+w/2,y+strip*3/4},"ON AIR",true,gold,red,DT_LEFT);
     font.draw(dc,{x+w/2,y+strip*32/100,x+w-pad,y+strip*68/100},"ARENA CAM 1",false,RGB(255,236,200),red,DT_RIGHT);
-    main_menu_body(dc,font,x,y+strip,w,h-strip,selection,enhanced,ms,glass,"",false,quick_join,active_companions);
+    main_menu_body(dc,font,x,y+strip,w,h-strip,selection,enhanced,ms,glass,"",false,quick_join);
     fill(x+unit,y+strip,x+w-unit,y+strip+unit,gold);
 }
 // Online "now showing" box, directly under the menu card at the same width
@@ -460,303 +424,63 @@ inline void arcade_online_badge(HDC dc,int cw,int ch,const ArcadeMenuFont& font,
     font.draw(dc,{x+pad+lane,msg+bar_h/6,x+w-pad-lane,y+h-t2-bar_h/6},"QUICK JOIN - JUMP IN NOW!",true,ink,bar,DT_CENTER);
 }
 
-// High-intensity hazard warning screen shown when selecting INSANE MODE.
-inline void arcade_insane_warning(HDC dc, int cw, int ch, const ArcadeMenuFont& font,
-                                  bool proceed_selected, unsigned long long ms) {
+// One step of the PLAY setup (difficulty, then "bring AI companions?"): a calm panel of
+// choice plates, each with its own colour chip and a one-line summary. Nothing moves but the
+// selection.
+struct SetupChoice { const char* label; const char* detail; COLORREF colour; };
+inline void arcade_setup_panel(HDC dc, int cw, int ch, const ArcadeMenuFont& font, const char* title, const char* caption,
+                               const SetupChoice* choices, int count, int selected) {
     auto fill = [&](int l, int t, int r, int b, COLORREF c) {
         if (r <= l || b <= t) return;
         RECT box{l, t, r, b}; SetDCBrushColor(dc, c); FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
-    auto mix_cr = [](COLORREF a, COLORREF b, int t256) -> COLORREF {
-        const int r = int(GetRValue(a)) + (int(GetRValue(b)) - int(GetRValue(a))) * t256 / 256;
-        const int g = int(GetGValue(a)) + (int(GetGValue(b)) - int(GetGValue(a))) * t256 / 256;
-        const int bl = int(GetBValue(a)) + (int(GetBValue(b)) - int(GetBValue(a))) * t256 / 256;
-        return RGB(r, g, bl);
-    };
-    const bool flash = ((ms / 240) & 1) == 0;
-    const COLORREF bg_top = RGB(28, 5, 10), bg_bot = RGB(12, 2, 6);
-    const COLORREF dark_red = RGB(126, 12, 18), hot_red = RGB(222, 22, 28);
-    const COLORREF bright_red = RGB(255, 48, 40), gold = RGB(255, 222, 56), toxic = RGB(176, 255, 52);
-    const COLORREF cream = RGB(255, 244, 222), white = RGB(240, 246, 246), ink = RGB(8, 2, 5);
-    const COLORREF espresso = RGB(44, 14, 10), card_bg = RGB(14, 6, 12);
-    const COLORREF safe_bg = RGB(18, 86, 48), safe_rim = RGB(96, 244, 144);
-
-    const int w = std::clamp(cw * 78 / 100, std::min(480, cw - 16), std::max(1, cw - 16));
-    const int h = std::clamp(ch * 78 / 100, std::min(350, ch - 16), std::max(1, ch - 16));
+    auto shade = [](COLORREF c, int pct) { return RGB(GetRValue(c) * pct / 100, GetGValue(c) * pct / 100, GetBValue(c) * pct / 100); };
+    const COLORREF steel = RGB(84, 159, 158), red = RGB(127, 26, 28), gold = RGB(255, 212, 78);
+    const COLORREF white = RGB(221, 235, 233), ink = RGB(4, 8, 12), cyan = RGB(106, 204, 221), paper = RGB(9, 21, 30);
+    count = std::clamp(count, 1, 4);
+    const int w = std::clamp(cw * 62 / 100, std::min(440, cw - 16), std::max(1, cw - 16));
+    const int hr = std::clamp(ch * 70 / 100, std::min(300, ch - 16), std::max(1, ch - 16));
+    const int unit = std::max(1, hr / 160), pad = w / 20;
+    const int head = hr * 14 / 100, cap = caption && *caption ? hr * 8 / 100 : 0, foot = hr * 10 / 100;
+    const int plate_h = hr * 17 / 100, gap = hr * 3 / 100;
+    const int h = head + cap + gap + count * (plate_h + gap) + foot + 2 * unit;
     const int x = (cw - w) / 2, y = (ch - h) / 2;
-    const int unit = std::max(2, h / 140), pad = w / 22;
-
-    // Heavy drop shadow + layered outer flashing danger frame + vertical gradient backdrop
-    fill(x + 5 * unit, y + 5 * unit, x + w + 5 * unit, y + h + 5 * unit, RGB(4, 2, 3));
-    fill(x, y, x + w, y + h, flash ? bright_red : gold);
-    fill(x + unit, y + unit, x + w - unit, y + h - unit, espresso);
-    const int il = x + 2 * unit, it = y + 2 * unit, ir = x + w - 2 * unit, ib = y + h - 2 * unit;
-    for (int band = 0; band < 10; ++band) {
-        const int bt = it + (ib - it) * band / 10, bb = it + (ib - it) * (band + 1) / 10;
-        fill(il, bt, ir, bb, mix_cr(bg_top, bg_bot, band * 256 / 9));
+    fill(x + 4 * unit, y + 4 * unit, x + w + 4 * unit, y + h + 4 * unit, RGB(2, 4, 6));
+    fill(x, y, x + w, y + h, steel);
+    fill(x + unit, y + unit, x + w - unit, y + h - unit, paper);
+    fill(x + unit, y + unit, x + w - unit, y + head, red);
+    fill(x + unit, y + head, x + w - unit, y + head + unit, gold);
+    font.draw(dc, {x + pad, y + head * 26 / 100, x + w - pad, y + head * 78 / 100}, title, true, gold, red, DT_CENTER);
+    if (cap) font.draw(dc, {x + pad, y + head + cap * 30 / 100, x + w - pad, y + head + cap}, caption, false, cyan, paper, DT_CENTER);
+    int t = y + head + cap + gap;
+    for (int i = 0; i < count; ++i, t += plate_h + gap) {
+        const bool on = i == selected;
+        const COLORREF colour = choices[i].colour;
+        const COLORREF face = on ? shade(colour, 46) : RGB(13, 28, 38);
+        const int l = x + pad, r = x + w - pad;
+        fill(l, t, r, t + plate_h, on ? gold : RGB(40, 74, 78));
+        fill(l + unit, t + unit, r - unit, t + plate_h - unit, face);
+        fill(l + unit, t + unit, l + unit + pad * 2 / 3, t + plate_h - unit, colour);   // the colour the leaderboard shows
+        const int tl = l + unit + pad * 2 / 3 + pad / 2, tr = r - pad / 2;
+        const bool detail = choices[i].detail && *choices[i].detail;
+        font.draw(dc, {tl, t + plate_h * (detail ? 14 : 28) / 100, tr, t + plate_h * (detail ? 56 : 72) / 100}, choices[i].label, true,
+                  on ? gold : white, face, DT_LEFT);
+        if (detail)
+            font.draw(dc, {tl, t + plate_h * 62 / 100, tr, t + plate_h * 88 / 100}, choices[i].detail, false,
+                      on ? RGB(255, 240, 200) : RGB(128, 164, 168), face, DT_LEFT);
     }
-
-    // Animated scrolling hazard stripe bands (top & bottom inside the border)
-    const int stripe_h = std::max(6, h * 3 / 100), stripe_w = std::max(14, w / 20);
-    const int sy_top = it, sy_bot = ib - stripe_h;
-    fill(il, sy_top, ir, sy_top + stripe_h, ink);
-    fill(il, sy_bot, ir, sy_bot + stripe_h, ink);
-    const int shift = int((ms / 70) % unsigned(stripe_w));
-    for (int sx = il - stripe_w; sx < ir; sx += stripe_w) {
-        const int l = std::max(il, sx + shift);
-        const int r = std::min(ir, sx + shift + stripe_w / 2);
-        if (r > l) {
-            fill(l, sy_top, r, sy_top + stripe_h, gold);
-            fill(l, sy_bot, r, sy_bot + stripe_h, gold);
-        }
-    }
-
-    // Loud beveled red warning header with twin toxic waste icons
-    const int head_t = sy_top + stripe_h + unit, head_h = h * 15 / 100, head_b = head_t + head_h;
-    const COLORREF head_bg = flash ? hot_red : dark_red;
-    fill(il, head_t, ir, head_b, head_bg);
-    fill(il, head_t, ir, head_t + unit, mix_cr(head_bg, cream, 72));
-    fill(il, head_b, ir, head_b + unit, gold);
-    const int isz = std::max(18, ((head_h * 72 / 100) / 9) * 9);
-    const int iy = head_t + (head_h - isz) / 2;
-    draw_board_icon(dc, BoardIcon::Toxic, x + pad, iy, isz, toxic, gold);
-    draw_board_icon(dc, BoardIcon::Toxic, x + w - pad - isz, iy, isz, toxic, gold);
-    font.draw(dc, {x + pad + isz + pad / 2, head_t + head_h * 18 / 100, x + w - pad - isz - pad / 2, head_b - head_h * 18 / 100},
-              "!!! EXTREME DANGER - INSANE MODE !!!", true, flash ? gold : cream, head_bg, DT_CENTER);
-
-    // Warning copy block + recessed spec card
-    const int body_t = head_b + h * 3 / 100;
-    const int foot_h = h * 8 / 100, btn_area_h = h * 22 / 100;
-    const int btn_t = sy_bot - foot_h - btn_area_h - unit * 3;
-    const int card_h = std::max(32, h * 14 / 100);
-    const int card_b = btn_t - h * 3 / 100, card_t = card_b - card_h;
-    const int warn_h = std::max(1, card_t - body_t - h * 2 / 100);
-
-    struct WarnLine { const char* text; bool large; COLORREF color; };
-    const WarnLine wlines[] = {
-        {"DO NOT PLAY THIS MODE! IT IS TOO DANGEROUS!", true, bright_red},
-        {"BACK OUT NOW! DO NOT PROCEED!!!", true, flash ? gold : cream},
-        {"YOU HAVE BEEN WARNED!! I'M SERIOUS!!", true, flash ? bright_red : gold},
-        {"WEAR PROTECTION!! THE DEV IS NOT RESPONSIBLE", false, cream},
-        {"FOR ANY MELTED COMPUTER COMPONENTS!!", false, cream}
-    };
-    constexpr int kLines = int(sizeof(wlines) / sizeof(wlines[0]));
-    const int lh = warn_h / kLines;
-    for (int i = 0; i < kLines; ++i) {
-        const int lt = body_t + i * lh + lh / 10;
-        const int lb = body_t + (i + 1) * lh - lh / 10;
-        font.draw(dc, {x + pad, lt, x + w - pad, lb}, wlines[i].text, wlines[i].large, wlines[i].color, bg_top, DT_CENTER);
-    }
-
-    // Recessed dark-glass Insane Mode spec & leaderboard badge card
-    {
-        const int cl = x + pad * 3 / 2, cr = x + w - pad * 3 / 2;
-        fill(cl + unit, card_t + unit, cr + unit, card_b + unit, ink);
-        fill(cl, card_t, cr, card_b, toxic);
-        fill(cl + unit, card_t + unit, cr - unit, card_b - unit, card_bg);
-        fill(cl + unit, card_t + unit, cr - unit, card_t + 2 * unit, mix_cr(card_bg, toxic, 52));
-        const int mid = (card_t + card_b) / 2;
-        font.draw(dc, {cl + pad / 2, card_t + card_h * 14 / 100, cr - pad / 2, mid - unit},
-                  "500% DIFFICULTY  +  500% GIANT HORDES  +  4 RANDOM COMPANIONS", false, toxic, card_bg, DT_CENTER);
-        font.draw(dc, {cl + pad / 2, mid + unit, cr - pad / 2, card_b - card_h * 14 / 100},
-                  "GLOBAL INSANE LEADERBOARD  -  COMPETE WORLDWIDE!", false, gold, card_bg, DT_CENTER);
-    }
-
-    // Two beveled choice plates: safe BACK OUT NOW (default) and dangerous PROCEED ANYWAY
-    const int gap = std::max(5, btn_area_h / 9);
-    const int bh = (btn_area_h - gap) / 2;
-    const int bl = x + pad * 2, br = x + w - pad * 2;
-    {
-        const bool on = !proceed_selected;
-        const COLORREF plate = on ? safe_bg : RGB(24, 34, 38);
-        const COLORREF rim = on ? safe_rim : RGB(70, 96, 100);
-        fill(bl + unit * 2, btn_t + unit * 2, br + unit * 2, btn_t + bh + unit * 2, ink);
-        fill(bl, btn_t, br, btn_t + bh, rim);
-        fill(bl + unit * 2, btn_t + unit * 2, br - unit * 2, btn_t + bh - unit * 2, plate);
-        if (on) fill(bl + unit * 2, btn_t + unit * 2, br - unit * 2, btn_t + unit * 3, mix_cr(plate, safe_rim, 96));
-        font.draw(dc, {bl + pad, btn_t + bh / 5, br - pad, btn_t + bh * 4 / 5},
-                  on ? "> BACK OUT NOW (SAFE) <" : "BACK OUT NOW (SAFE)", true, on ? RGB(230, 255, 236) : white, plate, DT_CENTER);
-    }
-    {
-        const int b2t = btn_t + bh + gap;
-        const bool on = proceed_selected;
-        const COLORREF plate = on ? (flash ? hot_red : dark_red) : RGB(84, 10, 14);
-        const COLORREF rim = on ? (flash ? gold : bright_red) : RGB(190, 28, 30);
-        fill(bl + unit * 2, b2t + unit * 2, br + unit * 2, b2t + bh + unit * 2, ink);
-        fill(bl, b2t, br, b2t + bh, rim);
-        fill(bl + unit * 2, b2t + unit * 2, br - unit * 2, b2t + bh - unit * 2, plate);
-        if (on) fill(bl + unit * 2, b2t + unit * 2, br - unit * 2, b2t + unit * 3, mix_cr(plate, gold, 96));
-        font.draw(dc, {bl + pad, b2t + bh / 5, br - pad, b2t + bh * 4 / 5},
-                  on ? "> PROCEED ANYWAY - I ACCEPT THE RISK <" : "PROCEED ANYWAY - I ACCEPT THE RISK", true,
-                  on ? (flash ? gold : cream) : RGB(255, 190, 184), plate, DT_CENTER);
-    }
-
-    // Footer bar
-    const int ft = sy_bot - foot_h;
-    fill(il, ft, ir, sy_bot, ink);
-    fill(il, ft, ir, ft + unit, gold);
-    font.draw(dc, {x + pad, ft + foot_h * 22 / 100, x + w - pad, sy_bot - foot_h * 22 / 100},
-              "{UD} CHOOSE   {A} SELECT   {B} BACK OUT", false, white, ink, DT_CENTER);
+    const int ft = y + h - unit - foot;
+    fill(x + unit, ft, x + w - unit, y + h - unit, ink);
+    fill(x + unit, ft, x + w - unit, ft + unit, gold);
+    font.draw(dc, {x + pad, ft + foot * 28 / 100, x + w - pad, ft + foot * 76 / 100}, "{UD} CHOOSE   {A} SELECT   {B} BACK",
+              false, white, ink, DT_CENTER);
 }
-
-// Escalated second-chance final warning modal shown after accepting the first INSANE MODE warning.
-inline void arcade_insane_warning_final(HDC dc, int cw, int ch, const ArcadeMenuFont& font,
-                                        bool proceed_selected, unsigned long long ms) {
-    auto fill = [&](int l, int t, int r, int b, COLORREF c) {
-        if (r <= l || b <= t) return;
-        RECT box{l, t, r, b}; SetDCBrushColor(dc, c); FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    };
-    auto mix_cr = [](COLORREF a, COLORREF b, int t256) -> COLORREF {
-        const int r = int(GetRValue(a)) + (int(GetRValue(b)) - int(GetRValue(a))) * t256 / 256;
-        const int g = int(GetGValue(a)) + (int(GetGValue(b)) - int(GetGValue(a))) * t256 / 256;
-        const int bl = int(GetBValue(a)) + (int(GetBValue(b)) - int(GetBValue(a))) * t256 / 256;
-        return RGB(r, g, bl);
-    };
-    const bool flash = ((ms / 160) & 1) == 0;
-    const bool beacon = ((ms / 320) & 1) == 0;
-    const COLORREF bg_top = RGB(36, 4, 8), bg_bot = RGB(10, 2, 4);
-    const COLORREF dark_red = RGB(132, 10, 16), hot_red = RGB(232, 22, 26);
-    const COLORREF bright_red = RGB(255, 42, 34), amber = RGB(255, 166, 28);
-    const COLORREF gold = RGB(255, 226, 56), toxic = RGB(176, 255, 52);
-    const COLORREF cream = RGB(255, 246, 224), white = RGB(240, 246, 246), ink = RGB(8, 2, 4);
-    const COLORREF espresso = RGB(48, 10, 10), card_bg = RGB(18, 4, 8);
-    const COLORREF safe_bg = RGB(18, 86, 48), safe_rim = RGB(96, 244, 144);
-
-    const int w = std::clamp(cw * 74 / 100, std::min(460, cw - 16), std::max(1, cw - 16));
-    const int h = std::clamp(ch * 74 / 100, std::min(330, ch - 16), std::max(1, ch - 16));
-    const int x = (cw - w) / 2, y = (ch - h) / 2;
-    const int unit = std::max(2, h / 135), pad = w / 22;
-
-    // Deep drop shadow + double pulsing emergency containment frame
-    fill(x + 6 * unit, y + 6 * unit, x + w + 6 * unit, y + h + 6 * unit, RGB(3, 1, 2));
-    fill(x, y, x + w, y + h, flash ? bright_red : gold);
-    fill(x + unit, y + unit, x + w - unit, y + h - unit, espresso);
-    fill(x + 2 * unit, y + 2 * unit, x + w - 2 * unit, y + h - 2 * unit, flash ? amber : dark_red);
-    const int il = x + 3 * unit, it = y + 3 * unit, ir = x + w - 3 * unit, ib = y + h - 3 * unit;
-
-    // Alternating corner siren beacon blocks on the outer frame
-    const int bsz = std::max(10, unit * 5);
-    const COLORREF bc_a = beacon ? bright_red : gold;
-    const COLORREF bc_b = beacon ? gold : bright_red;
-    fill(x, y, x + bsz, y + bsz, bc_a);
-    fill(x + w - bsz, y, x + w, y + bsz, bc_b);
-    fill(x, y + h - bsz, x + bsz, y + h, bc_b);
-    fill(x + w - bsz, y + h - bsz, x + w, y + h, bc_a);
-
-    // Dark crimson gradient backdrop with subtle alert scan bands
-    for (int band = 0; band < 12; ++band) {
-        const int bt = it + (ib - it) * band / 12, bb = it + (ib - it) * (band + 1) / 12;
-        COLORREF c = mix_cr(bg_top, bg_bot, band * 256 / 11);
-        if ((band & 1) == 0) c = mix_cr(c, hot_red, flash ? 14 : 6);
-        fill(il, bt, ir, bb, c);
-    }
-
-    // Counter-scrolling black & gold hazard stripes (top scrolls right, bottom scrolls left)
-    const int stripe_h = std::max(7, h * 4 / 100), stripe_w = std::max(14, w / 18);
-    const int sy_top = it, sy_bot = ib - stripe_h;
-    fill(il, sy_top, ir, sy_top + stripe_h, ink);
-    fill(il, sy_bot, ir, sy_bot + stripe_h, ink);
-    const int shift_r = int((ms / 45) % unsigned(stripe_w));
-    const int shift_l = stripe_w - 1 - shift_r;
-    for (int sx = il - stripe_w; sx < ir; sx += stripe_w) {
-        const int tl = std::max(il, sx + shift_r), tr = std::min(ir, sx + shift_r + stripe_w / 2);
-        if (tr > tl) fill(tl, sy_top, tr, sy_top + stripe_h, gold);
-        const int bl = std::max(il, sx + shift_l), br = std::min(ir, sx + shift_l + stripe_w / 2);
-        if (br > bl) fill(bl, sy_bot, br, sy_bot + stripe_h, gold);
-    }
-
-    // Blazing red FINAL WARNING header banner with twin flashing skull icons
-    const int head_t = sy_top + stripe_h + unit, head_h = h * 16 / 100, head_b = head_t + head_h;
-    const COLORREF head_bg = flash ? hot_red : dark_red;
-    fill(il, head_t, ir, head_b, head_bg);
-    fill(il, head_t, ir, head_t + unit, mix_cr(head_bg, cream, 88));
-    fill(il, head_b, ir, head_b + unit, gold);
-    const int isz = std::max(18, ((head_h * 74 / 100) / 9) * 9);
-    const int iy = head_t + (head_h - isz) / 2;
-    draw_board_icon(dc, BoardIcon::Skull, x + pad, iy, isz, flash ? gold : cream, flash ? bright_red : amber);
-    draw_board_icon(dc, BoardIcon::Skull, x + w - pad - isz, iy, isz, flash ? gold : cream, flash ? bright_red : amber);
-    font.draw(dc, {x + pad + isz + pad / 2, head_t + head_h * 18 / 100, x + w - pad - isz - pad / 2, head_b - head_h * 18 / 100},
-              "!!! FINAL WARNING - LAST CHANCE !!!", true, flash ? gold : cream, head_bg, DT_CENTER);
-
-    // Main warning question + recessed red-alert callout card
-    const int body_t = head_b + h * 4 / 100;
-    const int foot_h = h * 8 / 100, btn_area_h = h * 25 / 100;
-    const int btn_t = sy_bot - foot_h - btn_area_h - unit * 3;
-    const int card_h = std::max(30, h * 13 / 100);
-    const int card_b = btn_t - h * 4 / 100, card_t = card_b - card_h;
-    const int warn_h = std::max(1, card_t - body_t - h * 3 / 100);
-
-    // Two huge dramatic lines: "REALLY? ARE YOU SURE?" and "THERE'S TIME TO BACK OUT!!"
-    const int l1_t = body_t + warn_h * 4 / 100, l1_b = body_t + warn_h * 48 / 100;
-    const int l2_t = body_t + warn_h * 52 / 100, l2_b = body_t + warn_h * 96 / 100;
-    font.draw(dc, {x + pad, l1_t, x + w - pad, l1_b},
-              "REALLY? ARE YOU SURE?", true, flash ? gold : bright_red, bg_top, DT_CENTER);
-    font.draw(dc, {x + pad, l2_t, x + w - pad, l2_b},
-              "THERE'S TIME TO BACK OUT!!", true, flash ? cream : gold, bg_top, DT_CENTER);
-
-    // Recessed alert callout strip with twin toxic hazard emblems
-    {
-        const int cl = x + pad * 3 / 2, cr = x + w - pad * 3 / 2;
-        fill(cl + unit, card_t + unit, cr + unit, card_b + unit, ink);
-        fill(cl, card_t, cr, card_b, flash ? bright_red : amber);
-        fill(cl + unit, card_t + unit, cr - unit, card_b - unit, card_bg);
-        fill(cl + unit, card_t + unit, cr - unit, card_t + 2 * unit, mix_cr(card_bg, bright_red, 72));
-        const int cisz = std::max(9, ((card_h * 66 / 100) / 9) * 9);
-        const int ciy = card_t + (card_h - cisz) / 2;
-        draw_board_icon(dc, BoardIcon::Toxic, cl + pad / 2, ciy, cisz, toxic, gold);
-        draw_board_icon(dc, BoardIcon::Toxic, cr - pad / 2 - cisz, ciy, cisz, toxic, gold);
-        const int mid = (card_t + card_b) / 2;
-        font.draw(dc, {cl + pad + cisz, card_t + card_h * 14 / 100, cr - pad - cisz, mid - unit},
-                  "POINT OF NO RETURN  -  NO MERCY BEYOND THIS SCREEN", false, amber, card_bg, DT_CENTER);
-        font.draw(dc, {cl + pad + cisz, mid + unit, cr - pad - cisz, card_b - card_h * 14 / 100},
-                  "BACK OUT TO MAIN MENU, OR FACE THE 500% HORDES!", false, cream, card_bg, DT_CENTER);
-    }
-
-    // Two beveled choice plates: safe "NO.. I'M SCARED GO BACK" (default) and dangerous "OK - HURT ME!"
-    const int gap = std::max(6, btn_area_h / 8);
-    const int bh = (btn_area_h - gap) / 2;
-    const int bl = x + pad * 2, br = x + w - pad * 2;
-    const int bisz = std::max(9, ((bh * 56 / 100) / 9) * 9);
-    {
-        const bool on = !proceed_selected;
-        const COLORREF plate = on ? safe_bg : RGB(22, 32, 36);
-        const COLORREF rim = on ? safe_rim : RGB(70, 96, 100);
-        fill(bl + unit * 2, btn_t + unit * 2, br + unit * 2, btn_t + bh + unit * 2, ink);
-        fill(bl, btn_t, br, btn_t + bh, rim);
-        fill(bl + unit * 2, btn_t + unit * 2, br - unit * 2, btn_t + bh - unit * 2, plate);
-        if (on) {
-            fill(bl + unit * 2, btn_t + unit * 2, br - unit * 2, btn_t + unit * 3, mix_cr(plate, safe_rim, 96));
-            const int biy = btn_t + (bh - bisz) / 2;
-            draw_board_icon(dc, BoardIcon::Back, bl + pad / 2, biy, bisz, safe_rim, RGB(230, 255, 236));
-        }
-        font.draw(dc, {bl + pad + bisz, btn_t + bh / 5, br - pad - bisz, btn_t + bh * 4 / 5},
-                  on ? "> NO.. I'M SCARED GO BACK <" : "NO.. I'M SCARED GO BACK", true,
-                  on ? RGB(230, 255, 236) : white, plate, DT_CENTER);
-    }
-    {
-        const int b2t = btn_t + bh + gap;
-        const bool on = proceed_selected;
-        const COLORREF plate = on ? (flash ? hot_red : dark_red) : RGB(84, 10, 14);
-        const COLORREF rim = on ? (flash ? gold : bright_red) : RGB(196, 28, 30);
-        fill(bl + unit * 2, b2t + unit * 2, br + unit * 2, b2t + bh + unit * 2, ink);
-        fill(bl, b2t, br, b2t + bh, rim);
-        fill(bl + unit * 2, b2t + unit * 2, br - unit * 2, b2t + bh - unit * 2, plate);
-        if (on) fill(bl + unit * 2, b2t + unit * 2, br - unit * 2, b2t + unit * 3, mix_cr(plate, gold, 110));
-        const int biy = b2t + (bh - bisz) / 2;
-        const COLORREF sk_ink = on ? (flash ? gold : cream) : RGB(180, 72, 72);
-        const COLORREF sk_hi  = on ? (flash ? bright_red : amber) : RGB(120, 32, 32);
-        draw_board_icon(dc, BoardIcon::Skull, bl + pad / 2, biy, bisz, sk_ink, sk_hi);
-        draw_board_icon(dc, BoardIcon::Skull, br - pad / 2 - bisz, biy, bisz, sk_ink, sk_hi);
-        font.draw(dc, {bl + pad + bisz, b2t + bh / 5, br - pad - bisz, b2t + bh * 4 / 5},
-                  on ? "> OK - HURT ME! <" : "OK - HURT ME!", true,
-                  on ? (flash ? gold : cream) : RGB(255, 190, 184), plate, DT_CENTER);
-    }
-
-    // Footer bar
-    const int ft = sy_bot - foot_h;
-    fill(il, ft, ir, sy_bot, ink);
-    fill(il, ft, ir, ft + unit, flash ? bright_red : gold);
-    font.draw(dc, {x + pad, ft + foot_h * 22 / 100, x + w - pad, sy_bot - foot_h * 22 / 100},
-              "{UD} CHOOSE   {A} SELECT   {B} GO BACK", false, white, ink, DT_CENTER);
-}
+// The three Widescreen difficulties as the PLAY setup shows them (numbers: stv/gsp/difficulty.hpp).
+inline constexpr SetupChoice kDifficultyChoices[3] = {
+    {"NORMAL", "THE WIDESCREEN GAME - ALREADY A HARD FIGHT", RGB(34, 150, 72)},
+    {"HARD", "ENEMIES X1.5, FASTER AND TOUGHER - LIVES ARE RARE - BONUSES X1.5", RGB(236, 150, 24)},
+    {"INSANE", "ENEMIES X2, RAZOR STORMS, DOUBLE BOSS ARMOUR - BONUSES X2.5", RGB(206, 22, 40)}};
+inline constexpr SetupChoice kCompanionChoices[2] = {
+    {"GO IN ALONE", "NO AI COMPANIONS", RGB(84, 159, 158)},
+    {"BRING COMPANIONS", "UP TO 4 AI BODYGUARDS - MORE ENEMIES, A SMALLER SHARE OF THE SCORE", RGB(56, 224, 255)}};
 }

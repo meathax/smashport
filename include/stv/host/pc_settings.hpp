@@ -86,11 +86,14 @@ struct PcSettings {
         int style = 0;       // reserved (0 = Balanced; legacy values 0..5 normalized on load)
         bool operator==(const CompanionSlot&) const = default;
     };
-    // Widescreen local solo / 2P co-op AI companions: up to 2 bodyguards (off by default).
-    std::array<CompanionSlot, 2> companions{{
+    // Widescreen local solo / 2P co-op AI companions: up to 4 bodyguards (off by default).
+    std::array<CompanionSlot, 4> companions{{
         {false, 11, 1, 0}, // Guard 1 default: Bill Rizer
         {false,  5, 2, 0}, // Guard 2 default: Ash Williams
+        {false, 23, 0, 0}, // Guard 3 default
+        {false, 42, 0, 0}, // Guard 4 default
     }};
+    int difficulty = 0;            // Widescreen difficulty last chosen at PLAY: 0 NORMAL, 1 HARD, 2 INSANE
     int active_companion_count() const noexcept {
         int n = 0;
         for (const auto& c : companions) if (c.enabled) ++n;

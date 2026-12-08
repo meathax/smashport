@@ -2645,8 +2645,12 @@ bool companions_in_play(const Machine& m) {
 void CompanionRunWatch::frame(const Machine& m) {
     const u16 scene = game_scene_state(m);
     if (scene == 0x30u || scene == 0x40u) active = false;         // attract: the game is over
-    if (!active && scene == 0x18u) { active = true; used = false; }   // retail game start
-    if (companions_in_play(m)) used = true;
+    if (!active && scene == 0x18u) { active = true; used = false; count = 0; difficulty = m.difficulty; }   // retail game start
+    if (active && m.difficulty < difficulty) difficulty = m.difficulty;
+    if (companions_in_play(m)) {
+        used = true;
+        count = std::max<u8>(count, u8(std::clamp(m.companions.active_count_for_players(rw16(m, kStatus)), 0, kMaxCompanions)));
+    }
 }
 
 void companions_install_fx_palette(Machine& m) {

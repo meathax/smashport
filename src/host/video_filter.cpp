@@ -118,11 +118,23 @@ const char* video_filter_name(VideoFilterMode mode) noexcept {
     case VideoFilterMode::Sharp: return "Sharp";
     case VideoFilterMode::CRT: return "CRT (basic)";
     case VideoFilterMode::Modern: return "Modern clean (GPU)";
-    case VideoFilterMode::Guest: return "CRT Guest Advanced";
-    case VideoFilterMode::Royale: return "CRT Royale";
-    case VideoFilterMode::Lottes: return "CRT Lottes";
+    default: break;
     }
-    return "Unknown";
+    const int shader = int(mode) - kFirstCrtShaderFilter;
+    return shader >= 0 && shader < int(std::size(kCrtShaderPresets)) ? kCrtShaderPresets[shader].name : "Unknown";
+}
+
+const char* video_filter_hint(VideoFilterMode mode) noexcept {
+    const int shader = int(mode) - kFirstCrtShaderFilter;
+    if (shader >= 0 && shader < int(std::size(kCrtShaderPresets))) return kCrtShaderPresets[shader].hint;
+    switch (mode) {
+    case VideoFilterMode::Nearest: return "EXACT PIXELS";
+    case VideoFilterMode::Linear: return "SOFT";
+    case VideoFilterMode::Sharp: return "CLEAN EDGES AT ANY SIZE";
+    case VideoFilterMode::CRT: return "LIGHT SCANLINES";
+    case VideoFilterMode::Modern: return "CLEAN GPU PICTURE";
+    default: return "";
+    }
 }
 
 std::vector<VideoFilterBuffer::Axis> VideoFilterBuffer::make_axis(int source, int dest, VideoFilterMode mode) {

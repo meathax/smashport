@@ -96,10 +96,17 @@ public:
     double hw_jitter_max_ms() const noexcept { return hw_jitter_max_ms_; }
     double hw_mean_dt_ms() const noexcept { return hw_dt_count_ ? (hw_dt_sum_s_ * 1000.0 / double(hw_dt_count_)) : 0.0; }
 
-    void reset() noexcept {
+    // keep_verdict: the display has not changed (resume after a pause or a
+    // menu, frame-rate mode switch), so a finished probe still holds. Probing
+    // again paces a fixed-refresh display off its grid for about a second,
+    // which shows as a burst of repeated frames after every pause.
+    void reset(bool keep_verdict = false) noexcept {
+        const Status verdict = status_;
         status_ = (override_ == Override::ForceOff) ? Status::FixedRefresh
                 : (override_ == Override::ForceOn)  ? Status::Active
                                                     : Status::Probing;
+        if (keep_verdict && override_ == Override::Auto && verdict != Status::Probing) status_ = verdict;
+        else { retries_ = 0; retry_at_qpc_ = 0; }
         has_frame_ = false;
         subframe_index_ = 0;
         frame_epoch_qpc_ = 0;
@@ -110,8 +117,7 @@ public:
         probe_samples_ = 0;
         no_stats_frames_ = 0;
         fixed_streak_ = 0;
-        sum_err_vrr_ = 0.0;
-        sum_err_fixed_ = 0.0;
+        vrr_votes_ = 0;
         hw_flips_ = 0;
         hw_dt_count_ = 0;
         hw_dt_sum_s_ = 0.0;
@@ -119,15 +125,36 @@ public:
     }
 
     void configure(double max_hz, bool unlocked_fps, std::uint64_t freq) noexcept {
-        const bool changed = (freq != freq_) || (unlocked_fps != unlocked_fps_) ||
-                             std::abs(max_hz - plan_.max_hz) > 0.05;
+        const bool display_changed = (freq != freq_) || std::abs(max_hz - plan_.max_hz) > 0.05;
+        const bool changed = display_changed || (unlocked_fps != unlocked_fps_);
         freq_ = freq;
         unlocked_fps_ = unlocked_fps;
         plan_ = compute_vrr_plan(max_hz, unlocked_fps);
         arcade_ticks_ = double(freq_) * FrameClock::kSeconds;
-        if (changed) reset();
+        if (changed) reset(!display_changed);
         if (!plan_.vrr_target) status_ = Status::FixedRefresh;
     }
+
+    // Arcade frame rate only: a probe that found a fixed grid is repeated twice
+    // (1.5 s and 4 s later), because G-SYNC can take a moment to engage after
+    // the window appears or regains focus. Probing costs nothing there (54.7 Hz
+    // on a fixed grid repeats frames either way). Unlocked is not retried: each
+    // probe paces a fixed display off its grid. Call once per present attempt.
+    void poll(std::uint64_t now_qpc) noexcept {
+        if (status_ != Status::FixedRefresh || !retry_at_qpc_ || now_qpc < retry_at_qpc_) return;
+        if (override_ != Override::Auto || !plan_.vrr_target) { retry_at_qpc_ = 0; return; }
+        retry_at_qpc_ = 0;
+        status_ = Status::Probing;
+        subframe_index_ = 0;
+        next_flip_qpc_ = 0;
+        prev_refresh_ = 0;
+        prev_sync_qpc_ = 0;
+        warmup_ = 0;
+        probe_samples_ = 0;
+        no_stats_frames_ = 0;
+        vrr_votes_ = 0;
+    }
+    int probe_retries() const noexcept { return retries_; }
 
     // True while the host should pace presents on the VRR precision schedule
     // (both during the short ~0.2 s hardware probe and once VRR is confirmed).
@@ -228,18 +255,18 @@ public:
 
         if (status_ == Status::Probing) {
             if (++warmup_ <= 3) return;
-            sum_err_vrr_ += err_vrr;
-            sum_err_fixed_ += err_fixed;
+            // A flip votes for VRR when it lands within 0.4 ms of the target
+            // period and clearly nearer to it than to the fixed-refresh grid.
+            // A vote count (not a mean) so a single hitch cannot spoil the probe.
+            if (err_vrr < 0.0004 && err_vrr < err_fixed * 0.70) ++vrr_votes_;
             ++probe_samples_;
-            if (probe_samples_ >= 18) {
-                const double mv = sum_err_vrr_ / double(probe_samples_);
-                const double mf = sum_err_fixed_ / double(probe_samples_);
-                // Require VRR error < 0.8 ms AND clearly closer to target_period_s
-                // than to the fixed-refresh VSync grid.
-                if (mv < 0.0008 && mv < mf * 0.70) {
+            if (probe_samples_ >= 24) {
+                if (vrr_votes_ * 4 >= probe_samples_ * 3) {
                     status_ = Status::Active;
                 } else {
                     status_ = Status::FixedRefresh;
+                    if (!unlocked_fps_ && retries_ < 2)
+                        retry_at_qpc_ = sync_qpc + std::uint64_t(double(freq_) * (retries_++ ? 4.0 : 1.5));
                 }
             }
         } else if (status_ == Status::Active) {
@@ -278,8 +305,9 @@ private:
     int probe_samples_{};
     int no_stats_frames_{};
     int fixed_streak_{};
-    double sum_err_vrr_{};
-    double sum_err_fixed_{};
+    int vrr_votes_{};
+    int retries_{};
+    std::uint64_t retry_at_qpc_{};
     std::uint64_t hw_flips_{};
     std::uint64_t hw_dt_count_{};
     double hw_dt_sum_s_{};

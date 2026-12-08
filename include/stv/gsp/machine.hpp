@@ -9,6 +9,7 @@
 #include "stv/gsp/variant_state.hpp"
 #include "stv/gsp/turrets.hpp"
 #include "stv/gsp/companions.hpp"
+#include "stv/gsp/difficulty.hpp"
 #include <array>
 #include <functional>
 #include <memory>
@@ -288,8 +289,9 @@ struct Machine {
     // Widescreen-only local AI Companions (up to 4 smart squadmates, src/gsp/companions.cpp).
     // Serialized as optional trailer "CMP1" when non-empty. Strictly excluded online/Classic.
     CompanionState companions;
-    // Unranked Widescreen Insane Mode: +500% base difficulty & enemy hordes (no extra companion scaling).
-    bool insane_mode{false};
+    // Widescreen difficulty (include/stv/gsp/difficulty.hpp): 0 NORMAL, 1 HARD, 2 INSANE. Set by the
+    // player's game setup, a room's host or a replay proof; never read by Classic 4:3.
+    u8 difficulty{0};
     // Widescreen scoring owner (src/gsp/enhanced.cpp): continues taken this
     // game, kill chains and the current room's clear-bonus baseline. Machine
     // state, saved byte-for-byte as an optional trailer only when not empty.
@@ -527,7 +529,7 @@ constexpr u32 ENHANCED_CONTINUE_PENALTY_BCD = 0x00100000u; // 100,000 points min
 u32 bcd_sub_clamped(u32 score, u32 amount);
 u32 bcd_to_u32(u32 bcd);
 u32 u32_to_bcd(u32 value);   // value < 100,000,000
-u32 enhanced_continue_penalty_amount(u32 score_bcd, unsigned nth);   // BCD
+u32 enhanced_continue_penalty_amount(u32 score_bcd, unsigned nth, u8 difficulty = 0);   // BCD
 void enhanced_continue_penalty(Machine& m, u32 player_data);
 
 // Widescreen kill points: ordinary (non-boss) arenas hold about 2.5x the

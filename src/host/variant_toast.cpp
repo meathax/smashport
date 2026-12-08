@@ -557,7 +557,7 @@ const char* leaderboard_headline(int rank) {
     return "GLOBAL LEADERBOARD";
 }
 const char* leaderboard_mode_tag(int board) {
-    return board == 3 ? "INSANE MODE" : board == 2 ? "COMPANIONS" : board == 1 ? "16:9 WIDE" : "4:3 ARCADE";
+    return board == 1 ? "16:9 WIDE" : "4:3 ARCADE";
 }
 
 void text_grad(std::vector<std::uint32_t>& px, const ToastLayout& l, int x, int y, const char* s, int scale,

@@ -1,10 +1,13 @@
 #pragma once
-// MAIN MENU > COMPANIONS: P1 picks up to 2 smart AI Bodyguards (Guard 1 left, Guard 2 right)
-// for Widescreen single-player and local 2P co-op (strictly excluded from Online/LAN multiplayer).
-// Built in the same 320x180 Smash TV broadcast-studio visual style as CharacterSelect:
-//   - Left bay:   Guard 1 companion podium + Signature Weapon
-//   - Centre bay: 100-character skin wall (13x8 grid + '?' random) + Leaderboard / difficulty notice
-//   - Right bay:  Guard 2 companion podium + Signature Weapon (controlled by P1 via slot switch / auto-advance)
+// PLAY setup > companions: P1 picks up to 4 smart AI Bodyguards for Widescreen single-player,
+// local 2P co-op and the rooms P1 hosts.
+// One 320x180 stage in the Smash TV broadcast-studio style:
+//   - The whole roster frames the screen as a ring of portrait chips (two rows top and bottom,
+//     one column each side); the cursor walks it in all four directions.
+//   - Centre stage: four guard cards side by side, each with its bodyguard, their Signature
+//     Weapon and their catchphrases. One card is the active slot (LB / RB).
+// Confirm puts the character under the cursor into the active slot, Remove empties it, Random
+// fills it; Done asks before the game starts.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -12,6 +15,7 @@
 #include "stv/gsp/companions.hpp"
 #include "stv/gsp/companion_weapons.hpp"
 #include "stv/host/arcade_menu_win.hpp"
+#include "stv/host/character_calls.hpp"
 #include "stv/host/character_select_win.hpp"
 #include "stv/host/characters.hpp"
 #include "stv/host/outfits.hpp"
@@ -21,6 +25,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -29,93 +34,95 @@ namespace stv::host {
 class CompanionsSelect {
 public:
     static constexpr int kW = 320, kH = 180;
-    static constexpr int kPanelX0 = 56, kPanelX1 = 264, kPanelY0 = 20, kPanelY1 = 166;
-    static constexpr int kCols = 13, kRows = 8, kCell = 14, kGap = 1, kPitch = kCell + kGap;
-    static constexpr int kGridW = kCols * kPitch - kGap;   // 194 px
-    static constexpr int kGridX = kPanelX0 + (kPanelX1 - kPanelX0 - kGridW) / 2;   // 63
-    static constexpr int kGridY = 23;
-    static constexpr int kFloorY = 90;
+    // Roster ring: a 21x12 grid of chips with the middle left open for the stage.
+    static constexpr int kCols = 21, kRows = 12, kCell = 14, kPitch = 15;
+    static constexpr int kGridX = 3, kGridY = 0;
+    // The open stage inside the ring.
+    static constexpr int kInX0 = 19, kInX1 = 301, kInY0 = 31, kInY1 = 149;
+    static constexpr int kMidX = 160, kMidY = 88;
+    // The four guard cards.
+    static constexpr int kCardW = 64, kCardPitch = 69, kCardX = 25, kCardY0 = 45, kCardY1 = 140;
+    static constexpr int kHeadH = 9, kFloor = 100, kPlateY = 105, kPhraseY = 121;
+
+    static constexpr int kSlots = gsp::kMaxMenuCompanions;   // four bodyguards
+    using Slots = std::array<PcSettings::CompanionSlot, std::size_t(kSlots)>;
 
     enum class Action {
-        Up, Down, Left, Right, Home, End, Confirm, Remove, Random, SwitchSlot, Back
+        Up, Down, Left, Right, Home, End, Confirm, Remove, Random, SwitchSlot, PrevSlot, Done, Back
     };
 
-    void open(const std::array<PcSettings::CompanionSlot, 2>& slots) {
+    void open(const Slots& slots) {
         open_ = true;
+        accepted_ = false;
+        confirm_ = false;
         opened_ = 0;
-        active_slot_ = 0;
-        browsing_ = {slots[0].enabled, slots[1].enabled};
-        locked_ = {false, false};
-        on_random_ = {false, false};
+        slot_ms_ = 0;
+        pop_ms_ = {};
+        slot_ = 0;
+        for (int i = 0; i < kSlots; ++i)
+            if (!slots[std::size_t(i)].enabled) { slot_ = i; break; }
+        cursor_ = std::clamp(int(slots[std::size_t(slot_)].character), 0, character::kCount - 1);
     }
     void close() { open_ = false; }
     bool is_open() const { return open_; }
+    // How the page was left: true = the squad was accepted at the start prompt, false = backed out.
+    bool accepted() const { return accepted_; }
+    bool confirming() const { return confirm_; }
+    int slot() const { return slot_; }
 
-    // P1 controls both companion slots (Guard 1 and Guard 2) via auto-advance on Confirm
-    // and explicit slot switching (LB/RB, Q/E, or Tab), so 1 player can pick 2 companions.
-    bool input(Action act, std::array<PcSettings::CompanionSlot, 2>& slots, unsigned long long ms) {
-        if (act == Action::Back) {
-            open_ = false;
+    // P1 alone drives the page. Returns true when the squad changed (the caller saves it).
+    bool input(Action act, Slots& slots, unsigned long long ms) {
+        const unsigned long long now = ms ? ms : 1;
+        if (confirm_) {   // READY TO START?
+            switch (act) {
+            case Action::Left: case Action::Right: case Action::Up: case Action::Down:
+                confirm_choice_ ^= 1; break;
+            case Action::Confirm:
+                if (confirm_choice_ == 0) { open_ = false; accepted_ = true; }
+                confirm_ = false;
+                break;
+            case Action::Done: open_ = false; accepted_ = true; confirm_ = false; break;
+            case Action::Back: confirm_ = false; break;
+            default: break;
+            }
             return false;
         }
-        if (act == Action::SwitchSlot) {
-            active_slot_ ^= 1;
-            locked_[std::size_t(active_slot_)] = false;
-            swap_ms_[std::size_t(active_slot_)] = ms ? ms : 1;
-            return false;
-        }
-        const std::size_t p = std::size_t(active_slot_ & 1);
-        auto& cur = slots[p];
+        if (act == Action::Back) { open_ = false; accepted_ = false; return false; }
+        if (act == Action::Done) { confirm_ = true; confirm_choice_ = 0; return false; }
         const auto& order = CharacterSelect::roster_order();
-        const int n = int(order.size());
+        const int n = ring_count();
         bool changed = false;
 
-        auto pick_char = [&](int c) {
-            c = std::clamp(c, 0, character::kCount - 1);
-            on_random_[p] = false;
-            browsing_[p] = true;
-            locked_[p] = false;
-            if (cur.character == c) return;
-            cur.character = c;
-            cur.style = 0;
-            swap_ms_[p] = ms ? ms : 1;
-            if (cur.enabled) changed = true;
+        auto focus = [&](int c) { cursor_ = std::clamp(c, 0, character::kCount - 1); };
+        auto to_slot = [&](int s) {
+            slot_ = ((s % kSlots) + kSlots) % kSlots;
+            slot_ms_ = now;
         };
-        auto roll_random = [&] {
-            if (character::kCount <= 1) return;
-            rng_ ^= ms + 0x9e3779b97f4a7c15ull + std::uint64_t(p) * 0x517cc1b727220a95ull;
-            rng_ ^= rng_ << 13; rng_ ^= rng_ >> 7; rng_ ^= rng_ << 17;
-            int pick = int(rng_ % std::uint64_t(character::kCount));
-            const std::size_t other = p ^ 1u;
-            for (int tries = 0; tries < 8; ++tries) {
-                const bool dup = slots[other].enabled && slots[other].character == pick;
-                if (!dup && pick != cur.character) break;
-                rng_ ^= rng_ << 13; rng_ ^= rng_ >> 7; rng_ ^= rng_ << 17;
-                pick = int(rng_ % std::uint64_t(character::kCount));
+        // Put c in the active slot. A character already guarding another slot trades places.
+        auto assign = [&](int c) {
+            auto& mine = slots[std::size_t(slot_)];
+            const int other = slot_of_char(slots, c);
+            if (other == slot_) return;
+            if (other >= 0) {
+                std::swap(mine, slots[std::size_t(other)]);
+                pop_ms_[std::size_t(other)] = now;
+            } else {
+                mine.enabled = true;
+                mine.character = c;
+                mine.style = 0;
             }
-            cur.enabled = true;
-            cur.character = pick;
-            cur.style = 0;
-            browsing_[p] = true;
-            on_random_[p] = false;
-            locked_[p] = false;
-            swap_ms_[p] = ms ? ms : 1;
+            pop_ms_[std::size_t(slot_)] = now;
             changed = true;
         };
-        auto cur_grid_slot = [&] {
-            if (on_random_[p]) return n;
-            return CharacterSelect::slot_of(std::clamp(cur.character, 0, character::kCount - 1));
-        };
         auto move = [&](int dx, int dy) {
-            const int res = CharacterSelect::step_grid(cur_grid_slot(), dx, dy);
-            if (res == -1) {
-                on_random_[p] = true;
-                browsing_[p] = true;
-                locked_[p] = false;
-                swap_ms_[p] = ms ? ms : 1;
-                return;
-            }
-            pick_char(res);
+            const int at = CharacterSelect::slot_of(cursor_);
+            const int to = step_ring(at, dx, dy, n);
+            if (to >= 0 && to < n) focus(order[std::size_t(to)]);
+        };
+        auto switch_slot = [&](int dir) {   // the cursor follows to that slot's guard
+            to_slot(slot_ + dir);
+            const auto& sl = slots[std::size_t(slot_)];
+            if (sl.enabled) focus(sl.character);
         };
 
         switch (act) {
@@ -123,50 +130,37 @@ public:
         case Action::Right: move( 1,  0); break;
         case Action::Up:    move( 0, -1); break;
         case Action::Down:  move( 0,  1); break;
-        case Action::Home:  if (!order.empty()) pick_char(order.front()); break;
-        case Action::End:   if (!order.empty()) pick_char(order.back()); break;
-        case Action::Random: roll_random(); break;
-        case Action::Confirm:
-            if (on_random_[p]) { roll_random(); break; }
-            if (!cur.enabled) {
-                cur.enabled = true;
-                cur.style = 0;
-                browsing_[p] = true;
-                locked_[p] = true;
-                swap_ms_[p] = ms ? ms : 1;
-                changed = true;
-                if (p == 0 && !locked_[1]) {
-                    active_slot_ = 1;
-                    swap_ms_[1] = ms ? ms : 1;
-                }
-            } else if (!locked_[p]) {
-                locked_[p] = true;
-                swap_ms_[p] = ms ? ms : 1;
-                if (p == 0 && !locked_[1]) {
-                    active_slot_ = 1;
-                    swap_ms_[1] = ms ? ms : 1;
-                }
-            } else {
-                if (p == 0) {
-                    active_slot_ = 1;
-                    locked_[1] = false;
-                    swap_ms_[1] = ms ? ms : 1;
-                } else {
-                    open_ = false;
-                }
+        case Action::Home:  if (n > 0) focus(order.front()); break;
+        case Action::End:   if (n > 0) focus(order[std::size_t(n - 1)]); break;
+        case Action::SwitchSlot: switch_slot(1); break;
+        case Action::PrevSlot:   switch_slot(-1); break;
+        case Action::Confirm: {
+            assign(cursor_);
+            for (int i = 1; i < kSlots; ++i) {   // on to the next free slot
+                const int s = (slot_ + i) % kSlots;
+                if (!slots[std::size_t(s)].enabled) { to_slot(s); break; }
             }
             break;
+        }
         case Action::Remove:
-            if (cur.enabled || browsing_[p] || on_random_[p]) {
-                if (cur.enabled) changed = true;
-                cur.enabled = false;
-                browsing_[p] = false;
-                locked_[p] = false;
-                on_random_[p] = false;
-                swap_ms_[p] = ms ? ms : 1;
-            }
+            if (slots[std::size_t(slot_)].enabled) { slots[std::size_t(slot_)].enabled = false; changed = true; }
             break;
-        case Action::SwitchSlot:
+        case Action::Random: {   // someone new, not already in the squad; the slot stays active to re-roll
+            if (character::kCount <= kSlots) break;
+            int pick = -1;
+            for (int tries = 0; tries < 64; ++tries) {
+                rng_ ^= now + 0x9e3779b97f4a7c15ull;
+                rng_ ^= rng_ << 13; rng_ ^= rng_ >> 7; rng_ ^= rng_ << 17;
+                const int c = int(rng_ % std::uint64_t(character::kCount));
+                if (slot_of_char(slots, c) < 0) { pick = c; break; }
+            }
+            if (pick < 0) break;
+            slots[std::size_t(slot_)].enabled = false;
+            focus(pick);
+            assign(pick);
+            break;
+        }
+        case Action::Done:
         case Action::Back:
             break;
         }
@@ -174,8 +168,8 @@ public:
     }
 
     void draw(HDC dc, int cw, int ch, const ArcadeMenuFont* font, const gsp::Machine& m,
-              const std::array<PcSettings::CompanionSlot, 2>& slots,
-              const std::array<int, 2>& human_chr, bool enhanced, unsigned long long ms) {
+              const Slots& slots,
+              const std::array<int, 2>& /*human_chr*/, bool enhanced, unsigned long long ms) {
         if (!open_ || cw < 320 || ch < 180) return;
         if (!opened_) opened_ = ms ? ms : 1;
         const unsigned long long t = ms >= opened_ ? ms - opened_ : 0;
@@ -183,9 +177,20 @@ public:
         const int ox = (cw - kW * k) / 2, oy = (ch - kH * k) / 2;
 
         canvas_.assign(std::size_t(kW) * kH, 0);
-        stage(slots, t);
-        roster(m, slots, human_chr, t, ms);
-        for (int p = 0; p < 2; ++p) podium(m, p, slots[std::size_t(p)], t, ms);
+        backdrop(t);
+        ring(m, slots, t);
+        strip();
+        for (int i = 0; i < kSlots; ++i) card(m, i, slots[std::size_t(i)], t, ms);
+        rect(kInX0 + 1, 142, 236, 149, kDark);   // controls line
+        {
+            const bool flash = ((t / 200) & 1) != 0;
+            rect(239, 142, kInX1 - 1, 149, flash ? 0xffd44eu : 0xbe963cu);
+            rect(240, 143, kInX1 - 2, 148, kRed);
+        }
+        if (confirm_) {
+            for (auto& px : canvas_) px = mix(px, kDimTo, kDimAmt);
+            prompt_panel(t);
+        }
 
         RECT all{0, 0, cw, ch};
         SetDCBrushColor(dc, RGB(4, 2, 8));
@@ -199,11 +204,87 @@ public:
         text_layer(dc, font, k, ox, oy, slots, enhanced, t, ms);
     }
 
+    // The character under the cursor and the lines a guard speaks (tests / previews).
+    int cursor() const { return cursor_; }
+    static std::vector<const char*> phrases(int c) {
+        std::vector<const char*> v{character::tagline(c)};
+        if (const auto* cc = character::calls(c)) {
+            using K = character::CallKind;
+            for (const K kind : {K::Taunt, K::Big, K::Kill})
+                for (const char* line : cc->say[std::size_t(kind)])
+                    if (line) v.push_back(line);
+        }
+        return v;
+    }
+
 private:
     std::vector<std::uint32_t> canvas_, chip_canvas_, layer_;
     static constexpr std::uint32_t kClear = 0xff00ff01u;
+    static constexpr unsigned long long kPhraseMs = 3200;
+    static constexpr std::uint32_t kDark = 0x0c0816u, kRed = 0x7f1a1cu, kPanel = 0x110921u;
+    static constexpr std::uint32_t kDimTo = 0x04020au;   // the page behind the start prompt
+    static constexpr int kDimAmt = 176;
 
-    static int podium_x(int p) { return p ? 290 : 30; }
+    struct Cell { int x, y; };
+    // Ring cells in reading order, so the alphabetical roster reads left to right, top to bottom.
+    // A roster above 100 spills into a second column each side.
+    static const std::vector<Cell>& cells() {
+        static const std::vector<Cell> v = [] {
+            std::vector<Cell> out;
+            auto at = [&](int col, int row) { out.push_back({kGridX + col * kPitch, kGridY + row * kPitch}); };
+            for (int row = 0; row < kRows; ++row)
+                for (int col = 0; col < kCols; ++col)
+                    if (row < 2 || row >= kRows - 2 || col == 0 || col == kCols - 1) at(col, row);
+            for (int row = 2; row < kRows - 2; ++row) { at(1, row); at(kCols - 2, row); }
+            return out;
+        }();
+        return v;
+    }
+    static int ring_count() {
+        return std::min(int(CharacterSelect::roster_order().size()), int(cells().size()));
+    }
+    // The nearest chip straight along (dx,dy); off the edge, or across the open stage, it carries
+    // on to the far side.
+    static int step_ring(int cur, int dx, int dy, int n) {
+        const auto& cs = cells();
+        if (n <= 0) return -1;
+        if (cur < 0 || cur >= n) return 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            int best = -1;
+            long best_score = 0;
+            for (int j = 0; j < n; ++j) {
+                if (j == cur) continue;
+                const int ax = cs[std::size_t(j)].x - cs[std::size_t(cur)].x;
+                const int ay = cs[std::size_t(j)].y - cs[std::size_t(cur)].y;
+                const int prim = ax * dx + ay * dy, sec = std::abs(ax * dy) + std::abs(ay * dx);
+                if (pass == 0 ? prim <= 0 : prim >= 0) continue;
+                const long score = (sec ? 100000L + sec * 8L : 0L) + prim;
+                if (best < 0 || score < best_score) { best = j; best_score = score; }
+            }
+            if (best >= 0) return best;
+        }
+        return cur;
+    }
+    static int slot_of_char(const Slots& slots, int c) {
+        for (int i = 0; i < kSlots; ++i)
+            if (slots[std::size_t(i)].enabled && slots[std::size_t(i)].character == c) return i;
+        return -1;
+    }
+    static int count(const Slots& slots) {
+        int n = 0;
+        for (const auto& s : slots) if (s.enabled) ++n;
+        return n;
+    }
+    static int card_x(int slot) { return kCardX + (slot & 3) * kCardPitch; }
+    static int card_mid(int slot) { return card_x(slot) + kCardW / 2; }
+    static std::uint32_t head_paper(int slot, bool active) {
+        return mix(gsp::companion_slot_color(slot), 0x0a0612u, active ? 70 : 205);
+    }
+    // How long this guard has been speaking; the cards are staggered so they do not all turn at once.
+    unsigned long long spoken(int slot, unsigned long long t, unsigned long long ms) const {
+        const auto at = pop_ms_[std::size_t(slot)];
+        return at && ms >= at ? ms - at : t + std::uint64_t(slot) * 800;
+    }
 
     void put(int x, int y, std::uint32_t c) { if (x >= 0 && y >= 0 && x < kW && y < kH) canvas_[std::size_t(y) * kW + x] = c; }
     void rect(int x0, int y0, int x1, int y1, std::uint32_t c) {
@@ -221,376 +302,293 @@ private:
     static COLORREF to_colorref(std::uint32_t rgb) {
         return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
     }
-
-    void glyphs(int x, int y, int slot, std::uint32_t ink) {
-        static constexpr const char* kC[5] = {"XXX", "X..", "X..", "X..", "XXX"};
-        static constexpr const char* kOne[5] = {".X.", "XX.", ".X.", ".X.", "XXX"};
-        static constexpr const char* kTwo[5] = {"XXX", "..X", "XXX", "X..", "XXX"};
+    void digit(int x, int y, int slot, std::uint32_t ink) {   // guard number 1-4, 3x5
+        static constexpr const char* kDigit[4][5] = {
+            {".X.", "XX.", ".X.", ".X.", "XXX"}, {"XXX", "..X", "XXX", "X..", "XXX"},
+            {"XXX", "..X", ".XX", "..X", "XXX"}, {"X.X", "X.X", "XXX", "..X", "..X"}};
         for (int j = 0; j < 5; ++j)
-            for (int i = 0; i < 3; ++i) {
-                if (kC[j][i] == 'X') put(x + i, y + j, ink);
-                if ((slot ? kTwo : kOne)[j][i] == 'X') put(x + 4 + i, y + j, ink);
+            for (int i = 0; i < 3; ++i)
+                if (kDigit[slot & 3][j][i] == 'X') put(x + i, y + j, ink);
+    }
+    void disc(int cx, int cy, int rx, int ry, std::uint32_t rim, std::uint32_t fill_c) {
+        for (int y = -ry; y <= ry; ++y)
+            for (int x = -rx; x <= rx; ++x) {
+                const double e = double(x * x) / double(rx * rx) + double(y * y) / double(ry * ry);
+                if (e > 1.0) continue;
+                put(cx + x, cy + y, e > 0.72 ? rim : mix(fill_c, 0x0a0612u, std::clamp((y + ry) * 100 / ry, 0, 200)));
             }
     }
 
-    void stage(const std::array<PcSettings::CompanionSlot, 2>& slots, unsigned long long t) {
-        const int p = active_slot_ & 1;
-        const auto& cur = slots[std::size_t(p)];
-        const std::uint32_t slot_col = gsp::companion_slot_color(p);
-        const std::uint32_t accent = mix(slot_col, CharacterSelect::signature_colour(cur.character), 64);
-        const std::uint32_t ray_a = mix(0x161238u, accent, 50);
-        const std::uint32_t ray_b = mix(0x0c0824u, accent, 20);
-        const double spin = double(t) / 22000.0 * 6.2831853;
-        const int cx = kW / 2, cy = 72;
-        for (int y = 0; y < kFloorY + 12; ++y)
+    // Slow studio light rays in the cursor character's colour, falling off to black at the ring.
+    void backdrop(unsigned long long t) {
+        const std::uint32_t sig = CharacterSelect::signature_colour(cursor_);
+        const std::uint32_t ray_a = mix(0x161238u, sig, 60), ray_b = mix(0x0c0824u, sig, 24);
+        const double spin = double(t) / 26000.0 * 6.2831853;
+        const int cx = kMidX, cy = kMidY;
+        for (int y = 0; y < kH; ++y)
             for (int x = 0; x < kW; ++x) {
                 const double a = std::atan2(double(y - cy), double(x - cx)) + spin;
-                const int ray = int(std::floor((a + 3.1415927) / (6.2831853 / 24.0))) & 1;
-                const int d = int(std::hypot(double(x - cx), double(y - cy)));
-                put(x, y, mix(ray ? ray_a : ray_b, 0x060410u, std::min(256, d * 2)));
+                const int ray = int(std::floor((a + 3.1415927) / (6.2831853 / 20.0))) & 1;
+                const int d = int(std::hypot(double(x - cx), double(y - cy) * 1.6));
+                put(x, y, mix(ray ? ray_a : ray_b, 0x05030cu, std::min(256, d * 2)));
             }
-        const int scroll = int(t / 60) % 16;
-        for (int y = kFloorY + 12; y < kH; ++y)
-            for (int x = 0; x < kW; ++x) {
-                const int ty = (y - kFloorY - 12 + scroll) / 8, tx = (x + (y - kFloorY) / 2) / 16;
-                const bool grout = (y - kFloorY - 12 + scroll) % 8 == 0 || (x + (y - kFloorY) / 2) % 16 == 0;
-                const std::uint32_t tile = (tx + ty) & 1 ? 0x1d4454u : 0x143240u;
-                put(x, y, grout ? 0x09171eu : mix(tile, 0x04070au, (kH - y) * 3));
-            }
-        rect(0, kFloorY + 11, kW, kFloorY + 13, 0xffd24eu);
-
-        // Chasing marquee bulbs around the perimeter
-        const int chase = int(t / 90);
-        int i = 0;
-        auto bulb = [&](int x, int y) {
-            const bool on = (i++ + chase) % 4 == 0;
-            const std::uint32_t c = on ? 0xfffadcu : 0xc86e1eu;
-            rect(x, y, x + 2, y + 2, c);
-            if (on) { blend(x - 1, y, 0xffe6a0u, 110); blend(x + 2, y, 0xffe6a0u, 110); }
-        };
-        rect(0, 0, kW, 4, 0x7f1a1cu); rect(0, kH - 4, kW, kH, 0x7f1a1cu);
-        rect(0, 0, 4, kH, 0x7f1a1cu); rect(kW - 4, 0, kW, kH, 0x7f1a1cu);
-        for (int x = 2; x < kW - 2; x += 6) bulb(x, 1);
-        for (int y = 7; y < kH - 2; y += 6) bulb(kW - 3, y);
-        for (int x = kW - 6; x > 1; x -= 6) bulb(x, kH - 3);
-        for (int y = kH - 8; y > 2; y -= 6) bulb(1, y);
     }
 
-    // Center 100-character skin wall (reuses CharacterSelect alphabetical layout)
-    void roster(const gsp::Machine& m, const std::array<PcSettings::CompanionSlot, 2>& slots,
-                const std::array<int, 2>& human_chr, unsigned long long t, unsigned long long ms) {
+    // The roster ring: every character as a portrait chip around the edge of the screen.
+    void ring(const gsp::Machine& m, const Slots& slots, unsigned long long t) {
         const auto& order = CharacterSelect::roster_order();
-        const int n = int(order.size());
-        const int p_last = active_slot_ & 1;
-        const std::uint32_t scol = gsp::companion_slot_color(p_last);
-
-        rect(kPanelX0, kPanelY0, kPanelX1, kPanelY1, 0xffd24eu);
-        rect(kPanelX0 + 1, kPanelY0 + 1, kPanelX1 - 1, kPanelY1 - 1, 0x301808u);
-        const std::uint32_t glass_top = mix(0x160c28u, scol, 36);
-        for (int y = kPanelY0 + 2; y < kPanelY1 - 2; ++y)
-            for (int x = kPanelX0 + 2; x < kPanelX1 - 2; ++x)
-                put(x, y, mix(glass_top, 0x06030cu, (y - kPanelY0 - 2) * 256 / (kPanelY1 - kPanelY0 - 4)));
-
-        // Gold divider above the friendly Leaderboard / Local Co-op notice bar
-        rect(kPanelX0 + 2, 146, kPanelX1 - 2, 147, 0xffd24eu);
-
+        const auto& cs = cells();
+        const int n = ring_count();
         const int f = character::find_frame(2, 6, 0);
-        const bool has_rand = n < kCols * kRows;
-        const int cur[2] = {
-            std::clamp(slots[0].character, 0, character::kCount - 1),
-            std::clamp(slots[1].character, 0, character::kCount - 1)
-        };
+        const int at = CharacterSelect::slot_of(cursor_);
 
-        for (int slot = 0; slot < kCols * kRows; ++slot) {
-            const int col = slot % kCols, row = slot / kCols;
-            const int x = kGridX + col * kPitch, y = kGridY + row * kPitch;
-            if (slot > n || (slot == n && !has_rand)) {
+        for (int i = 0; i < n; ++i) {
+            const int x = cs[std::size_t(i)].x, y = cs[std::size_t(i)].y;
+            if (t < std::uint64_t(i) * 4) {   // the ring deals in around the screen
                 rect(x, y, x + kCell, y + kCell, 0x0a0614u);
                 continue;
             }
-            if (slot == n) {
-                const bool pulse = ((t / 260) & 1) != 0;
-                const std::uint32_t top = pulse ? 0x7630a8u : 0x421c68u;
-                for (int yy = 0; yy < kCell; ++yy) rect(x, y + yy, x + kCell, y + yy + 1, mix(top, 0x0c0618u, yy * 195 / kCell));
-                static constexpr const char* kQ[7] = {".XXX.", "X...X", "...XX", "..XX.", "..X..", ".....", "..X.."};
-                const int qx = x + (kCell - 5) / 2, qy = y + (kCell - 7) / 2;
-                for (int j = 0; j < 7; ++j)
-                    for (int i = 0; i < 5; ++i)
-                        if (kQ[j][i] == 'X') put(qx + i, qy + j, pulse ? 0xfff498u : 0xffd24eu);
-                continue;
-            }
-            const int cid = order[std::size_t(slot)];
-            const bool c1 = slots[0].enabled && cur[0] == cid;
-            const bool c2 = slots[1].enabled && cur[1] == cid;
+            const int cid = order[std::size_t(i)];
+            const int owner = slot_of_char(slots, cid);
+            const bool lit = owner >= 0 || i == at;
             const std::uint32_t sig = CharacterSelect::signature_colour(cid);
-            const std::uint32_t top = (c1 && c2) ? 0x48e8c0u
-                                    : c1 ? mix(gsp::companion_slot_color(0), sig, 70)
-                                    : c2 ? mix(gsp::companion_slot_color(1), sig, 70)
-                                    : mix(0x261a44u, sig, 50);
+            const std::uint32_t top = owner >= 0 ? mix(gsp::companion_slot_color(owner), sig, 70) : mix(0x261a44u, sig, 50);
             const std::uint32_t bot = mix(0x0c0718u, sig, 18);
             for (int yy = 0; yy < kCell; ++yy) rect(x, y + yy, x + kCell, y + yy + 1, mix(top, bot, yy * 200 / kCell));
-            rect(x, y, x + kCell, y + 1, mix(top, 0xffffffu, 40));
 
-            const auto pal = character::palette(m, c2 && !c1 ? 1 : 0, cid, 0);
+            const auto pal = character::palette(m, 0, cid, 0);
             chip_canvas_.assign(std::size_t(kCell) * kCell, kClear);
             if (f >= 0) character::draw_frame(m, cid, pal, f, chip_canvas_, kCell, kCell, kCell / 2 + 2, -27, 1, false);
             for (int yy = 0; yy < kCell; ++yy)
                 for (int xx = 0; xx < kCell; ++xx) {
                     const auto v = chip_canvas_[std::size_t(yy) * kCell + xx];
                     if (v != kClear) put(x + xx, y + yy, v);
+                    if (!lit) blend(x + xx, y + yy, 0x06030cu, 84);   // the crowd sits back
                 }
 
-            // Corner pips showing equipped companions (or player characters)
-            if (c1 || c2) {
-                rect(x + kCell - 4, y + kCell - 4, x + kCell, y + kCell, gsp::companion_slot_color(c1 ? 0 : 1));
-            } else if (human_chr[0] == cid || human_chr[1] == cid) {
-                rect(x, y + kCell - 3, x + 3, y + kCell, human_chr[0] == cid ? 0xff3848u : 0x3c78ffu);
-            }
-
-            for (int pl = 0; pl < 2; ++pl) {
-                const bool visible = (pl == (active_slot_ & 1)) || slots[std::size_t(pl)].enabled;
-                if (!visible || on_random_[std::size_t(pl)] || cur[pl] != cid) continue;
-                const auto at = swap_ms_[std::size_t(pl)];
-                if (at && ms >= at && ms - at < 160)
-                    for (int yy = 0; yy < kCell; ++yy)
-                        for (int xx = 0; xx < kCell; ++xx)
-                            blend(x + xx, y + yy, 0xffffffu, int(150 - (ms - at) * 150 / 160));
+            if (owner >= 0) {   // in the squad: framed in the guard's colour, numbered
+                const std::uint32_t col = gsp::companion_slot_color(owner);
+                const bool live = owner == slot_ && ((t / 260) & 1) != 0;   // the active slot's guard pulses
+                const std::uint32_t edge = live ? mix(col, 0xffffffu, 150) : col;
+                for (int g = -1; g <= kCell; ++g) {   // soft glow in the gap between chips
+                    blend(x + g, y - 1, col, 130); blend(x + g, y + kCell, col, 130);
+                    blend(x - 1, y + g, col, 130); blend(x + kCell, y + g, col, 130);
+                }
+                rect(x, y, x + kCell, y + 1, edge); rect(x, y + kCell - 1, x + kCell, y + kCell, edge);
+                rect(x, y, x + 1, y + kCell, edge); rect(x + kCell - 1, y, x + kCell, y + kCell, edge);
+                for (int g = 1; g < kCell - 1; ++g) {   // dark inner line keeps the frame off the portrait
+                    blend(x + g, y + 1, 0x000000u, 110); blend(x + g, y + kCell - 2, 0x000000u, 110);
+                    blend(x + 1, y + g, 0x000000u, 110); blend(x + kCell - 2, y + g, 0x000000u, 110);
+                }
+                rect(x + kCell - 6, y + kCell - 8, x + kCell - 1, y + kCell - 1, mix(col, 0x000000u, 150));
+                digit(x + kCell - 5, y + kCell - 7, owner, 0xffffffu);
             }
         }
-
-        // Draw inactive equipped slot outline first, then P1's active slot cursor on top.
-        const bool flash = ((t / 180) & 1) != 0;
-        const int order_pl[2] = { (active_slot_ ^ 1) & 1, active_slot_ & 1 };
-        for (int idx = 0; idx < 2; ++idx) {
-            const int pl = order_pl[idx];
-            const bool is_active = (pl == (active_slot_ & 1));
-            if (!is_active && !slots[std::size_t(pl)].enabled) continue;
-            const int cur_slot = (is_active && on_random_[std::size_t(pl)] && has_rand) ? n : CharacterSelect::slot_of(cur[pl]);
-            if (cur_slot < 0) continue;
-            const int x = kGridX + (cur_slot % kCols) * kPitch, y = kGridY + (cur_slot / kCols) * kPitch;
-            const std::uint32_t base = pl ? 0x5cff7au : 0x38e0ffu;
-            const std::uint32_t col = is_active ? (flash ? 0xffffffu : base) : mix(base, 0x202030u, 96);
-            const int pad = 1;
-            rect(x - pad, y - pad, x + kCell + pad, y - pad + 2, col);
-            rect(x - pad, y - pad, x - pad + 2, y + kCell + pad, col);
-            rect(x - pad, y + kCell + pad - 2, x + kCell + pad, y + kCell + pad, col);
-            rect(x + kCell + pad - 2, y - pad, x + kCell + pad, y + kCell + pad, col);
-
-            const int tx = pl ? x + kCell - 8 : x - 1, ty = y + kCell - 6;
-            rect(tx, ty, tx + 9, ty + 7, is_active ? (pl ? 0x1c8038u : 0x187098u) : 0x2a2440u);
-            glyphs(tx + 1, ty + 1, pl, 0xffffffu);
+        if (at >= 0 && at < n) {   // the cursor
+            const int x = cs[std::size_t(at)].x, y = cs[std::size_t(at)].y;
+            const std::uint32_t col = ((t / 180) & 1) ? 0xffffffu : 0xffd24eu;
+            rect(x - 1, y - 1, x + kCell + 1, y + 1, col);
+            rect(x - 1, y + kCell - 1, x + kCell + 1, y + kCell + 1, col);
+            rect(x - 1, y - 1, x + 1, y + kCell + 1, col);
+            rect(x + kCell - 1, y - 1, x + kCell + 1, y + kCell + 1, col);
         }
     }
 
-    // Left (Guard 1) & Right (Guard 2) companion podiums
-    void podium(const gsp::Machine& m, int p, const PcSettings::CompanionSlot& sl,
-                unsigned long long t, unsigned long long ms) {
-        const int px = podium_x(p);
-        const int bay_x0 = p ? kPanelX1 + 1 : 4;
-        const int bay_x1 = p ? kW - 4 : kPanelX0 - 1;
-        const bool is_active = (p == (active_slot_ & 1));
-        const bool show_char = sl.enabled || (is_active && browsing_[std::size_t(p)]);
-        const int c = std::clamp(sl.character, 0, character::kCount - 1);
-        const auto& wspec = gsp::companion_weapon(c);
-        const std::uint32_t scol = gsp::companion_slot_color(p);
-        const std::uint32_t team = p ? 0x2a64e6u : 0xe62a2au;
-        const std::uint32_t sig = CharacterSelect::signature_colour(c);
-
-        // Backlight pillar
-        if (show_char) {
-            for (int y = 26; y < kFloorY + 6; ++y)
-                for (int dx = -18; dx <= 18; ++dx) {
-                    const int a = std::max(0, (18 - std::abs(dx)) * (sl.enabled ? 42 : 24) / 18);
-                    blend(px + dx, y, sl.enabled ? wspec.tint : scol, a);
-                }
-        }
-
-        // Turntable disc
-        for (int y = -5; y <= 5; ++y)
-            for (int x = -22; x <= 22; ++x) {
-                const double e = double(x * x) / (22.0 * 22.0) + double(y * y) / (5.0 * 5.0);
-                if (e > 1.0) continue;
-                const std::uint32_t rim = sl.enabled ? (locked_[std::size_t(p)] ? 0x58ff90u : scol)
-                                                     : (show_char ? 0xffd24eu : 0x3a3052u);
-                const std::uint32_t fill_c = show_char ? mix(team, sig, 64) : 0x161224u;
-                put(px + x, kFloorY + 2 + y, e > 0.72 ? rim : mix(fill_c, 0x0a0612u, std::clamp((y + 5) * 20, 0, 200)));
-            }
-
-        if (!show_char) return;
-
-        // 2x character sprite holding their exact Signature Weapon block (`wspec.torso_block`)
+    // A character standing at (px, floor_y) at k times size, holding their Signature Weapon.
+    // showcase: turn on the spot and fire it off; otherwise stand at ease facing the camera.
+    void sprite(const gsp::Machine& m, int c, int outfit, int px, int floor_y, int k,
+                unsigned long long since, bool showcase, std::uint32_t outline_c, int flash) {
         static constexpr int kDir[8] = {6, 8, 9, 10, 12, 10, 9, 8};
         static constexpr bool kMirror[8] = {false, false, false, false, false, true, true, true};
-        const unsigned long long since = swap_ms_[std::size_t(p)] && ms >= swap_ms_[std::size_t(p)]
-                                             ? ms - swap_ms_[std::size_t(p)] : t;
+        const auto& wspec = gsp::companion_weapon(c);
         const unsigned long long beat = since % 7600;
-        const int facing = beat < 3200 ? 0 : int((beat - 3200) / 550) % 8;
+        const int facing = showcase && beat >= 3200 ? int((beat - 3200) / 550) % 8 : 0;
         const int dir = kDir[facing];
         const int steps = std::max(1, character::run_steps(dir));
-        const int step = int(since / 75) % steps;
-        const auto pal = character::palette(m, p, c, c == 0 ? sl.outfit : 0);
+        const auto pal = character::palette(m, 0, c, c == 0 ? outfit : 0);
         const int stance = character::find_frame(1, dir, 0);
-        const int legs = facing == 0 && stance >= 0 ? stance : character::find_frame(0, dir, 0, step);
+        const int legs = facing == 0 && stance >= 0 ? stance : character::find_frame(0, dir, 0, int(since / 75) % steps);
         const int wblock = std::clamp(int(wspec.torso_block), 0, character::kWeaponBlocks - 1);
         const int tsteps = std::max(1, character::torso_steps(dir, wblock));
-        const bool firing = tsteps > 1 &&
+        const bool firing = showcase && tsteps > 1 &&
             ((beat >= 1100 && beat < 2200) || (beat >= 3200 && ((beat / 700) & 1) != 0));
         const int torso = character::find_frame(2, dir, wblock, firing ? int(since / 110) % tsteps : 0);
-        const int X = px / 2, Y = (kFloorY + 1) / 2 - character::foot_row(m, dir);
+        const int X = px / k, Y = floor_y / k - character::foot_row(m, dir);
         const bool mirror = kMirror[facing];
         layer_.assign(std::size_t(kW) * kH, kClear);
-        if (legs >= 0) character::draw_frame(m, c, pal, legs, layer_, kW, kH, X, Y, 2, mirror, false);
-        if (torso >= 0) character::draw_frame(m, c, pal, torso, layer_, kW, kH, X, Y, 2, mirror);
-        const std::uint32_t outline_c = sl.enabled ? mix(0xfff4c8u, wspec.tint, 90) : 0x7080a0u;
-        for (int y = 26; y < kFloorY + 10; ++y)
-            for (int x = std::max(bay_x0, 1); x < std::min(bay_x1, kW - 1); ++x) {
+        if (legs >= 0) character::draw_frame(m, c, pal, legs, layer_, kW, kH, X, Y, k, mirror, false);
+        if (torso >= 0) character::draw_frame(m, c, pal, torso, layer_, kW, kH, X, Y, k, mirror);
+        const int x0 = std::max(kInX0, px - 18 * k), x1 = std::min(kInX1, px + 18 * k);
+        const int y0 = std::max(kCardY0 + kHeadH, floor_y - 34 * k), y1 = std::min(kInY1, floor_y + 4 * k);
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) {
                 const std::size_t i = std::size_t(y) * kW + std::size_t(x);
-                if (layer_[i] != kClear) continue;
+                if (layer_[i] != kClear) { canvas_[i] = flash > 0 ? mix(layer_[i], 0xffffffu, flash) : layer_[i]; continue; }
                 if (layer_[i - 1] != kClear || layer_[i + 1] != kClear || layer_[i - kW] != kClear || layer_[i + kW] != kClear)
-                    blend(x, y, outline_c, sl.enabled ? 155 : 95);
+                    blend(x, y, outline_c, 150);
             }
-        for (int y = 26; y < kFloorY + 10; ++y)
-            for (int x = bay_x0; x < bay_x1; ++x) {
-                const std::size_t i = std::size_t(y) * kW + std::size_t(x);
-                if (layer_[i] != kClear)
-                    canvas_[i] = sl.enabled ? layer_[i] : mix(layer_[i], 0x161224u, 75);
-            }
+    }
+
+    // The plate across the top of the stage naming the character under the cursor.
+    void strip() {
+        rect(76, 33, 244, 43, 0xffd44eu);
+        rect(77, 34, 243, 42, kDark);
+        rect(159, 37, 161, 39, 0xffd44eu);
+    }
+
+    // One of the four guard cards.
+    void card(const gsp::Machine& m, int slot, const PcSettings::CompanionSlot& sl,
+              unsigned long long t, unsigned long long ms) {
+        const int x0 = card_x(slot), x1 = x0 + kCardW, cx = card_mid(slot);
+        const bool active = slot == slot_;
+        const bool flash = ((t / 200) & 1) != 0;
+        const std::uint32_t scol = gsp::companion_slot_color(slot);
+        for (int y = kCardY0; y < kCardY1; ++y)
+            for (int x = x0; x < x1; ++x) blend(x, y, 0x07040eu, active ? 110 : 170);
+        if (sl.enabled)   // backlight
+            for (int y = kCardY0 + kHeadH; y < kFloor + 2; ++y)
+                for (int dx = -24; dx <= 24; ++dx)
+                    blend(cx + dx, y, scol, std::max(0, (24 - std::abs(dx)) * (active ? 60 : 26) / 24));
+        rect(x0, kCardY0, x1, kCardY0 + kHeadH, head_paper(slot, active));
+        rect(x0 + 2, kPlateY - 1, x1 - 2, kCardY1 - 2, kDark);
+        rect(x0 + 8, kPhraseY - 2, x1 - 8, kPhraseY - 1, mix(scol, kDark, sl.enabled ? 120 : 215));
+
+        const std::uint32_t edge = active ? (flash ? 0xffffffu : 0xffd44eu)
+                                 : sl.enabled ? mix(scol, 0x0a0612u, 110) : 0x2c2440u;
+        auto frame = [&](int g, std::uint32_t c, int a) {
+            const int fx0 = x0 - g, fy0 = kCardY0 - g, fx1 = x1 - 1 + g, fy1 = kCardY1 - 1 + g;
+            for (int x = fx0; x <= fx1; ++x) { blend(x, fy0, c, a); blend(x, fy1, c, a); }
+            for (int y = fy0 + 1; y < fy1; ++y) { blend(fx0, y, c, a); blend(fx1, y, c, a); }
+        };
+        frame(0, edge, 256);
+        if (active) { frame(1, edge, 256); frame(2, 0xffd44eu, 110); frame(3, 0xffd44eu, 45); }
+
+        if (!sl.enabled) {
+            disc(cx, kFloor + 1, 20, 4, 0x3a3052u, 0x161224u);
+            const std::uint32_t plus = active ? (flash ? 0xffd44eu : 0x8a7430u) : 0x2c2440u;
+            rect(cx - 1, 70, cx + 1, 84, plus);
+            rect(cx - 7, 76, cx + 7, 78, plus);
+            return;
+        }
+        const int c = std::clamp(int(sl.character), 0, character::kCount - 1);
+        disc(cx, kFloor + 1, 20, 4, scol, mix(scol, 0x0a0612u, 170));
+        const auto at = pop_ms_[std::size_t(slot)];
+        const int pop = at && ms >= at && ms - at < 200 ? int(220 - (ms - at) * 220 / 200) : 0;
+        const unsigned long long since = active && slot_ms_ && ms >= slot_ms_ ? ms - slot_ms_ : t;
+        sprite(m, c, sl.outfit, cx, kFloor, 2, since, active, mix(0xfff4c8u, scol, 120), pop);
+    }
+
+    // READY TO START? over the dimmed page (the words go on in text_layer).
+    void prompt_panel(unsigned long long t) {
+        const bool flash = ((t / 200) & 1) != 0;
+        const int x0 = 92, x1 = 228, y0 = 58, y1 = 124;
+        for (int y = y0 + 3; y < y1 + 3; ++y)
+            for (int x = x0 + 3; x < x1 + 3; ++x) blend(x, y, 0x000000u, 170);
+        rect(x0, y0, x1, y1, 0xffd44eu);
+        rect(x0 + 1, y0 + 1, x1 - 1, y1 - 1, kPanel);
+        rect(x0 + 1, y0 + 1, x1 - 1, y0 + 15, kRed);
+        for (int b = 0; b < 2; ++b) {
+            const int bx0 = b ? 163 : 98, bx1 = bx0 + 59;
+            const bool on = confirm_choice_ == b;
+            rect(bx0, 90, bx1, 104, on ? (flash ? 0xffffffu : 0xffd44eu) : 0x3a3052u);
+            rect(bx0 + 1, 91, bx1 - 1, 103, on ? kRed : kDark);
+        }
     }
 
     void text_layer(HDC dc, const ArcadeMenuFont* font, int k, int ox, int oy,
-                    const std::array<PcSettings::CompanionSlot, 2>& slots, bool enhanced,
-                    unsigned long long t, unsigned long long ms) {
+                    const Slots& slots, bool enhanced, unsigned long long t, unsigned long long ms) {
         auto R = [&](int x0, int y0, int x1, int y1) { return RECT{ox + x0 * k, oy + y0 * k, ox + x1 * k, oy + y1 * k}; };
-        auto fill = [&](RECT r, COLORREF c) { SetDCBrushColor(dc, c); FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH))); };
-        auto text = [&](RECT r, const std::string& s, bool large, COLORREF ink, COLORREF paper, UINT align = DT_CENTER) {
-            if (font) { font->draw(dc, r, s, large, ink, paper, align); return; }
-            SetBkMode(dc, TRANSPARENT); SetTextColor(dc, ink);
+        auto raw = [&](RECT r, const std::string& s, bool large, std::uint32_t ink, std::uint32_t paper, UINT align) {
+            if (font) { font->draw(dc, r, s, large, to_colorref(ink), to_colorref(paper), align); return; }
+            SetBkMode(dc, TRANSPARENT); SetTextColor(dc, to_colorref(ink));
             DrawTextA(dc, s.c_str(), int(s.size()), &r, align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         };
-
-        const COLORREF red = RGB(127, 26, 28), gold = RGB(255, 212, 78), dark = RGB(12, 8, 22), white = RGB(240, 240, 232);
-        const COLORREF green = RGB(24, 118, 56), dim_bg = RGB(22, 18, 34), hint = RGB(150, 210, 215);
-        const COLORREF team_of[2] = {RGB(210, 42, 46), RGB(42, 100, 220)};
+        // The page's own words sit back with the page while the start prompt is up.
+        auto text = [&](RECT r, const std::string& s, std::uint32_t ink, std::uint32_t paper, UINT align = DT_CENTER) {
+            if (confirm_) {
+                const RECT panel = R(92, 58, 231, 127);   // and nothing writes over the prompt
+                if (r.left < panel.right && r.right > panel.left && r.top < panel.bottom && r.bottom > panel.top) return;
+                ink = mix(ink, kDimTo, kDimAmt); paper = mix(paper, kDimTo, kDimAmt);
+            }
+            raw(r, s, false, ink, paper, align);
+        };
+        const std::uint32_t gold = 0xffd44eu, white = 0xf0f0e8u, hint = 0x96d2d7u, quiet = 0x605a78u;
         const bool flash = ((t / 200) & 1) != 0;
+        const int picked = count(slots);
 
-        int on_count = 0;
-        for (const auto& s : slots) if (s.enabled) ++on_count;
+        // Under the cursor: name, then their Signature Weapon.
+        {
+            const auto& wspec = gsp::companion_weapon(cursor_);
+            text(R(80, 35, 157, 41), character::name(cursor_), white, kDark, DT_RIGHT);
+            if (enhanced) text(R(163, 35, 240, 41), wspec.name, wspec.tint, kDark, DT_LEFT);
+            else text(R(163, 35, 240, 41), "WIDESCREEN 16:9 ONLY", gold, kDark, DT_LEFT);
+        }
 
-        // Top marquee title aligned with the centre roster panel
-        fill(R(kPanelX0, 5, kPanelX1, 19), gold);
-        RECT tb = R(kPanelX0 + 2, 6, kPanelX1 - 2, 18);
-        fill(tb, red);
-        const std::string title = "* BODYGUARD COMPANIONS (" + std::to_string(on_count) + "/2) *";
-        text(R(kPanelX0 + 4, 7, kPanelX1 - 4, 17), title, true, gold, red);
-
-        // Left (Guard 1) and Right (Guard 2) Companion Bays
-        for (int p = 0; p < 2; ++p) {
-            const int cx = podium_x(p);
-            const int bx0 = p ? kPanelX1 + 2 : 5;
-            const int bx1 = p ? kW - 5 : kPanelX0 - 2;
-            const auto& sl = slots[std::size_t(p)];
-            const bool active = (p == (active_slot_ & 1));
-            const bool show_char = sl.enabled || (active && browsing_[std::size_t(p)]);
-            const COLORREF scol = to_colorref(gsp::companion_slot_color(p));
-            const COLORREF team = team_of[p];
-            const COLORREF hdr_bg = active ? (sl.enabled ? green : team) : (sl.enabled ? RGB(20, 74, 42) : RGB(32, 26, 48));
-
-            // Companion slot header plate
-            fill(R(bx0, 7, bx1, 18), active ? (flash ? white : gold) : (sl.enabled ? scol : RGB(60, 48, 76)));
-            fill(R(bx0 + 1, 8, bx1 - 1, 17), hdr_bg);
-            std::string hlabel = p ? "GUARD 2" : "GUARD 1";
-            if (sl.enabled) hlabel = p ? "GUARD 2 OK" : "GUARD 1 OK";
-            text(R(bx0 + 2, 9, bx1 - 2, 16), hlabel, false, (sl.enabled || active) ? white : RGB(145, 140, 165), hdr_bg);
-
-            if (!show_char) {
-                // Clean NONE state on empty pedestal
-                fill(R(bx0, 52, bx1, 74), active ? gold : RGB(50, 40, 70));
-                fill(R(bx0 + 1, 53, bx1 - 1, 73), dark);
-                text(R(bx0 + 2, 55, bx1 - 2, 63), "NONE", false, RGB(150, 145, 170), dark);
-                text(R(bx0 + 2, 64, bx1 - 2, 72), active ? "MOVE TO PICK" : "{LB}{RB} EDIT", false, active ? hint : RGB(115, 155, 170), dark);
-
-                fill(R(bx0, kFloorY + 10, bx1, kFloorY + 38), active ? scol : RGB(44, 36, 62));
-                fill(R(bx0 + 1, kFloorY + 11, bx1 - 1, kFloorY + 37), dim_bg);
-                text(R(bx0 + 2, kFloorY + 13, bx1 - 2, kFloorY + 21), "NO BODYGUARD", false, RGB(140, 136, 158), dim_bg);
-                text(R(bx0 + 2, kFloorY + 23, bx1 - 2, kFloorY + 34),
-                     active ? "{A} ADD  {Y:R} RAND" : "{LB}{RB} SWITCH",
-                     false, active ? hint : RGB(120, 150, 190), dim_bg);
+        // The four guard cards.
+        for (int i = 0; i < kSlots; ++i) {
+            const auto& sl = slots[std::size_t(i)];
+            const int x0 = card_x(i), x1 = x0 + kCardW;
+            const bool active = i == slot_;
+            const std::uint32_t scol = gsp::companion_slot_color(i);
+            const std::uint32_t head = head_paper(i, active);
+            text(R(x0 + 3, kCardY0 + 1, x1 - 3, kCardY0 + kHeadH - 1), "GUARD " + std::to_string(i + 1),
+                 active ? 0xffffffu : mix(scol, 0xffffffu, 60), head);
+            if (!sl.enabled) {
+                text(R(x0 + 4, kPlateY, x1 - 4, kPlateY + 7), "EMPTY", quiet, kDark);
+                if (active) text(R(x0 + 4, kPhraseY + 4, x1 - 4, kPhraseY + 11), "{A} PICK  {Y:R} RANDOM", hint, kDark);
                 continue;
             }
+            const int c = std::clamp(int(sl.character), 0, character::kCount - 1);
+            text(R(x0 + 4, kPlateY, x1 - 4, kPlateY + 7), character::name(c), mix(scol, 0xffffffu, active ? 150 : 70), kDark);
+            if (enhanced) text(R(x0 + 4, kPlateY + 8, x1 - 4, kPlateY + 13), gsp::companion_weapon(c).name, gsp::companion_weapon(c).tint, kDark);
 
-            const int cid = std::clamp(sl.character, 0, character::kCount - 1);
-            const auto& wspec = gsp::companion_weapon(cid);
-            const COLORREF wcol = to_colorref(wspec.tint);
-
-            // Character name plate
-            fill(R(bx0, kFloorY + 9, bx1, kFloorY + 20), sl.enabled ? gold : scol);
-            fill(R(bx0 + 1, kFloorY + 10, bx1 - 1, kFloorY + 19), sl.enabled ? red : dim_bg);
-            text(R(bx0 + 2, kFloorY + 11, bx1 - 2, kFloorY + 18),
-                 (active && on_random_[std::size_t(p)]) ? "RANDOM (?)" : character::name(cid),
-                 false, sl.enabled ? gold : white, sl.enabled ? red : dim_bg);
-
-            // Signature weapon card
-            fill(R(bx0, kFloorY + 22, bx1, kFloorY + 47), wcol);
-            fill(R(bx0 + 1, kFloorY + 23, bx1 - 1, kFloorY + 46), dark);
-            text(R(bx0 + 2, kFloorY + 24, bx1 - 2, kFloorY + 30), "WEAPON", false, RGB(150, 175, 190), dark);
-            text(R(bx0 + 2, kFloorY + 31, bx1 - 2, kFloorY + 39), wspec.name, false, wcol, dark);
-            text(R(bx0 + 2, kFloorY + 39, bx1 - 2, kFloorY + 45), wspec.blurb, false, white, dark);
-
-            // Action prompt card
-            const bool pop = swap_ms_[std::size_t(p)] && ms >= swap_ms_[std::size_t(p)] && (ms - swap_ms_[std::size_t(p)]) < 180;
-            fill(R(bx0, kFloorY + 49, bx1, kFloorY + 74), pop ? RGB(255, 255, 255) : (active ? (sl.enabled ? scol : gold) : RGB(60, 52, 82)));
-            fill(R(bx0 + 1, kFloorY + 50, bx1 - 1, kFloorY + 73), dim_bg);
-            if (!active) {
-                text(R(bx0 + 2, kFloorY + 52, bx1 - 2, kFloorY + 61),
-                     sl.enabled ? "READY!" : "EMPTY",
-                     false, sl.enabled ? RGB(120, 244, 156) : RGB(150, 145, 170), dim_bg);
-                text(R(bx0 + 2, kFloorY + 62, bx1 - 2, kFloorY + 71), "{LB}{RB} EDIT", false, hint, dim_bg);
-            } else if (!sl.enabled) {
-                text(R(bx0 + 2, kFloorY + 52, bx1 - 2, kFloorY + 61), "{A} EQUIP", false, flash ? white : gold, dim_bg);
-                text(R(bx0 + 2, kFloorY + 62, bx1 - 2, kFloorY + 71), "{Y:R} RANDOM", false, hint, dim_bg);
-            } else {
-                text(R(bx0 + 2, kFloorY + 52, bx1 - 2, kFloorY + 61),
-                     locked_[std::size_t(p)] ? "LOCKED IN!" : (p == 0 ? "{A} NEXT SLOT" : "{A} CONFIRM"),
-                     false, RGB(120, 244, 156), dim_bg);
-                text(R(bx0 + 2, kFloorY + 62, bx1 - 2, kFloorY + 71), "{X:DEL} NONE", false, RGB(255, 130, 130), dim_bg);
-            }
-            (void)cx;
-        }
-
-        // Centre bottom notice bar: what companions cost and where they play
-        {
-            const COLORREF bar_bg = enhanced ? RGB(16, 26, 44) : RGB(68, 36, 14);
-            fill(R(kPanelX0 + 2, 147, kPanelX1 - 2, kPanelY1 - 2), bar_bg);
-            if (!enhanced) {
-                text(R(kPanelX0 + 4, 148, kPanelX1 - 4, 156),
-                     "SWITCH GAME MODE TO WIDESCREEN 16:9 TO DEPLOY COMPANIONS", false, gold, bar_bg);
-                text(R(kPanelX0 + 4, 156, kPanelX1 - 4, 164),
-                     "UP TO 2 AI BODYGUARDS - SOLO, 2P CO-OP AND ONLINE", false, RGB(220, 210, 185), bar_bg);
-            } else {
-                text(R(kPanelX0 + 4, 148, kPanelX1 - 4, 156),
-                     "P1 PICKS UP TO 2 BODYGUARDS (+15% ENEMIES EACH)", false, gold, bar_bg);
-                text(R(kPanelX0 + 4, 156, kPanelX1 - 4, 164),
-                     "SOLO, CO-OP AND ONLINE - RANKS ON THE COMPANIONS BOARD", false, RGB(145, 236, 180), bar_bg);
+            if (confirm_ && (i == 1 || i == 2)) continue;   // half a quote would show under the prompt
+            // Their catchphrase: a new line every few seconds, typed on.
+            const unsigned long long said = spoken(i, t, ms);
+            const auto all = phrases(c);
+            const auto lines = CharacterSelect::wrap_quote(all[std::size_t(said / kPhraseMs) % all.size()], 3);
+            const unsigned long long age = said % kPhraseMs;
+            std::size_t total = 0;
+            for (const auto& l : lines) total += l.size();
+            std::size_t reveal = age >= 260 ? total : std::max<std::size_t>(2, total * std::size_t(age) / 260);
+            const int nl = int(lines.size()), line_h = nl == 1 ? 7 : 5;
+            const int top = kPhraseY + (17 - nl * line_h - (nl - 1)) / 2;
+            for (int li = 0; li < nl && reveal > 0; ++li) {
+                const auto& full = lines[std::size_t(li)];
+                const std::size_t take = std::min(reveal, full.size());
+                reveal -= take;
+                const int ly = top + li * (line_h + 1);
+                text(R(x0 + 4, ly, x1 - 4, ly + line_h), full.substr(0, take), active ? 0xfff6c4u : 0xb8b0a0u, kDark);
             }
         }
 
-        // Bottom controls bar
-        fill(R(6, kH - 13, 314, kH - 5), dark);
-        text(R(8, kH - 12, 232, kH - 6),
-             "{DPAD} PICK  {A} EQUIP  {LB}{RB} SLOT  {X:DEL} NONE  {Y:R} RAND",
-             false, hint, dark, DT_LEFT);
-        fill(R(236, kH - 13, 314, kH - 5), flash ? gold : RGB(190, 150, 60));
-        fill(R(237, kH - 12, 313, kH - 6), red);
-        text(R(238, kH - 12, 312, kH - 6), "{B} DONE", false, white, red);
+        // One line of controls.
+        text(R(kInX0 + 3, 143, 234, 148),
+             std::string("{LB:Q}{RB:E} SLOT  {A} PICK  ") +
+                 (slots[std::size_t(slot_)].enabled ? "{X:DEL} REMOVE  " : "") + "{Y:R} RANDOM  {B} BACK",
+             hint, kDark, DT_LEFT);
+        text(R(241, 143, kInX1 - 3, 148),
+             "{START:SPACE} START " + std::to_string(picked) + "/" + std::to_string(kSlots), white, kRed);
+
+        if (!confirm_) return;
+        raw(R(96, 61, 224, 71), "READY TO START?", true, flash ? white : gold, kRed, DT_CENTER);
+        const std::string squad = picked == 0 ? "NO BODYGUARDS - GOING IN ALONE"
+                                : std::to_string(picked) + (picked == 1 ? " BODYGUARD" : " BODYGUARDS") + " READY";
+        raw(R(98, 77, 222, 84), squad, false, white, kPanel, DT_CENTER);
+        raw(R(101, 93, 154, 101), "START GAME", false, confirm_choice_ == 0 ? white : quiet, confirm_choice_ == 0 ? kRed : kDark, DT_CENTER);
+        raw(R(166, 93, 219, 101), "CHANGE GUARDS", false, confirm_choice_ == 1 ? white : quiet, confirm_choice_ == 1 ? kRed : kDark, DT_CENTER);
+        raw(R(98, 110, 222, 117), "{LR} CHOOSE  {A} SELECT  {B} BACK", false, hint, kPanel, DT_CENTER);
     }
 
     bool open_ = false;
-    int active_slot_ = 0;
-    std::array<bool, 2> browsing_{false, false};
-    std::array<bool, 2> locked_{false, false};
-    std::array<bool, 2> on_random_{false, false};
+    bool accepted_ = false;
+    bool confirm_ = false;                  // the READY TO START? prompt is up
+    int confirm_choice_ = 0;                // 0 start the game, 1 change the guards
+    int cursor_ = 0;                        // the character under the roster cursor
+    int slot_ = 0;                          // the active guard slot
     unsigned long long opened_ = 0;
-    std::array<unsigned long long, 2> swap_ms_{};
+    unsigned long long slot_ms_ = 0;        // when the active slot last changed
+    std::array<unsigned long long, std::size_t(kSlots)> pop_ms_{};   // when each guard joined
     std::uint64_t rng_ = 0x7a1c0b3e5d94f211ull;
 };
 

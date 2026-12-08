@@ -189,7 +189,7 @@ if(STV_L8_GENERATED)
   endif()
  endif()
  if(NOT WIN32 AND STV_PLAYER_INPUTS)
-  add_executable(SmashTV src/host/sdl_main.cpp)
+  add_executable(SmashTV src/host/sdl_main.cpp src/host/audio_fx.cpp)
   target_compile_definitions(SmashTV PRIVATE STV_RECOMP_ACHIEVEMENTS)
   # Unix archive linkers resolve left to right. The GSP run loop asks the
   # translated archive for the chunk to dispatch, so scan that archive next.

@@ -44,6 +44,7 @@ HOST_CXX_FILES = [
     "src/snd/hifi.cpp",
     "src/snd/voices.cpp",
     "src/game/cosched.cpp",
+    "src/host/audio_fx.cpp",
     "src/host/sdl_main.cpp",
     "third_party/ymfm/ymfm_opm.cpp",
 ]
@@ -57,6 +58,11 @@ HOST_HEADERS_EXPLICIT = [
     "include/stv/host/achievements_table.inc",
     "include/stv/host/recomp_achievements.hpp",
     "include/stv/host/sdl_pads.hpp",
+    "include/stv/host/sdl_menu.hpp",
+    "include/stv/host/pixel_font_data.hpp",
+    "include/stv/host/audio_fx.hpp",
+    "include/stv/host/display_sync.hpp",
+    "include/stv/host/aim_crosshair.hpp",
     "include/stv/host/pad.hpp",
     "include/stv/host/characters.hpp",
     "include/stv/host/character_packs.inc",
@@ -104,6 +110,15 @@ Prerequisites
     Fedora/RHEL/Rocky/Alma:      sudo dnf install gcc-c++ python3
     Arch/Manjaro/EndeavourOS:    sudo pacman -S --needed base-devel python
     openSUSE:                    sudo zypper install gcc-c++ python3
+- Steam Deck / SteamOS has no compiler on its read-only system. Build once in
+  Desktop Mode (Konsole, in this folder) inside a distrobox container; the
+  built player then runs directly on SteamOS, including Gaming Mode:
+    distrobox create --yes --name smashtv --image debian:12
+    distrobox enter smashtv -- sudo apt-get update
+    distrobox enter smashtv -- sudo apt-get install -y g++ python3
+    distrobox enter smashtv -- ./SmashTV --prepare --rom=/path/to/smashtv.zip --data="$HOME/.local/share/SmashTV"
+  Then add ./SmashTV to Steam as a Non-Steam Game. A package update needs
+  the --prepare step again.
 - SDL3 is NOT required: the package bundles SDL3 3.2 (zlib license) for x86_64
   glibc 2.29+ systems (Ubuntu 20.04+, Debian 11+, Fedora 32+, RHEL 9, Arch,
   openSUSE, SteamOS and similar). X11, Wayland, PipeWire/PulseAudio/ALSA and
@@ -129,9 +144,40 @@ Controls (SDL3 player)
 - Move: W/A/S/D or Left Stick (P2: I/J/K/L or Pad 2)
 - Fire: Arrow Keys or Right Stick (P2: Numpad 8/4/5/6 or Pad 2)
 - Coin: 5 (P1) / 6 (P2)   |   Start: 1 (P1) / 2 (P2) / Pad A
-- Fullscreen: F11 / Alt+Enter   |   Pause: Esc / F1 / P / Pad Start (Q / Pad A quits while paused)
-- Service / Operator Menu: F2 (Test) / 9 (Service Credit)
-- Options: --swap-pads, --deadzone=4000..24000, or custom keys.cfg in your data folder
+- Fullscreen: F11 / Alt+Enter   |   In-Game Menu: Esc / F1 / P / Pad Start
+- Service / Operator Menu: F2 (Test) / 9 (Service Credit), or via the Pause Menu
+- In-Game Menu includes Game (Widescreen 16:9 / Classic 4:3, Weapon Variants,
+  Aim Crosshair, Bonus Skip), Controls (Keyboard/Gamepad remapping, Pad Swap,
+  Stick Deadzone), Video (Fullscreen, Scaling, Filter, VSync, CRT Scanlines,
+  Show FPS), and Audio (Master Volume, Mute, Hi-Fi, Stereo Wide, Reverb).
+- Controls & settings are saved automatically to ~/.local/share/SmashTV/keys.cfg
+  and sdl-settings.cfg (or ./data in --portable mode).
+- Steam Deck / SteamOS: automatically applies handheld first-run defaults
+  (1280x800 fullscreen, Sharp filter for crisp pixels at the panel's
+  non-integer scale, Widescreen 16:9, aiming crosshair, 10000 stick deadzone).
+  In Gaming Mode the player's own VSync is off because gamescope already
+  presents tear-free; this removes a frame of input latency and keeps full
+  game speed when the Deck refresh rate is set below 55 Hz.
+- Smoothest scrolling on a Steam Deck: in the Quick Access Menu > Performance
+  set the Refresh Rate to 55 Hz for this game and leave the frame limiter
+  off. The arcade board draws 54.7 pictures a second, so a 60 Hz panel must
+  repeat one about five times a second (visible scroll judder). At 55 Hz
+  Display Sync (default on for the Deck) advances exactly one game frame per
+  refresh: every picture is held for the same time, nothing is blended or
+  interpolated, and the game and sound run 0.54% faster than the board.
+  At any other refresh rate the game keeps the exact 54.7 Hz arcade timing.
+  Untouched older handheld defaults are upgraded once on the next start.
+- Video > Display Sync (default off on desktops): the same lock on 55, 110,
+  165 or 220 Hz displays. It turns itself off if the display does not
+  actually pace at that rate. A variable-refresh display with VSync off
+  already shows exact 54.7 Hz without it.
+- Sound output now follows the game clock with a small resampling ratio
+  (at most 0.5%) and a 30 ms cushion instead of dropping or starving.
+- Video > Filter: Nearest, Linear, or Sharp (whole-number prescale followed
+  by one linear resample; recommended for any non-integer window size).
+- CLI overrides: --classic, --widescreen, --fullscreen, --windowed, --steamdeck,
+  --swap-pads, --deadzone=4000..24000
+- --frames=N --benchmark runs N unpaced frames and prints the time per frame.
 
 Notes
 -----
@@ -196,6 +242,8 @@ def linux_profile_for(version: str) -> dict:
         "saves": [
             "{data}/cmos-l8.bin",
             "{data}/cmos-l8-16x9.bin",
+            "{data}/keys.cfg",
+            "{data}/sdl-settings.cfg",
             "{data}/achievements.txt",
         ],
         "looks": base["looks"],
@@ -347,7 +395,7 @@ def package(out_dir: Path, version: str, sdl3_dir: Path | None = DEFAULT_SDL3):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--version", default="1.0.18")
+    parser.add_argument("--version", default="1.0.21")
     parser.add_argument("--sdl3-dir", type=Path, default=DEFAULT_SDL3,
                         help="Output of tools/release/linux_sdl3/build_sdl3.sh")
     parser.add_argument("--no-bundled-sdl", action="store_true",
