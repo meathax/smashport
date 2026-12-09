@@ -301,6 +301,34 @@ void Machine::queue_aimed_sprite() {
     }
 }
 
+// Every aimed-shot cel, rotated exactly as draw_aimed_sprite's per-pixel path rotates it (same
+// expressions, so the same bits). 2 x 496 directions x 24 x 24 pens; about ten milliseconds once.
+void Machine::build_aimed_shot_pixels() {
+    constexpr int size=24, directions=8*62;
+    std::vector<u8> table(std::size_t(2)*directions*size*size,0);
+    for(unsigned key=0;key<2u*directions;++key){
+        const u32 img=key<directions ? 0xfffbe520 : 0xfffbe6a0;
+        const double angle=(int(key%directions)-directions/2)*eighth/62;
+        const auto anchor=rlong(*this,img+32);
+        const auto pixels=(rlong(*this,img+64)-0x02000000u)>>3;
+        const int artWidth=rw(img), artHeight=rw(img+16), artStride=(artWidth+3)&~3;
+        const Point pivot{s16(anchor),s16(anchor>>16)};
+        const auto sample=[&](int x,int y)->u8 {
+            if(x<0 || x>=artWidth || y<0 || y>=artHeight)return 0;
+            const auto index=std::size_t(pixels)+y*artStride+x;
+            return index<gfx.size() ? gfx[index] : 0;
+        };
+        const double cosA=det::cos(angle), sinA=det::sin(angle);
+        u8* const cel=table.data()+std::size_t(key)*size*size;
+        for(int v=0;v<size;++v)for(int u=0;u<size;++u){
+            const int dx=u-size/2, dy=v-size/2;
+            cel[v*size+u]=sample(pivot.x+int(std::lround(dx*cosA+dy*sinA)),
+                                 pivot.y+int(std::lround(dy*cosA-dx*sinA)));
+        }
+    }
+    aimed_shot_pixels=std::make_shared<const std::vector<u8>>(std::move(table));
+}
+
 void Machine::draw_aimed_sprite(u32 offset,int width,int height,int x,int y,int stride,u16 palette_bank) {
     u32 relative=offset-aim_graphics_base;
     constexpr int size=24, directions=8*62;
@@ -321,6 +349,38 @@ void Machine::draw_aimed_sprite(u32 offset,int width,int height,int x,int y,int 
         const auto index=std::size_t(pixels)+y*artStride+x;
         return index<gfx.size() ? gfx[index] : 0;
     };
+    // A whole or row-clipped cel inside its 24x24 box: the rotated pixels come from the table
+    // (same values as the per-pixel rotation below), and a tinted shot searches the palette once
+    // per colour instead of once per pixel.
+    if(start%size+width<=size && start/size+height<=size && width>0 && height>0){
+        if(!aimed_shot_pixels)build_aimed_shot_pixels();
+        const u8* const cel=aimed_shot_pixels->data()+std::size_t(key)*size*size+std::size_t(start);
+        const u32 tint=dma_tint;
+        const u16 tag=dma_object_tag;
+        const s32 depth=dma_object_depth;
+        const bool coverage=!sprite_coverage.empty(), tags=!vram_tag.empty(), depths=!vram_depth.empty();
+        u8 tint_seen[256]; u16 tint_pen[256];
+        if(tint)std::memset(tint_seen,0,sizeof tint_seen);
+        for(int row=0;row<height;++row){
+            const u8* const pens=cel+std::size_t(row)*size;
+            const auto line=std::size_t(y+row)*vram_w+x;
+            for(int col=0;col<width;++col){
+                const u8 pen=pens[col];
+                if(!pen)continue;
+                const auto cell=line+col;
+                u16 w=u16(palette_bank|pen);
+                if(tint){
+                    if(!tint_seen[pen]){ tint_seen[pen]=1; tint_pen[pen]=variant_pen(w,tint); }
+                    w=tint_pen[pen];
+                }
+                vram[cell]=w;
+                if(coverage){ sprite_coverage[cell]=world_ink; shadow_underlay[cell]=0; }
+                if(tags){ vram_tag[cell]=tag; if(!tag)vram_back[cell]=w; }
+                if(depths)vram_depth[cell]=depth;
+            }
+        }
+        return;
+    }
     // det::cos/det::sin are pure; one evaluation per sprite gives the same
     // bits as the former four evaluations per pixel.
     const double cosA=det::cos(angle), sinA=det::sin(angle);
@@ -1203,6 +1263,7 @@ bool apply_enhanced(Machine& m, int widen) {
     }
     m.enhanced_data = std::move(working);
     m.gfx = std::move(working_gfx);
+    m.aimed_shot_pixels.reset();   // rebuilt from the new art on the first aimed shot
     m.static_data_replaced();
     return true;
 }
@@ -1459,7 +1520,7 @@ u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data) {
     // Ruleset 20: the extra enemies a companion brings pay proportionally less, so the score
     // (and its extra lives) keeps the same pace as the same team without companions.
     // Ruleset 21: the award is the difficulty's (NORMAL 19% solo / 16% co-op over 1.15x the
-    // enemies, HARD 22/18% over 1.5x, INSANE 18/15% over 3x: a room pays about 1 / 1.5 / 2.5x),
+    // enemies, HARD 22/18% over 1.5x, INSANE 18/15% over 2x: a room pays about 1 / 1.5 / 1.65x),
     // and a team with AI companions keeps kCompanionScorePct of a room's score.
     const TeamScale team = team_scale(m);
     u32 paid = v * difficulty_tuning(m.difficulty).award_pct[team.coop ? 1 : 0] / 100u;

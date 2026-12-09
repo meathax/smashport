@@ -404,6 +404,9 @@ void RollbackSession::receive_state() {
         if (!resyncing()) {
             for (const auto& entry : hs) {
                 if (entry.first < resync_floor_) continue;
+                // A peer's confirmed frames never run far past the local frame: a corrupt or
+                // hostile frame number must not sit in the pending list for the whole session.
+                if (u64(entry.first) > u64(runner_.frame()) + u64(kWindow) * 4 || remote_hashes_.size() >= 1024) continue;
                 if (entry.first < checked_.size() && checked_[entry.first]) continue;
                 const bool dup = std::any_of(remote_hashes_.begin(), remote_hashes_.end(),
                                              [&](const auto& existing) { return existing.first == entry.first; });

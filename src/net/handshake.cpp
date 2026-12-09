@@ -115,7 +115,11 @@ Handshake::State Handshake::step(Transport& t) {
             }
         } else {
             if (type == 'X') {
-                state_ = State::Failed, error_ = "host refused: " + std::string(d.begin() + std::ptrdiff_t(at), d.end());
+                // The reason is shown on screen: keep it short, printable text whatever the peer sent.
+                std::string why;
+                for (std::size_t i = at; i < d.size() && why.size() < 80; ++i)
+                    if (d[i] >= 0x20 && d[i] < 0x7f) why.push_back(char(d[i]));
+                state_ = State::Failed, error_ = "host refused: " + why;
                 return state_;
             }
             if (type == (room_transfer_ ? 'V' : 'W')) {

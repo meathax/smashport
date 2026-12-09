@@ -330,6 +330,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nprize_bursts=" << int(settings.prize_bursts)
            << "\ninstant_replay=" << int(settings.instant_replay)
            << "\nannouncer=" << settings.announcer
+           << "\ndifficulty=" << settings.difficulty
            << "\nitem_names=" << int(settings.item_names)
            << "\noutfit_p1=" << settings.outfit[0] << "\noutfit_p2=" << settings.outfit[1]
            << "\nbutton_prompts=" << settings.prompt_style

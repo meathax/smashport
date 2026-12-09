@@ -90,7 +90,8 @@ static_assert(kWidescreenRuleset >= 2 && kWidescreenRuleset < 100, "Widescreen b
 inline constexpr LeaderboardBoardName kWidescreenBoard = widescreen_board_name(kWidescreenRuleset);
 // Ruleset 21 ("wide21"): one Widescreen board for every difficulty and team. Each row carries
 // the difficulty the run was played on and how many AI companions fought (LeaderboardRunTag);
-// the former COMPANIONS ("compN") and INSANE ("insaneN") boards are retired.
+// the former COMPANIONS ("compN") and INSANE ("insaneN") boards are retired. Ruleset 22
+// ("wide22", 10 December 2026) keeps that board layout for the tank-shot and companion AI changes.
 // Build label sent with every submission. The Worker accepts scores only from
 // the release labels listed in its GAMES "versions" rule, so bump this with
 // each public release and add the new label there before publishing.

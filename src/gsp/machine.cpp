@@ -156,6 +156,7 @@ void Machine::static_data_replaced() {
     static std::atomic<u64> next{0};
     static_revision = ++next;
     retail_shadow_pixels.reset();
+    aimed_shot_pixels.reset();
 }
 
 bool Machine::load_roms(const std::string& path, std::string& error) {
@@ -308,6 +309,13 @@ static_assert(Machine::kObservedRamEnd == display_queue_base + display_records *
 static_assert(Machine::kDisplayQueueBase == display_queue_base);
 static_assert(object_pool_base + object_slots * object_stride <= display_queue_base);
 constexpr u16 has_shadow_underlay=0x8000;
+
+// Scanline and blitter loops name non-overlapping buffers through this, so the compiler may vectorise them.
+#if defined(_MSC_VER)
+#define STV_RESTRICT __restrict
+#else
+#define STV_RESTRICT __restrict__
+#endif
 
 u16 display_pen(u16 pixel) {
     return u16(((pixel & 0xc000) >> 8) | (pixel & 0x0f3f));
@@ -687,65 +695,97 @@ void Machine::render_line(int scanline) {
         if(depth_out){ std::fill(depth_out, depth_out + first, kDepthBackground); std::fill(depth_out + last, depth_out + vram_w, kDepthBackground); }
     }
     const usize row_base=usize(rowaddr&511)*vram_w;
-    // Locals for the per-pixel loops (MSVC reloads members after every u16
-    // store otherwise); none of these buffers is resized during a scanline.
+    // The displayed columns as wrap-free runs: `column` advances by one per pixel and wraps at
+    // the page width, so each run is plain contiguous memory in every per-column buffer. None
+    // of these buffers is resized during a scanline and none overlaps another (STV_RESTRICT),
+    // which lets the passes below compile to straight vector loops.
     const int line_end=std::min(hsblnk, int(vram_w));
-    if (write_shown) {
-        const u8* const cov=sprite_coverage.data()+row_base;
-        const u16* const under_row=shadow_underlay.data()+row_base;
-        const u16* const tag_row=vram_tag.data()+row_base;
-        const u16* const back_row=vram_back.data()+row_base;
-        const s32* const depth_row=depth_out ? (vram_depth.data()+row_base) : nullptr;
-        u64* const scanned=scanned_draw.data();
-        const auto* const history=drawn_history.data();
-        u16 last_tag=0;
-        for (int x = heblnk; x < line_end; ++x) {
-            const int column=coladdr++ & wmask;
-            const u16 pen = display_pen(src[column]);
-            dest[x] = pen;
-            const u16 s = u16(pen | (u16(cov[column])<<12));
-            shown[x]=s;
-            const u16 under=under_row[column];
-            clean[x]=(under&has_shadow_underlay)?u16(under&~has_shadow_underlay):s;
-            const u16 raw_tag=tag_row[column];
-            if((raw_tag & blast_tag_bit) && hide_stock_blasts){
-                // Stock explosion disc: present the floor captured beneath it.
-                const u16 floor=display_pen(back_row[column]);
-                shown[x]=clean[x]=behind[x]=floor;tagged[x]=0;
-                if(depth_out)depth_out[x]=kDepthBackground;
-                continue;
-            }
-            const u16 tag=u16(raw_tag & ~blast_tag_bit);
-            tagged[x]=tag;
-            if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
-            // Background art keeps its own coverage; under a world sprite it is floor.
-            behind[x]=tag?display_pen(back_row[column]):s;
-            if(depth_out)depth_out[x]=depth_row[column];
+    const auto for_runs=[&](auto&& run){
+        int column=coladdr0 & wmask;
+        for(int x=heblnk;x<line_end;){
+            const int n=std::min(line_end-x, wmask+1-column);
+            run(usize(x), usize(column), usize(n));
+            x+=n; column=0;
         }
+    };
+    // Motion bookkeeping: every world-sprite tag on the scanned line records the frame its
+    // object was last drawn. The stored value does not change within a line, so one store per
+    // run of equal tags is the same as one per pixel; four clear tags are skipped at a time.
+    u64* const scanned=scanned_draw.empty() ? nullptr : scanned_draw.data();
+    const auto* const history=drawn_history.data();
+    const auto note_tags=[&](const u16* tags, usize n, u16 strip){
+        u16 last_tag=0;
+        usize i=0;
+        while(i<n){
+            if(i+4<=n){
+                u64 four; std::memcpy(&four,tags+i,sizeof four);
+                if(!four){ i+=4; continue; }
+            }
+            const u16 tag=u16(tags[i] & ~strip);
+            if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
+            ++i;
+        }
+    };
+    if (write_shown) {
+        const bool hide_blasts=hide_stock_blasts;
+        for_runs([&](usize x, usize column, usize n){
+            const u16* STV_RESTRICT const in=src+column;
+            const u8* STV_RESTRICT const cov=sprite_coverage.data()+row_base+column;
+            const u16* STV_RESTRICT const under=shadow_underlay.data()+row_base+column;
+            const u16* STV_RESTRICT const tag_in=vram_tag.data()+row_base+column;
+            const u16* STV_RESTRICT const back_in=vram_back.data()+row_base+column;
+            u16* STV_RESTRICT const out=dest+x;
+            u16* STV_RESTRICT const show=shown+x;
+            u16* STV_RESTRICT const cl=clean+x;
+            u16* STV_RESTRICT const tg=tagged+x;
+            u16* STV_RESTRICT const bh=behind+x;
+            for(usize i=0;i<n;++i){
+                const u16 pen=display_pen(in[i]);
+                out[i]=pen;
+                show[i]=u16(pen | (u16(cov[i])<<12));
+            }
+            for(usize i=0;i<n;++i){
+                const u16 u=under[i];
+                cl[i]=(u&has_shadow_underlay) ? u16(u&~has_shadow_underlay) : show[i];
+            }
+            u16 any=0;
+            for(usize i=0;i<n;++i){
+                const u16 raw_tag=tag_in[i];
+                any=u16(any|raw_tag);
+                const u16 tag=u16(raw_tag & ~blast_tag_bit);
+                tg[i]=tag;
+                // Background art keeps its own coverage; under a world sprite it is floor.
+                bh[i]=tag ? display_pen(back_in[i]) : show[i];
+            }
+            if(depth_out) std::memcpy(depth_out+x, vram_depth.data()+row_base+column, n*sizeof(s32));
+            if(hide_blasts && (any & blast_tag_bit)){
+                // Stock explosion disc: present the floor captured beneath it.
+                for(usize i=0;i<n;++i){
+                    if(!(tag_in[i] & blast_tag_bit))continue;
+                    const u16 floor=display_pen(back_in[i]);
+                    show[i]=cl[i]=bh[i]=floor; tg[i]=0;
+                    if(depth_out)depth_out[x+i]=kDepthBackground;
+                }
+            }
+            if(any) note_tags(tg, n, 0);
+        });
     } else if (shown) {
         // Predicted picture replaces this tick: keep the motion-history
         // bookkeeping the next scanout depends on (and frame rows if needed).
-        const u16* const tag_row=vram_tag.data()+row_base;
-        u64* const scanned=scanned_draw.data();
-        const auto* const history=drawn_history.data();
-        u16 last_tag=0;
-        if (write_frame) {
-            for (int x = heblnk; x < line_end; ++x) {
-                const int column=coladdr++ & wmask;
-                dest[x]=display_pen(src[column]);
-                const u16 tag=u16(tag_row[column] & ~blast_tag_bit);
-                if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
+        for_runs([&](usize x, usize column, usize n){
+            if (write_frame) {
+                const u16* STV_RESTRICT const in=src+column;
+                u16* STV_RESTRICT const out=dest+x;
+                for(usize i=0;i<n;++i) out[i]=display_pen(in[i]);
             }
-        } else {
-            for (int x = heblnk; x < line_end; ++x) {
-                const int column=coladdr++ & wmask;
-                const u16 tag=u16(tag_row[column] & ~blast_tag_bit);
-                if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
-            }
-        }
+            note_tags(vram_tag.data()+row_base+column, n, blast_tag_bit);
+        });
     } else if (write_frame) {
-        for (int x = heblnk; x < line_end; ++x)
-            dest[x]=display_pen(src[coladdr++ & wmask]);
+        for_runs([&](usize x, usize column, usize n){
+            const u16* STV_RESTRICT const in=src+column;
+            u16* STV_RESTRICT const out=dest+x;
+            for(usize i=0;i<n;++i) out[i]=display_pen(in[i]);
+        });
     }
     if (write_frame) {
         for(const auto& p:vanish_now){   // missed-pickup vanish, over the composed line
@@ -1061,6 +1101,8 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
         }
         }
     }
+    u8 tint_seen[256]; u16 tint_pen[256];   // variant_pen per colour index of this draw (tinted draws only)
+    if (tint) std::memset(tint_seen, 0, sizeof tint_seen);
     const auto shadow_pixel=[&](u32 at){
         return atlas_px && at<atlas_size && atlas_px[at]==sprite_shadows::Shadow;
     };
@@ -1163,6 +1205,50 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
                         if (const u8 p = px(o)) dest[tx & txmask] = u16(pal | p);
                 }
                 break;
+            }
+            if (dma_capture_slot < 0 && width > 0) {
+                // The common world sprite (enemies, players, companions, shots): the row neither wraps
+                // the page nor leaves the art, so every buffer is addressed directly. Each drawn pixel
+                // gets exactly the stores of put(pal|p, shadow) below; clipped columns are skipped
+                // as put skips them.
+                const int lo = dx > 0 ? xpos : xpos - (width - 1);
+                if (lo >= 0 && lo + width - 1 <= txmask && u64(o) + u64(width) <= gfx_size) {
+                    int i0 = 0, i1 = width;   // source columns inside the side clip
+                    if (dx > 0) { i0 = std::max(0, clip_x0 - xpos); i1 = std::min(width, clip_x1 - xpos + 1); }
+                    else { i0 = std::max(0, xpos - clip_x1); i1 = std::min(width, xpos - clip_x0 + 1); }
+                    const u8* STV_RESTRICT const src_row = gfx_px + o;
+                    const u8* const shadow_row = atlas_px && u64(o) + u64(width) <= atlas_size ? atlas_px + o : nullptr;
+                    const bool hide_blasts = hide_stock_blasts;
+                    for (int i = i0; i < i1; ++i) {
+                        const u8 p = src_row[i];
+                        if (!p) continue;
+                        const int x = xpos + i * dx;
+                        const usize cell = row + usize(x);
+                        const u16 v = u16(pal | p);
+                        const bool blob = shadow_row ? shadow_row[i] == sprite_shadows::Shadow : shadow_pixel(o + u32(i));
+                        if (cov_px) {
+                            u16& under = under_px[cell];
+                            if (!blob) under = 0;
+                            else if (!under) {
+                                const bool over_hidden_blast = hide_blasts && tag_px && (tag_px[cell] & blast_tag_bit);
+                                under = has_shadow_underlay | (over_hidden_blast ? display_pen(back_px[cell]) : u16(display_pen(dest[x]) | (u16(cov_px[cell]) << 12)));
+                            }
+                            cov_px[cell] = foreground;
+                        }
+                        u16 w = v;
+                        if (tint) {   // one palette search per colour of this draw, not per pixel
+                            if (!tint_seen[p]) { tint_seen[p] = 1; tint_pen[p] = variant_pen(v, tint); }
+                            w = tint_pen[p];
+                        }
+                        dest[x] = w;
+                        if (tag_px) {
+                            tag_px[cell] = object_tag;
+                            if (!object_tag) back_px[cell] = w;
+                        }
+                        if (depth_px && !blob) depth_px[cell] = object_depth;
+                    }
+                    break;
+                }
             }
             for(int x=0;x<width;++x,tx+=dx,++o){
                 const u8 p=px(o);
@@ -1537,8 +1623,11 @@ void Machine::ww_slow(u32 a, u16 v) {
     if (a >= 0x01800000u && a < 0x01820000u) {
         const u32 k = (a - 0x01800000u) >> 4;
         palette[k] = v;
-        pens[k & 0x0fff] = pen_rgb(v);
-        ++palette_epoch;
+        // Only a pen that really changes colour invalidates the tint and emblem caches: the game
+        // rewrites whole unchanged palettes, and every invalidation costs a nearest-colour search
+        // of all 4096 pens for each tinted colour on screen.
+        const u32 rgb = pen_rgb(v);
+        if (pens[k & 0x0fff] != rgb) { pens[k & 0x0fff] = rgb; ++palette_epoch; }
         return;
     }
     if ((a & ~0x00080000u) >= 0x01a00000u && (a & ~0x00080000u) < 0x01a000a0u) {

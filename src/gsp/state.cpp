@@ -378,6 +378,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             prog.swap(staged.prog); enhanced_data.swap(staged.enhanced_data); gfx.swap(staged.gfx);
             static_data_replaced();
             retail_shadow_pixels=std::move(staged.retail_shadow_pixels);
+            aimed_shot_pixels=std::move(staged.aimed_shot_pixels);
         }
         copy_scalars(*this, staged);
         move_inputs=staged.move_inputs;

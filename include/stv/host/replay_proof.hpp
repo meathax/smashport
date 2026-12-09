@@ -48,9 +48,12 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // replaces Insane Mode; 0-4 AI companions in every difficulty with a tapering enemy tax and
 // score share; one Widescreen board whose rows carry the difficulty and the companion count;
 // proof format 5 records the difficulty and the four-slot roster - include/stv/gsp/difficulty.hpp).
+// Ruleset 22 (10 December 2026: v1.0.22's tank-shot fix drops the firing tank's velocity
+// component that opposes the shot (TANK.ASM:1563), and the companion AI stops freezing
+// against walls and looks ahead through crowds; same proof format 5 and difficulty tables).
 // Bump whenever Widescreen gameplay rules change so a verifier only replays proofs recorded
 // under its own rules.
-inline constexpr std::uint8_t kWidescreenRuleset = 21;
+inline constexpr std::uint8_t kWidescreenRuleset = 22;
 
 class ReplayProof {
 public:

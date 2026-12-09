@@ -100,6 +100,10 @@ struct Machine {
     std::vector<u8> sprite_coverage, display_queue_coverage;
     std::vector<u16> presentation_frame;
     std::shared_ptr<const std::vector<u8>> retail_shadow_pixels;
+    // Widescreen aimed shots: every rotated 24x24 bullet cel (992 directions), built once from the
+    // retail art by the same arithmetic draw_aimed_sprite used per pixel. Shared by machine copies.
+    std::shared_ptr<const std::vector<u8>> aimed_shot_pixels;
+    void build_aimed_shot_pixels();
     // Indexed color and coverage before a blob pixel overwrote the display page.
     std::vector<u16> shadow_underlay, presentation_without_blobs;
     // Presentation only (uncapped smooth motion; never seen by the game):

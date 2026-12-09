@@ -3647,11 +3647,18 @@ std::filesystem::path preferences_path() { return std::filesystem::path(g_data_d
 void load_preferences() {
     std::string error;
     const auto loaded = stv::host::load_pc_settings(preferences_path(), g_settings, error);
-    if (loaded == stv::host::SettingsLoad::Invalid) g_menu_status = error + "; using defaults.";
+    if (loaded == stv::host::SettingsLoad::Invalid) {
+        g_menu_status = error + "; using defaults.";
+        // The next save replaces the file: keep the unreadable one (lifetime kills, names) beside it.
+        std::error_code ec;
+        std::filesystem::copy_file(preferences_path(), std::filesystem::path(g_data_dir) / L"pc-settings.cfg.bad",
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+    }
     g_settings_first_run = loaded != stv::host::SettingsLoad::Loaded;
     // A saved character id from another build may not exist here: fall back to the
     // contestant so the select screen, STYLE row and cycling all agree with the art.
     for (auto& c : g_settings.character) if (!stv::host::character::valid(c)) c = 0;
+    for (auto& c : g_settings.companions) if (!stv::host::character::valid(c.character)) c.character = 0;
     g_scale_mode = static_cast<stv::host::ScaleMode>(g_settings.scaling);
     g_swap_pads = g_settings.swap_pads;
     g_audio.set_volume(g_settings.volume);

@@ -770,7 +770,10 @@ void build_arena_intel(const Machine& m, ArenaIntel& in) {
             if (gy + 1 < ArenaIntel::kGridH) nb += in.raw_threat[idx + ArenaIntel::kGridW];
             const bool edge_x = (gx == 0 || gx == ArenaIntel::kGridW - 1);
             const bool edge_y = (gy == 0 || gy == ArenaIntel::kGridH - 1);
-            const int geo_pen = (edge_x && edge_y) ? 45 : (edge_x || edge_y) ? 14 : 0;
+            // With enemies on the floor a wall is a trap (half of all companion deaths were within
+            // 14 px of one), so edge and corner cells cost far more than in a quiet room.
+            const int geo_pen = in.enemy_count > 0 ? ((edge_x && edge_y) ? 120 : (edge_x || edge_y) ? 38 : 0)
+                                                   : ((edge_x && edge_y) ? 45 : (edge_x || edge_y) ? 14 : 0);
             in.cell_threat[idx] = in.raw_threat[idx] + nb / 3 + geo_pen;
         }
     }
@@ -1243,6 +1246,14 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
             sc += lined * 88;
         }
 
+        // Shoot the way out: while evading or breaking out, the enemies standing in the escape
+        // heading are the ones worth killing first.
+        if ((a.tactics_mode == 3u || a.tactics_mode == 4u) && dist < 96 && e.contact_lethal && !blocked_los) {
+            const int esc = (int(a.steer_deg_q4) / 16) % 360;
+            const s64 along = (s64(dx) * cos_q15(esc) + s64(dy) * sin_q15(esc)) / dist; // Q15 cosine to the heading
+            if (along > 16384) sc += int(((along - 16384) * 170) >> 14);                 // up to +170 dead ahead
+        }
+
         // Sticky target hysteresis so aim commits smoothly without flickering between equal enemies
         if (a.target_slot == u16(e.obj_slot + 1) && a.target_hold > 0) sc += 135;
 
@@ -1479,6 +1490,12 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         const s64 c = kDir24Cos[d], s = kDir24Sin[d];
         cvx_q8[d]  = s32((c * kMaxSpeedQ8) / 32767);
         cvy_q8[d]  = s32((s * kMaxSpeedQ8) / 32767);
+        // The body is clamped 4 px inside the floor edge. A heading into a wall it already touches
+        // only produces the along-wall part of the motion, so the shot and contact predictions must
+        // use that: scoring the phantom motion rewarded "dodging" into the wall and the companion
+        // stood still against it until something reached it.
+        if ((wx <= in.floor_x0 + 5 && cvx_q8[d] < 0) || (wx >= in.floor_x1 - 5 && cvx_q8[d] > 0)) cvx_q8[d] = 0;
+        if ((wy <= in.floor_y0 + 5 && cvy_q8[d] < 0) || (wy >= in.floor_y1 - 5 && cvy_q8[d] > 0)) cvy_q8[d] = 0;
         px_near[d] = wx + s32((c * 20) / 32767);
         py_near[d] = wy + s32((s * 20) / 32767);
         px_mid[d]  = wx + s32((c * 38) / 32767);
@@ -1501,19 +1518,26 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
     // 3a. Wall Anticipation, Smooth Perimeter Curve, Corner Trap & Open Spawn-Chute Avoidance
     const bool near_left = (wx < safe_x0 + 48), near_right = (wx > safe_x1 - 48);
     const bool near_top  = (wy < safe_y0 + 38), near_bot   = (wy > safe_y1 - 38);
+    u32 wall_sectors = 0; // 24-bit mask of directions that run into a wall or the pit within 38 px
     for (int d = 0; d < kSteerDirs; ++d) {
         const s32 x1 = px_near[d], y1 = py_near[d];
         const s32 x2 = px_mid[d],  y2 = py_mid[d];
         const s32 x3 = px_far[d],  y3 = py_far[d];
 
-        if (x1 < safe_x0 || x1 > safe_x1 || y1 < safe_y0 || y1 > safe_y1) danger[d] += 760;
-        else if (x2 < safe_x0 || x2 > safe_x1 || y2 < safe_y0 || y2 > safe_y1) danger[d] += 210;
-        else if (x3 < safe_x0 || x3 > safe_x1 || y3 < safe_y0 || y3 > safe_y1) danger[d] += 75;
+        // A probe only counts as "into the wall" when it lies further out than the body already is.
+        // Inside the 12 px margin every direction along the wall used to cost the same as walking
+        // into it, so the only free moves pointed back at the crowd.
+        const auto outward = [&](s32 x, s32 y) {
+            return (x < safe_x0 && x < wx) || (x > safe_x1 && x > wx) || (y < safe_y0 && y < wy) || (y > safe_y1 && y > wy);
+        };
+        if (outward(x1, y1)) { danger[d] += 760; wall_sectors |= 1u << d; }
+        else if (outward(x2, y2)) { danger[d] += 210; wall_sectors |= 1u << d; }
+        else if (outward(x3, y3)) danger[d] += 75;
 
         // Circuit 2 bottomless pit avoidance (matches retail STOPME / STX exact pit lips!)
         if (in.has_pit) {
-            if (in.in_pit(x1, y1, 8)) danger[d] += 920;
-            else if (in.in_pit(x2, y2, 6)) danger[d] += 300;
+            if (in.in_pit(x1, y1, 8)) { danger[d] += 920; wall_sectors |= 1u << d; }
+            else if (in.in_pit(x2, y2, 6)) { danger[d] += 300; wall_sectors |= 1u << d; }
             else if (in.in_pit(x3, y3, 4)) danger[d] += 95;
         }
 
@@ -1615,7 +1639,7 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         const bool is_orb = (e.type == 0x04u);
         const bool is_snake = (e.type == 0x12u);
         const s32 danger_r = e.is_boss ? 94 : is_shrapnel ? 92 : is_razor ? 78 : is_orb ? 68 : (int(e.radius) + 46);
-        const s32 cull_r = std::max<s32>(danger_r + 44, 106);
+        const s32 cull_r = std::max<s32>(danger_r + 44, 112);
         if (std::abs(dx) > cull_r || std::abs(dy) > cull_r) continue;
         const s64 d2 = s64(dx) * dx + s64(dy) * dy;
         if (d2 > s64(cull_r) * cull_r) continue;
@@ -1647,6 +1671,23 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
             const int ed = (((iatan2_q4(ey - wy, ex - wx) + 120) / 240) % kSteerDirs + kSteerDirs) % kSteerDirs;
             for (int off = -2; off <= 2; ++off)
                 blocked_sectors |= (1u << ((ed + off + kSteerDirs) % kSteerDirs));
+        }
+
+        // Corridor lookahead: the near probe sees 20 px, so a companion fleeing one grunt ran straight
+        // into the next group (two thirds of grunt deaths moved toward their killer). Every enemy
+        // standing in the lane 14..96 px ahead of a heading now costs that heading, nearer and
+        // more central enemies the most.
+        {
+            const s32 lane_ex = ex + ((e.vx_q8 * 14) >> 8) - wx, lane_ey = ey + ((e.vy_q8 * 14) >> 8) - wy;
+            const s32 lane_w = s32(e.radius) + 16;
+            const int lane_k = (e.is_boss || is_razor || is_shrapnel) ? 6 : 3;
+            for (int d = 0; d < kSteerDirs; ++d) {
+                const s32 along = s32((s64(kDir24Cos[d]) * lane_ex + s64(kDir24Sin[d]) * lane_ey) >> 15);
+                if (along < 14 || along > 96) continue;
+                const s32 perp = std::abs(s32((s64(kDir24Cos[d]) * lane_ey - s64(kDir24Sin[d]) * lane_ex) >> 15));
+                if (perp >= lane_w) continue;
+                danger[d] += int((96 - along) * (lane_w - perp) * lane_k / lane_w);
+            }
         }
 
         const s64 ev2 = s64(e.vx_q8) * e.vx_q8 + s64(e.vy_q8) * e.vy_q8;
@@ -1689,12 +1730,15 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
 
     // 24-Sector Encirclement / Pinch Breakout: slice cleanly through the widest open gap BEFORE the ring closes!
     bool breakout_active = false;
-    if (close_enemies >= 3 && blocked_sectors != 0u && blocked_sectors != ((1u << kSteerDirs) - 1u)) {
+    // A wall is not a gap: the widest "open" arc of a companion pinned against a wall used to be the
+    // wall itself, so breakout drove into it and held still (79% of breakout deaths were at a wall).
+    const u32 pinch_sectors = blocked_sectors | wall_sectors;
+    if (close_enemies >= 3 && blocked_sectors != 0u && pinch_sectors != ((1u << kSteerDirs) - 1u)) {
         int best_gap_center = -1, best_gap_len = 0;
         for (int d = 0; d < kSteerDirs; ++d) {
-            if (blocked_sectors & (1u << d)) continue;
+            if (pinch_sectors & (1u << d)) continue;
             int len = 0;
-            while (len < kSteerDirs && !(blocked_sectors & (1u << ((d + len) % kSteerDirs)))) ++len;
+            while (len < kSteerDirs && !(pinch_sectors & (1u << ((d + len) % kSteerDirs)))) ++len;
             if (len > best_gap_len) {
                 best_gap_len = len;
                 best_gap_center = (d + len / 2) % kSteerDirs;
@@ -2110,8 +2154,14 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
     if (want_vx == 0 && std::abs(a.vx_q8) < 28) a.vx_q8 = 0;
     if (want_vy == 0 && std::abs(a.vy_q8) < 28) a.vy_q8 = 0;
 
-    a.wx_q8 = clampi(a.wx_q8 + a.vx_q8, (in.floor_x0 + 4) << 8, (in.floor_x1 - 4) << 8);
-    a.wy_q8 = clampi(a.wy_q8 + a.vy_q8, (in.floor_y0 + 4) << 8, (in.floor_y1 - 4) << 8);
+    {
+        // A wall stops the body: do not carry velocity it never had
+        const s32 nx = a.wx_q8 + a.vx_q8, ny = a.wy_q8 + a.vy_q8;
+        a.wx_q8 = clampi(nx, (in.floor_x0 + 4) << 8, (in.floor_x1 - 4) << 8);
+        a.wy_q8 = clampi(ny, (in.floor_y0 + 4) << 8, (in.floor_y1 - 4) << 8);
+        if (a.wx_q8 != nx) a.vx_q8 = 0;
+        if (a.wy_q8 != ny) a.vy_q8 = 0;
+    }
     if (in.has_pit) {
         s32 px = a.wx_q8 >> 8, py = a.wy_q8 >> 8;
         if (in.in_pit(px, py, 4)) {
