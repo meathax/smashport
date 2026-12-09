@@ -1395,7 +1395,7 @@ struct ResidentEffects::Impl {
   const auto mix=[&](float a,float b){return a+(b-a)*phase;};
   // The picture filter always applies: native-grid graphics once forced mode 0
   // here, which silently discarded every filter and the whole CRT shader chain.
-  Display d{float(sw),float(sh),float(w),float(h),unsigned(s.filter),testGfx?0.f:float(s.glow),testGfx?0.f:float(s.sharpen),testGfx?0.f:float(s.curvature),dx,dy};
+  Display d{float(sw),float(sh),float(w),float(h),unsigned(s.filter),testGfx?0.f:float(s.glow),testGfx?0.f:float(s.sharpen),0.f,dx,dy};
   d.hitFlash=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.hit_flash,director.hit_flash)*overall*effect_level(s.hit_flash);
   d.vignette=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.vignette,director.vignette)*overall*effect_level(s.edge_effects);
   d.chromatic=!combatPresentation||s.reduce_flashing?0:mix(prevDirector.chromatic_split,director.chromatic_split)*overall*effect_level(s.edge_effects);
@@ -1589,7 +1589,7 @@ struct ResidentEffects::Impl {
   const bool needPost=crtActive || (s.filter>=4 && !composedHdr && motionLag<0);
   const bool motionChanged=motionLag>=0 && (motionValid || composed.binGroups) && std::abs(motionLag-postLag)>=.004f;
   if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||motionChanged)){
-   PcSettings pre=s;pre.filter=4;pre.curvature=0;
+   PcSettings pre=s;pre.filter=4;
    quad(postRTV.Get(),0,0,sw,sh,pre,0,0,false,motionLag>=0,0.f);
    postFrame=frame;postGlow=s.glow;postSharpen=s.sharpen;postLag=motionLag;++postSerial;
   }
@@ -1646,7 +1646,7 @@ struct ResidentEffects::Impl {
     if(FAILED(device->CreateRenderTargetView(replayRing.Get(),&r,&replayRTV[i]))){replayRing.Reset();replaySRV.Reset();replayRTV.clear();replayFailed=true;return;}}
    replayTags.assign(kReplaySlots,~uint64_t(0));replayHead=0;replaySW=sw;replaySH=sh;
   }
-  PcSettings cap=s;cap.filter=s.filter>=4?4:s.filter;cap.curvature=0;
+  PcSettings cap=s;cap.filter=s.filter>=4?4:s.filter;
   quad(replayRTV[replayHead].Get(),0,0,replayW,replayH,cap,0,0,true,false);
   replayTags[replayHead]=replayTag;replayHead=(replayHead+1)%kReplaySlots;replayLast=replayTag;
  }

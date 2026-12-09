@@ -2542,6 +2542,24 @@ void enhanced_enemy_speed(Machine& m) {
     m.c.a[1] = std::min<u32>(scaled, cap);
 }
 
+void enhanced_tank_shot_velocity(Machine& m) {
+    // At TANK.ASM:1563 CBALL (0xffee6280): A6/A7 = the firing tank's OXVEL/OYVEL ("RETAIN TANK
+    // VELOCITY"), A9 = torso process, TDIR (1..16) selects the XVL/YVL shot velocity added next.
+    // Retail tanks (1.125 px/f + level) already shave a 1.6 px/f cannonball when backing away
+    // from their aim; the Widescreen DO_DIFF boost lets the two cancel, leaving a ball that
+    // crawls across the arena and holds the room clear. Keep only inherited components that
+    // do not oppose the shot (a zero table axis keeps the tank's sideways drift).
+    const u32 proc = m.c.a[9];
+    if (!valid_proc(proc)) return;
+    const u32 dir = u32(m.rw(proc + 0x128u)) - 1u; // TDIR - 1
+    if (dir > 15u) return;
+    const int sx = (dir >= 1u && dir <= 7u) ? 1 : (dir >= 9u) ? -1 : 0;                  // XVL sign
+    const int sy = (dir <= 3u || dir >= 13u) ? -1 : (dir >= 5u && dir <= 11u) ? 1 : 0;   // YVL sign
+    const s32 vx = s32(m.c.a[6]), vy = s32(m.c.a[7]);
+    if ((sx > 0 && vx < 0) || (sx < 0 && vx > 0)) m.c.a[6] = 0u;
+    if ((sy > 0 && vy < 0) || (sy < 0 && vy > 0)) m.c.a[7] = 0u;
+}
+
 bool enhanced_snake_spawn_blocked(Machine& m) {
     // At SNAKE.ASM:157 SPWN_SNK entry (0xfff456b0): enforce a pool-safe active-snake cap
     // (retail SMAX was unused, so high unlocked snake waves could otherwise starve NPROC=240).

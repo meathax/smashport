@@ -5762,7 +5762,7 @@ void draw_crosshair_preview(HDC dc, const std::string& line, RECT row) {
 std::string menu_value(stv::host::PcMenuItem item) {
     using I = stv::host::PcMenuItem;
     switch (item) {
-    case I::Glow: case I::Sharpen: case I::Curvature:
+    case I::Glow: case I::Sharpen:
     case I::Atmosphere: case I::ContactShadows: case I::WetMaterials:
     case I::HeatDistortion: case I::EmissiveSpill: case I::CinematicGrade: case I::RtBounce: case I::VolumetricLight: {
         const char* levels[]={"off","low","medium","high"};
@@ -5770,7 +5770,6 @@ std::string menu_value(stv::host::PcMenuItem item) {
         if(item==I::RtBounce) return levels[g_settings.rt_bounce];
         if(item==I::Glow) return levels[g_settings.glow];
         if(item==I::Sharpen) return levels[g_settings.sharpen];
-        if(item==I::Curvature) return levels[g_settings.curvature];
         if(item==I::Atmosphere) return levels[g_settings.atmosphere];
         if(item==I::ContactShadows) return levels[g_settings.contact_shadows];
         if(item==I::WetMaterials) return levels[g_settings.wet_materials];
@@ -5966,7 +5965,6 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::PixelFilter: return stv::host::video_filter_hint(static_cast<stv::host::VideoFilterMode>(g_settings.filter));
     case I::Glow: return "BRIGHT-PIXEL LIGHT SPILL / NOT OBJECT LIGHTING";
     case I::Sharpen: return "CONTRAST-ADAPTIVE DETAIL / ZERO CHANGES NO PIXELS";
-    case I::Curvature: return "OPTIONAL TUBE SHAPE / OFF KEEPS STRAIGHT EDGES";
     case I::Scaling: return "CHOOSE HOW THE PICTURE FITS YOUR SCREEN";
     case I::FullscreenMode: return "BORDERLESS KEEPS ALT-TAB INSTANT / EXCLUSIVE CAN RAISE THE DISPLAY RATE";
     case I::MenuBackground: return "POSTER SKIPS THE 3D STUDIO / FOR SLOWER PCS";
@@ -7288,7 +7286,6 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::PixelFilter: g_settings.filter = (g_settings.filter + event.delta + stv::host::kVideoFilterCount) % stv::host::kVideoFilterCount; g_menu_status.clear(); break;
             case I::Glow: g_settings.glow = (g_settings.glow + event.delta + 4) % 4; break;
             case I::Sharpen: g_settings.sharpen = (g_settings.sharpen + event.delta + 4) % 4; break;
-            case I::Curvature: g_settings.curvature = (g_settings.curvature + event.delta + 4) % 4; break;
             case I::VisualPreset: {
                 const int cur = stv::host::detect_visual_preset(g_settings), d = event.delta ? event.delta : 1;
                 stv::host::apply_visual_preset(g_settings, cur < 0 ? (d < 0 ? 3 : 0) : (cur + d + 4) % 4);

@@ -574,6 +574,7 @@ void enhanced_swarm_boost(Machine& m, unsigned kind);
 // Widescreen Ruleset 19 enemy speed (DO_DIFF), active-snake pool guard (SPWN_SNK),
 // and folded Robot CIRCL/CIRCL2 wobble (2 -> 1 proc/robot).
 void enhanced_enemy_speed(Machine& m);
+void enhanced_tank_shot_velocity(Machine& m);   // CBALL: no shot-cancelling tank velocity
 bool enhanced_snake_spawn_blocked(Machine& m);
 void enhanced_robot_fold_circl(Machine& m, unsigned period);
 void enhanced_robot_wobble_tick(Machine& m);

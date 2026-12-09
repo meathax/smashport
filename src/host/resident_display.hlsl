@@ -352,7 +352,6 @@ float3 heroSpill(float3 rgb,float2 xy,bool onSprite){
 float4 ps(V v):SV_Target{
  float2 baseUv=v.uv;
  if(zoom>0.0)baseUv=(baseUv-.5)/(1.0+zoom)+.5;
- if((mode>=4 || mode==3) && curvature>0){float2 p=baseUv*2-1;p*=1+curvature*.04*dot(p,p);baseUv=p*.5+.5;if(any(baseUv<0)||any(baseUv>1))return float4(0,0,0,1);}
  float2 uv=saturate(baseUv+pan/float2(sw,sh));
  int2 hp=clamp(int2(baseUv*float2(sw,sh)),int2(0,0),int2(sw-1,sh-1));
  bool protectedHud=(protectionMap.Load(int3(hp,0))&8)!=0;

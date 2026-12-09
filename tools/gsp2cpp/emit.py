@@ -1211,6 +1211,10 @@ def main():
                         if i.text != "MOVE A1,*A13({W1}),1":
                             raise SystemExit(f"Changed DO_DIFF HSPD store at {i.pc:08x}")
                         body.insert(0, "if (enhanced_combat(m)) enhanced_enemy_speed(m);")
+                    elif rule.get("policy") == "tank_shot_min_speed":
+                        if note != "TANK.ASM:1563" or i.text != "CLR A5":
+                            raise SystemExit(f"Changed TANK CBALL velocity site at {i.pc:08x}")
+                        body.insert(0, "if (m.enhanced) enhanced_tank_shot_velocity(m);")
                     elif rule.get("policy") == "snake_spawn_cap":
                         if i.text != "MOVE @{L1},A0,0" or i.ops[0].value != 0x010f4a00:
                             raise SystemExit(f"Changed SPWN_SNK entry site at {i.pc:08x}")

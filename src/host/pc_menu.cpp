@@ -145,7 +145,6 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         offline(Item::RunAhead, "Run-ahead", Kind::Adjustment);
         add(Item::Glow, "Bloom / light spill", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
         add(Item::Sharpen, "Adaptive sharpening", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
-        add(Item::Curvature, "Tube curvature", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
         add(Item::MenuBackground, "Main menu background", Kind::Adjustment);
 
         break;

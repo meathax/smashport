@@ -40,7 +40,7 @@ std::string pc_player_name(std::string_view text) {
 namespace {
 bool valid(const PcSettings& s) {
     return s.run_ahead >= 0 && s.run_ahead <= 3 && s.window_scale >= 0 && s.window_scale <= 6 && s.scaling >= 0 && s.scaling <= 2 &&
-           s.filter >= 0 && s.filter < kVideoFilterCount && s.glow >= 0 && s.glow <= 3 && s.sharpen >= 0 && s.sharpen <= 3 && s.curvature >= 0 && s.curvature <= 3 &&
+           s.filter >= 0 && s.filter < kVideoFilterCount && s.glow >= 0 && s.glow <= 3 && s.sharpen >= 0 && s.sharpen <= 3 &&
            s.room_cinema >= 0 && s.room_cinema <= 3 &&
            s.atmosphere >= 0 && s.atmosphere <= 3 && s.sprite_rim >= 0 && s.sprite_rim <= 3 &&
            s.contact_shadows >= 0 && s.contact_shadows <= 3 && s.wet_materials >= 0 && s.wet_materials <= 3 &&
@@ -130,7 +130,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "filter") candidate.filter = n;
         else if (key == "glow") candidate.glow = n;
         else if (key == "sharpen") candidate.sharpen = n;
-        else if (key == "curvature") candidate.curvature = n;
+        else if (key == "curvature") { if (n < 0 || n > 3) return invalid(); } // retired: the picture is always flat
         else if (key == "atmosphere") candidate.atmosphere = n;
         else if (key == "sprite_rim") candidate.sprite_rim = n;
         else if (key == "contact_shadows") candidate.contact_shadows = n;
@@ -274,7 +274,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
     std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
     if (!output) { error = "PC settings could not be saved"; return false; }
     output << "version=4\nwindow_scale=" << settings.window_scale << "\nscaling=" << settings.scaling
-           << "\nglow=" << settings.glow << "\nsharpen=" << settings.sharpen << "\ncurvature=" << settings.curvature
+           << "\nglow=" << settings.glow << "\nsharpen=" << settings.sharpen
            << "\nenhance=" << int(settings.enhance)
            << "\nparticles=" << int(settings.particles)
            << "\nblood=" << int(settings.blood)

@@ -358,6 +358,14 @@
       "period": 3,
       "next_pc": "0xfff2dc80",
       "role": "ROBOTS.ASM:511 ARBTA CREATE RBTAPID,CIRCL. Live Widescreen combat: folds the 3-frame ADX2/ADY2 wobble natively into the parent robot process (2 -> 1 proc/robot). Classic retains retail."
+    },
+    {
+      "pc": "0xffee6280",
+      "instruction": "CLR A5",
+      "operands": [["R", "A5", null]],
+      "policy": "tank_shot_min_speed",
+      "source": "TANK.ASM:1563",
+      "role": "TANK.ASM:1563 CBALL right after the tank velocity is loaded into A6/A7 (RETAIN TANK VELOCITY). Live Widescreen: drops any inherited tank velocity component that opposes the shot direction, so a boosted tank backing away from its aim can no longer cancel the 1.6 px/f cannonball into a crawl that stalls the room clear. Classic retains retail."
     }
   ]
 }

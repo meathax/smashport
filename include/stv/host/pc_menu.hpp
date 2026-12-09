@@ -46,7 +46,7 @@ enum class PcMenuItem : std::uint8_t {
     None,
     Resume, LocalCoop, MainMenu, RestartGame, Video, Audio, Controls, Multiplayer, OperatorMenu, Quit,
     WindowScale, Fullscreen, FullscreenMode, Scaling, PixelFilter, Vsync, ShowFps, PlayfieldProfile,
-    Glow, Sharpen, Curvature,
+    Glow, Sharpen,
     MasterVolume, Mute, SoundTest,
     KeyboardBindings, PadBindings, SwapPads, StickDeadzone, ResetControls,
     PlayerName, HostGame, DirectHost, FindRooms, DirectJoin, Disconnect,

@@ -14,7 +14,7 @@ struct PcSettings {
     int window_scale = 0;  // 0 = automatic, 1..6 = requested window size
     int scaling = 1;       // matches ScaleMode: IntegerExact, IntegerFill, Smooth
     int filter = 0;        // matches VideoFilterMode: Nearest, Linear, Sharp, CRT
-    int glow = 0, sharpen = 0, curvature = 0; // optional GPU effects: off/low/medium/high
+    int glow = 0, sharpen = 0; // optional GPU effects: off/low/medium/high (picture is always flat)
     // Engine baseline. A first run (no settings file) starts from first_run_settings().
     bool enhance = false;
     bool particles = true, blood = true, debris = true, smoke = true, fire = true;
