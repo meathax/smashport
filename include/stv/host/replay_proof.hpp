@@ -53,7 +53,9 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // against walls and looks ahead through crowds; same proof format 5 and difficulty tables).
 // Bump whenever Widescreen gameplay rules change so a verifier only replays proofs recorded
 // under its own rules.
-inline constexpr std::uint8_t kWidescreenRuleset = 22;
+// Ruleset 23 changes deterministic companion targeting and squad movement.
+// Ruleset 24 accounts for crossing fire and wall-limited escape routes.
+inline constexpr std::uint8_t kWidescreenRuleset = 24;
 
 class ReplayProof {
 public:

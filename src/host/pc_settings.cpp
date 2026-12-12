@@ -38,6 +38,7 @@ std::string pc_player_name(std::string_view text) {
 }
 
 namespace {
+constexpr std::size_t kMaxSettingsBytes = 16384;
 bool valid(const PcSettings& s) {
     return s.run_ahead >= 0 && s.run_ahead <= 3 && s.window_scale >= 0 && s.window_scale <= 6 && s.scaling >= 0 && s.scaling <= 2 &&
            s.filter >= 0 && s.filter < kVideoFilterCount && s.glow >= 0 && s.glow <= 3 && s.sharpen >= 0 && s.sharpen <= 3 &&
@@ -91,7 +92,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
     const bool exists = std::filesystem::exists(file, ec);
     if (!exists && !ec) { settings = first_run_settings(); return SettingsLoad::Defaults; }
     const auto size = std::filesystem::file_size(file, ec);
-    if (ec || size > 16384) { error = "PC settings could not be read (maximum 16384 bytes)"; return SettingsLoad::Invalid; }
+    if (ec || size > kMaxSettingsBytes) { error = "PC settings could not be read (maximum 16384 bytes)"; return SettingsLoad::Invalid; }
     std::ifstream input(file, std::ios::binary);
     if (!input) { error = "PC settings could not be opened"; return SettingsLoad::Invalid; }
     std::string text((std::istreambuf_iterator<char>(input)), {});
@@ -124,7 +125,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         }
         int n = 0;
         if (!number(value, n)) return invalid();
-        if (key == "version") { if (n == 0 || n > 4) return invalid(); version = true; versionNumber = n; }
+        if (key == "version") { if (n < 1 || n > 4) return invalid(); version = true; versionNumber = n; }
         else if (key == "window_scale") candidate.window_scale = n;
         else if (key == "scaling") candidate.scaling = n;
         else if (key == "filter") candidate.filter = n;
@@ -270,9 +271,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
 bool save_pc_settings(const std::filesystem::path& file, const PcSettings& settings, std::string& error) {
     error.clear();
     if (!valid(settings)) { error = "PC settings contain an invalid value"; return false; }
-    const std::filesystem::path temporary = file.wstring() + L".tmp";
-    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-    if (!output) { error = "PC settings could not be saved"; return false; }
+    std::ostringstream output;
     output << "version=4\nwindow_scale=" << settings.window_scale << "\nscaling=" << settings.scaling
            << "\nglow=" << settings.glow << "\nsharpen=" << settings.sharpen
            << "\nenhance=" << int(settings.enhance)
@@ -342,13 +341,20 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
                << "companion_" << i << "_char=" << c.character << '\n'
                << "companion_" << i << "_outfit=" << c.outfit << '\n';
     }
-    for (const auto& [cid, k] : settings.character_kills)
-        if (k > 0 && valid_char_id(cid)) output << "char_kills." << cid << "=" << k << '\n';
-    output.flush();
-    bool ok = bool(output);
-    output.close();
-    ok = ok && !output.fail();
-    if (!ok) { error = "PC settings write failed"; return false; }
+    for (const auto& [cid, k] : settings.character_kills) {
+        if (!k) continue;
+        if (!valid_char_id(cid)) { error = "Invalid character ID in lifetime kills"; return false; }
+        output << "char_kills." << cid << "=" << k << '\n';
+    }
+    const auto text = output.str();
+    if (!output || text.size() > kMaxSettingsBytes) { error = "PC settings exceed the save limit"; return false; }
+    auto temporary = file;
+    temporary += ".tmp";
+    std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+    if (!stream) { error = "PC settings could not be saved"; return false; }
+    stream << text;
+    stream.close();
+    if (!stream) { error = "PC settings write failed"; return false; }
 #ifdef _WIN32
     if (!MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "PC settings replacement failed"; return false;

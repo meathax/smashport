@@ -339,7 +339,15 @@ struct SdlHostSettings {
     bool display_sync = false;
 
     static constexpr int kDefaultsRev = 3;
-    static constexpr int kFilterCount = 3;
+    static constexpr int kBalanced = 3;
+    static constexpr int kFilterCount = 4;
+    // Limit the intermediate surface to 2x per axis on a handheld GPU.
+    // A software renderer should never have to run a second scaling pass.
+    int prescale(int output, int source, bool software) const noexcept {
+        if (filter != 2 && filter != kBalanced) return 1;
+        if (filter == kBalanced && software) return 1;
+        return std::clamp((output + source - 1) / source, 1, filter == kBalanced ? 2 : 8);
+    }
     int scanlines = 0;       // 0 = Off, 1 = Subtle, 2 = Classic, 3 = Strong
     bool show_fps = false;
 
@@ -361,7 +369,7 @@ struct SdlHostSettings {
         SdlHostSettings s;
         s.fullscreen = steam_deck || bigpicture;
         s.scaling = 0;                 // Smooth fills 1280x720 on Steam Deck 1280x800 cleanly
-        s.filter = steam_deck ? 2 : 0; // Sharp: crisp pixels without non-integer shimmer on the 800p panel
+        s.filter = 0;                  // Single-pass nearest keeps the handheld GPU workload low.
         s.vsync = !gamescope;          // gamescope already presents tear-free; skip the extra latency
         s.display_sync = steam_deck;   // Deck at 55 Hz: every picture held equally, no repeated frames
         s.scanlines = 0;
@@ -462,7 +470,7 @@ struct SdlHostSettings {
             out << "# Smash T.V. (Linux/SDL3) host settings\n";
             out << "fullscreen " << (fullscreen ? 1 : 0) << '\n';
             out << "scaling " << std::clamp(scaling, 0, 2) << "  # 0=smooth, 1=integer-fill, 2=integer-exact\n";
-            out << "linear_filter " << std::clamp(filter, 0, kFilterCount - 1) << "  # 0=nearest, 1=linear, 2=sharp\n";
+            out << "linear_filter " << std::clamp(filter, 0, kFilterCount - 1) << "  # 0=nearest, 1=linear, 2=sharp, 3=balanced\n";
             out << "defaults_rev " << defaults_rev << '\n';
             out << "display_sync " << (display_sync ? 1 : 0) << "  # 1=one game frame per refresh on 55/110/165 Hz displays\n";
             out << "vsync " << (vsync ? 1 : 0) << '\n';
@@ -1045,8 +1053,8 @@ public:
             static constexpr const char* kScanlineNames[] = {"OFF", "SUBTLE", "CLASSIC", "STRONG"};
             add("FULLSCREEN", settings.fullscreen ? "ON" : "OFF");
             add("SCALING", kScaleNames[std::clamp(settings.scaling, 0, 2)]);
-            static constexpr const char* kFilterNames[] = {"NEAREST", "LINEAR", "SHARP"};
-            add("FILTER", kFilterNames[std::clamp(settings.filter, 0, 2)]);
+            static constexpr const char* kFilterNames[] = {"NEAREST", "LINEAR", "SHARP", "BALANCED"};
+            add("FILTER", kFilterNames[std::clamp(settings.filter, 0, SdlHostSettings::kFilterCount - 1)]);
             add("VSYNC", settings.vsync ? "ON" : "OFF");
             add("CRT SCANLINES", kScanlineNames[std::clamp(settings.scanlines, 0, 3)]);
             add("SHOW FPS", settings.show_fps ? "ON" : "OFF");

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 
@@ -141,8 +142,8 @@ int iatan2_q4(s32 dy, s32 dx) {
 }
 
 u32 isqrt32(u64 n) {
-    u64 r = 0, b = 1ull << 62;
-    while (b > n) b >>= 2;
+    if (!n) return 0;
+    u64 r = 0, b = 1ull << ((std::bit_width(n) - 1) & ~1);
     while (b) {
         if (n >= r + b) { n -= r + b; r = (r >> 1) + b; }
         else r >>= 1;
@@ -394,6 +395,8 @@ struct EnemyInfo {
     s32 vx_q8{}, vy_q8{};     // exact Q8.8 px/frame velocity (256x more accurate than >> 16!)
     s32 bx0{}, by0{}, bx1{}, by1{}; // fair contact box
     int cluster{};            // nearby enemies within 44px
+    int intercept[2]{};       // shared urgency of a projected collision with each human
+    s32 player_dist[2]{};
 };
 
 struct ShotInfo {
@@ -748,6 +751,22 @@ void build_arena_intel(const Machine& m, ArenaIntel& in) {
             for (int p = 0; p < 2; ++p) {
                 if (!in.humans[p].alive) continue;
                 const s32 dx = cx - in.humans[p].x, dy = cy - in.humans[p].y;
+                e.player_dist[p] = s32(isqrt32(u64(s64(dx) * dx + s64(dy) * dy)));
+                // Closest approach in the player's moving frame. A fast pass across
+                // the player's field of view is not necessarily a collision.
+                if ((e.contact_lethal || is_exp_cball) && std::abs(dx) < 180 && std::abs(dy) < 180) {
+                    const s64 vx = s64(e.vx_q8) - in.humans[p].vx_q8;
+                    const s64 vy = s64(e.vy_q8) - in.humans[p].vy_q8;
+                    const s64 closing = -(dx * vx + dy * vy);
+                    if (closing > 0) {
+                        const s64 speed2 = vx * vx + vy * vy;
+                        const s64 t = std::min<s64>(22, (closing * 256 + speed2 / 2) / speed2);
+                        const s64 mx = dx + vx * t / 256, my = dy + vy * t / 256;
+                        const int reach = 18 + std::min<int>(e.radius, 16);
+                        if (mx * mx + my * my < reach * reach)
+                            e.intercept[p] = 880 - int(t) * 20;
+                    }
+                }
                 if (std::abs(dx) < 88 && std::abs(dy) < 88 && dx * dx + dy * dy < 88 * 88)
                     in.humans[p].pressure += 1 + int(e.weight);
             }
@@ -1137,6 +1156,7 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
     int best_idx = -1;
     int best_score = -1000000;
     bool best_emergency_switch = false;
+    bool best_clear = false;
 
     for (int i = 0; i < in.enemy_count; ++i) {
         const auto& e = in.enemies[i];
@@ -1153,7 +1173,8 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
 
         // Check TYPPILE obstacle line-of-sight: humans never fire blindly into a concrete pillar!
         const bool blocked_los = in.los_blocked(ax, ay, e.x, e.y);
-        if (blocked_los) sc -= 620;
+        // Keep a blocked target as a flanking objective only when no shot is open.
+        if (blocked_los && best_clear) continue;
 
         // Immediate self-defense reflex (exact Q8.8 closing rate!)
         const s32 closing_q8 = s32((s64(e.vx_q8) * (-dx) + s64(e.vy_q8) * (-dy)) / dist);
@@ -1171,8 +1192,12 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
             const bool is_my_player = (p == guard_p);
             const auto& h = in.humans[p];
             const s32 hdx = e.x - h.x, hdy = e.y - h.y;
-            const s32 hdist = std::max<s32>(1, s32(isqrt32(u64(s64(hdx) * hdx + s64(hdy) * hdy))));
+            const s32 hdist = std::max<s32>(1, e.player_dist[p]);
             const s32 rescue_r = is_my_player ? 82 : 56;
+            if (e.intercept[p] && dist < 260 && !blocked_los) {
+                sc += is_my_player ? e.intercept[p] : e.intercept[p] * 3 / 4;
+                urgent_for_human = true;
+            }
             if (hdist < rescue_r && dist < 245) {
                 sc += (rescue_r - hdist) * (is_my_player ? 18 : 10);
                 if (is_my_player) urgent_for_human = true;
@@ -1183,6 +1208,8 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
                 if (aim_dot < 0) {
                     const int bonus = is_my_player ? 130 : 60;
                     sc += bonus + std::max<int>(0, (165 - int(hdist)) / 2);
+                } else if (aim_dot > s64(hdist) * 31000 && !urgent_for_me && !urgent_for_human && !e.is_boss) {
+                    sc -= 155; // let a human finish a covered lane
                 }
             }
         }
@@ -1199,7 +1226,7 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
         // Bodyguard combat priority: strongly prefer enemies near or closing on OUR player
         if (in.humans[guard_p].alive) {
             const s32 hdx = in.humans[guard_p].x - e.x, hdy = in.humans[guard_p].y - e.y;
-            const s32 hdist = s32(isqrt32(u64(s64(hdx) * hdx + s64(hdy) * hdy)));
+            const s32 hdist = e.player_dist[guard_p];
             if (hdist < 155) sc += (155 - hdist) * 5;
             if (s64(e.vx_q8) * hdx + s64(e.vy_q8) * hdy > 0 && hdist < 190) sc += 115; // intercept enemies closing on our player
         }
@@ -1217,7 +1244,9 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
             for (int o = 0; o < kMaxCompanions; ++o) {
                 if (squad_targets[o] == u16(e.obj_slot + 1)) ++squad_on_target;
             }
-            sc -= squad_on_target * 145;
+            // Split ordinary targets, but double up for imminent rescues.
+            const int claim_cost = urgent_for_me || e.intercept[guard_p] ? 90 : 430;
+            sc -= squad_on_target * claim_cost;
         }
 
         if (prefers_cluster) sc += e.cluster * 48;
@@ -1240,8 +1269,7 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
                 const s32 jx = in.enemies[j].x - ax, jy = in.enemies[j].y - ay;
                 const s64 dot = s64(dx) * jx + s64(dy) * jy;
                 if (dot <= 0) continue;
-                const s64 perp = std::abs(s64(dx) * jy - s64(dy) * jx) / dist;
-                if (perp < 16) ++lined;
+                if (std::abs(s64(dx) * jy - s64(dy) * jx) < 16LL * dist) ++lined;
             }
             sc += lined * 88;
         }
@@ -1257,7 +1285,8 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
         // Sticky target hysteresis so aim commits smoothly without flickering between equal enemies
         if (a.target_slot == u16(e.obj_slot + 1) && a.target_hold > 0) sc += 135;
 
-        if (sc > best_score) {
+        if ((!blocked_los && !best_clear) || sc > best_score) {
+            best_clear = !blocked_los;
             best_score = sc;
             best_idx = i;
             best_emergency_switch = urgent_for_me || urgent_for_human || (e.type == 0x1eu) || (e.type == 0x16u);
@@ -1282,7 +1311,8 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
                 a.acquire_cd = 0u;
         } else {
             if (a.target_hold > 0) --a.target_hold;
-            if (a.acquire_cd > 0) --a.acquire_cd;
+            if (best_emergency_switch) a.acquire_cd = 0;
+            else if (a.acquire_cd > 0) --a.acquire_cd;
         }
 
         // Exact Q8.8 2-pass iterative 360-deg velocity leading from true barrel-pivot height!
@@ -1585,11 +1615,17 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         const s64 smy_q8 = ry_q8 - (s64(s.vy_q8) * t_stand_q2) / 4;
         const s64 smiss_d2 = (smx_q8 * smx_q8 + smy_q8 * smy_q8) >> 16;
         const int threat_r = (s.kind == 1u) ? 34 : (s.kind == 2u) ? 36 : 30;
-        if (smiss_d2 >= s64(threat_r) * threat_r) continue;
+        // A shot can miss a stationary bot and still cross its escape route.
+        // Cull only beyond the distance we could travel during this forecast.
+        const int reach = threat_r + (kMaxSpeedQ8 * horizon_q2 + 1023) / 1024;
+        if (smiss_d2 >= s64(reach) * reach) continue;
+        const bool threatens_standing = smiss_d2 < s64(threat_r) * threat_r;
 
         const int miss_d = int(isqrt32(u64(smiss_d2)));
-        standing_danger += (threat_r + 2 - miss_d) * ((s.kind == 1u || s.kind == 2u) ? 38 : 34);
-        if (t_stand_q2 <= 72) bullet_emergency = true;
+        if (threatens_standing) {
+            standing_danger += (threat_r + 2 - miss_d) * ((s.kind == 1u || s.kind == 2u) ? 38 : 34);
+            if (t_stand_q2 <= 72) bullet_emergency = true;
+        }
 
         const int safe_clear = (s.kind == 1u || s.kind == 2u) ? 28 : 24;
         for (int d = 0; d < kSteerDirs; ++d) {
@@ -1611,21 +1647,25 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
 
             if (nd2 < s64(safe_clear) * safe_clear) {
                 const int nd = int(isqrt32(u64(nd2)));
+                // Preserve a close escape lane over a comfortable distant one.
                 danger[d] += (safe_clear + 2 - nd) * 50;
+                if (nd < 14 && t_q2 <= 48) danger[d] += (14 - nd) * 100;
             } else if (nd4_sq < 18LL * 18LL && nd4_sq < smiss_d2) {
                 const int nd4 = int(isqrt32(u64(nd4_sq)));
                 danger[d] += (20 - nd4) * 38;
-            } else {
+            } else if (threatens_standing && nd2 >= s64(miss_d + 7) * (miss_d + 7)) {
                 const int nd = int(isqrt32(u64(nd2)));
-                if (nd > miss_d + 6) {
-                    // Clean economical perpendicular weave!
-                    interest[d] += std::min<int>(360, 240 + (nd - miss_d) * 5);
-                }
+                interest[d] += std::min<int>(360, 240 + (nd - miss_d) * 5);
             }
         }
     }
 
     // 3c. Enemy Proximity, Early Backpedal-Kite Cushion, Mr. Shrapnel (0x10) 8-Way Blast Spokes, Fast Chargers & 24-Sector Pinch Breakout
+    s32 reachable_x[kSteerDirs], reachable_y[kSteerDirs];
+    for (int d = 0; d < kSteerDirs; ++d) {
+        reachable_x[d] = clampi(px_near[d], in.floor_x0 + 4, in.floor_x1 - 4);
+        reachable_y[d] = clampi(py_near[d], in.floor_y0 + 4, in.floor_y1 - 4);
+    }
     u32 blocked_sectors = 0; // 24-bit mask of pinched directions
     int close_enemies = 0;
     bool kiting_pressure = false;
@@ -1696,11 +1736,13 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         const s32 rx_q8 = dx << 8, ry_q8 = dy << 8;
 
         for (int d = 0; d < kSteerDirs; ++d) {
-            const s32 nx = px_near[d], ny = py_near[d];
+            // A route beyond the floor edge can't give us clearance.
+            const s32 nx = reachable_x[d], ny = reachable_y[d];
             const s32 ndx = nx - pred_ex, ndy = ny - pred_ey;
             const s64 nd2 = s64(ndx) * ndx + s64(ndy) * ndy;
             if (nd2 < danger_r2) {
                 const s32 nd = s32(isqrt32(u64(nd2)));
+                if (nd < 24) danger[d] += (24 - nd) * 60;
                 danger[d] += (danger_r - nd) * (e.is_boss ? 25 : is_shrapnel ? 23 : is_razor ? 28 : 16);
             }
             // Mr. Shrapnel 8-way radial blast spoke awareness (nudge smoothly into the safe angular gaps!)
@@ -1895,6 +1937,19 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
     } else if (enemies_present) {
         const bool has_owner = in.humans[guard_p].alive;
         const auto& owner_h = in.humans[guard_p];
+        // Number the live escorts of this player, including orphaned partners
+        // during a respawn. Keep wings stable instead of rolling a new side.
+        int wing = 0, team = 0;
+        for (int o = 0; o < kMaxCompanions; ++o) {
+            if (!st.config[o].enabled || st.actors[o].state != u8(CompanionPhase::Active)) continue;
+            if ((o & 1) != guard_p && in.humans[o & 1].alive) continue;
+            ++team;
+            if (o < slot) ++wing;
+        }
+        const int flank = team < 2 ? (a.strafe_sign ? 1 : -1) : ((wing & 1) ? 1 : -1);
+        const s32 lead_x = owner_h.x + clampi(owner_h.vx_q8 * 10 / 256, -26, 26);
+        const s32 lead_y = owner_h.y + clampi(owner_h.vy_q8 * 10 / 256, -26, 26);
+        const bool obstructed = has_target && in.los_blocked(wx, wy - 20, aim.aim_tx, aim.aim_ty);
         const s32 dist_to_owner = has_owner
             ? s32(isqrt32(u64(s64(owner_h.x - wx) * (owner_h.x - wx) + s64(owner_h.y - wy) * (owner_h.y - wy))))
             : 0;
@@ -1907,8 +1962,11 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
              (owner_h.y - cur_anchor_y) * (owner_h.y - cur_anchor_y) > 92 * 92);
         const bool anchor_hot = (a.anchor_x == 0) || owner_moved_far || (in.sample_threat(cur_anchor_x, cur_anchor_y) > 95);
         if (a.decision_cd > 0) --a.decision_cd;
-        if (a.decision_cd == 0 || anchor_hot) {
+        const bool need_angle = obstructed && a.decision_cd > 12 &&
+            in.los_blocked(cur_anchor_x, cur_anchor_y - 20, aim.aim_tx, aim.aim_ty);
+        if (a.decision_cd == 0 || anchor_hot || need_angle) {
             a.decision_cd = u8(44 + (next_rng(st) % 44));
+            if (obstructed) a.decision_cd = 12;
             if (near_left || near_right || near_top || near_bot || (next_rng(st) & 3u) == 0u)
                 a.strafe_sign ^= 1;
 
@@ -1925,6 +1983,8 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
                     const s32 edist = s32(isqrt32(u64(s64(edx) * edx + s64(edy) * edy)));
                     // Favor safe cells within a natural bodyguard perimeter around our player!
                     int sc = 260 - std::abs(int(edist) - int(mid_range)) / 2 - thr * 4 - pthr * 2;
+                    if (obstructed && !in.los_blocked(cx, cy - 20, aim.aim_tx, aim.aim_ty))
+                        sc += 340;
                     if (has_owner) {
                         const s32 hdx = cx - owner_h.x, hdy = cy - owner_h.y;
                         const s32 hdist = s32(isqrt32(u64(s64(hdx) * hdx + s64(hdy) * hdy)));
@@ -1939,6 +1999,9 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
                         if (o == slot || !st.config[o].enabled || st.actors[o].state != u8(CompanionPhase::Active)) continue;
                         const s32 odx = cx - (st.actors[o].wx_q8 >> 8), ody = cy - (st.actors[o].wy_q8 >> 8);
                         if (odx * odx + ody * ody < 64 * 64) sc -= 80;
+                        const auto& mate = st.actors[o];
+                        if (mate.anchor_x && std::abs(cx - in.tlx - mate.anchor_x) < 40 &&
+                            std::abs(cy - in.tly - mate.anchor_y) < 34) sc -= 145;
                     }
                     sc += int(next_rng(st) % 33u) - 16;
                     if (sc > best_p) { best_p = sc; px = cx; py = cy; }
@@ -1959,12 +2022,15 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         if (has_owner && dist_to_owner > 135) {
             // 1. Bodyguard leash: player sprinted across the room, hustle back to their flank!
             a.tactics_mode = 5u; // Escort / Follow
-            const s32 side_x = (a.strafe_sign ? 46 : -46);
-            const s32 side_y = (slot & 1) ? 24 : -24;
-            const s32 fx = clampi(owner_h.x + side_x, safe_x0, safe_x1);
-            const s32 fy = clampi(owner_h.y + side_y, safe_y0, safe_y1);
+            const s32 fx = clampi(lead_x + flank * 36, safe_x0, safe_x1);
+            const s32 fy = clampi(lead_y + (wing >= 2 ? 32 : -32), safe_y0, safe_y1);
             goal_x = (fx * 2 + roam_x) / 3;
             goal_y = (fy * 2 + roam_y) / 3;
+            has_goal = true;
+        } else if (obstructed) {
+            a.tactics_mode = 2u;
+            goal_x = roam_x;
+            goal_y = roam_y;
             has_goal = true;
         } else if (has_owner && owner_h.pressure >= 1) {
             // 2. Bodyguard intercept arc when our player is under pressure
@@ -1973,17 +2039,18 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
             if (best_idx >= 0) { tx = in.enemies[best_idx].x; ty = in.enemies[best_idx].y; }
             s32 vx = tx - owner_h.x, vy = ty - owner_h.y;
             const s32 len = std::max<s32>(1, s32(isqrt32(u64(s64(vx) * vx + s64(vy) * vy))));
-            const s32 guard_r = 56;
-            const s32 side = a.strafe_sign ? 28 : -28;
+            const s32 guard_r = wing >= 2 ? 12 : 48;
+            const s32 side = flank * (wing >= 2 ? 60 : 32);
             goal_x = clampi(owner_h.x + s32(s64(vx) * guard_r / len) + s32(s64(-vy) * side / len), safe_x0, safe_x1);
             goal_y = clampi(owner_h.y + s32(s64(vy) * guard_r / len) + s32(s64(vx) * side / len), safe_y0, safe_y1);
             has_goal = true;
         } else if (has_owner && owner_h.firing) {
             // 3. Wingman / Six-O'Clock bodyguard cover while our player is firing
             a.tactics_mode = 2u;
-            const s32 side = a.strafe_sign ? 48 : -48;
-            const s32 bx = owner_h.x - s32((s64(owner_h.aim_cos_q15) * 40) / 32767) + s32((s64(-owner_h.aim_sin_q15) * side) / 32767);
-            const s32 by = owner_h.y - s32((s64(owner_h.aim_sin_q15) * 40) / 32767) + s32((s64(owner_h.aim_cos_q15) * side) / 32767);
+            const s32 side = flank * (wing >= 2 ? 68 : 44);
+            const s32 depth = wing >= 2 ? 24 : -40;
+            const s32 bx = lead_x + s32((s64(owner_h.aim_cos_q15) * depth - s64(owner_h.aim_sin_q15) * side) / 32767);
+            const s32 by = lead_y + s32((s64(owner_h.aim_sin_q15) * depth + s64(owner_h.aim_cos_q15) * side) / 32767);
             goal_x = clampi((bx * 2 + roam_x) / 3, safe_x0, safe_x1);
             goal_y = clampi((by * 2 + roam_y) / 3, safe_y0, safe_y1);
             has_goal = true;
@@ -2090,6 +2157,7 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
     int best_dir = -1;
     int best_net = -1000000;
     for (int d = 0; d < kSteerDirs; ++d) {
+        if (!cvx_q8[d] && !cvy_q8[d]) continue;
         const int net = interest[d] - danger[d];
         if (net > best_net) { best_net = net; best_dir = d; }
     }

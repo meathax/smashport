@@ -283,6 +283,10 @@ def find_sdl3():
 
 def default_data_dir(portable=False):
     if portable or (APP_ROOT / "portable.txt").is_file():
+        # An AppImage mount is temporary and read-only. Keep portable data
+        # beside the image, including when running with --appimage-extract-and-run.
+        if os.environ.get("APPIMAGE") and (APP_ROOT / "AppRun").is_file():
+            return Path(os.environ["APPIMAGE"]).resolve().parent / "SmashTV-data"
         return APP_ROOT / "data"
     env_data = os.environ.get("RECOMPLAUNCHER_DATA")
     if env_data:
@@ -366,7 +370,10 @@ def compile_player(rom, work, log_file):
     for idx, src in enumerate(c_sources):
         jobs.append((c_flags, src, obj_dir / f"c_{idx:03d}_{src.stem}.o"))
     for idx, src in enumerate(host_sources):
-        jobs.append((cxx_flags, src, obj_dir / f"host_{idx:03d}_{src.stem}.o"))
+        # Optimize the pixel loops without changing the portable CPU baseline
+        # or spending extra RAM compiling the large translated program.
+        flags = cxx_flags + ["-O3"] if src.name in ("gfx.cpp", "sdl_main.cpp") else cxx_flags
+        jobs.append((flags, src, obj_dir / f"host_{idx:03d}_{src.stem}.o"))
     for idx, src in enumerate(generated_sources):
         jobs.append((cxx_flags, src, obj_dir / f"gen_{idx:03d}_{src.stem}.o"))
 
@@ -438,7 +445,7 @@ def build_into_state(rom, state, logs_dir, kit_identity):
             shutil.rmtree(target / "generated", ignore_errors=True)
             shutil.rmtree(target / "obj", ignore_errors=True)
             runtime = {p.name: digest(p) for p in target.glob("*.so*")}
-            record = dict(kit=kit_identity, generation=generation, exe=digest(exe), rom=digest(cached_rom),
+            record = dict(kit=kit_identity, generation=generation, exe=digest(exe), rom=digest(cached_rom), source=digest(rom),
                           runtime=runtime)
             (temp / "player.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             target.rename(state / generation)
@@ -463,11 +470,21 @@ def main():
     state = data_dir / "native-player"
     logs_dir = data_dir / "logs"
     kit_identity = digest(KIT / "manifest.json")
+    exe, rom, status = load_valid_player(state, kit_identity)
+    # Steam shortcuts can pass the same original ZIP on every start. Its hash
+    # may differ from the normalized ZIP. Validate the installed kit first.
+    reuse = False
+    if args.rom and status == "ok" and args.rom.is_file():
+        installed = json.loads((state / "player.json").read_bytes())
+        reuse = digest(args.rom) in (installed.get("source"), installed["rom"])
 
     if args.prepare:
         if not args.rom or not args.data:
             print("Usage: SmashTV --prepare --rom=<retail L8 ZIP> --data=<dir>", file=sys.stderr)
             return 64
+        if reuse:
+            print("progress 1.00 Ready (existing player verified)", flush=True)
+            return 0
         try:
             build_into_state(args.rom, state, logs_dir, kit_identity)
         except Exception as error:
@@ -475,8 +492,6 @@ def main():
             print(f"See {logs_dir / 'setup.log'} for details.", file=sys.stderr)
             return 65
         return 0
-
-    exe, rom, status = load_valid_player(state, kit_identity)
 
     if args.play:
         if not args.data:
@@ -493,7 +508,7 @@ def main():
             print("The prepared player is missing or incomplete. Run setup again.", file=sys.stderr)
             return 66
     else:
-        if args.rom or status != "ok":
+        if (args.rom and not reuse) or status != "ok":
             selected_rom = args.rom if args.rom else (rom if status in ("stale", "corrupt") else pick_rom_interactive())
             if not selected_rom:
                 print("No retail L8 ROM ZIP selected.", file=sys.stderr)
@@ -507,8 +522,8 @@ def main():
 
     cmd = [str(exe), f"--rom={rom}", f"--data={data_dir}", *passthrough]
     try:
-        proc = subprocess.run(cmd, cwd=exe.parent)
-        return proc.returncode
+        os.chdir(exe.parent)
+        os.execv(exe, cmd)
     except OSError as error:
         print(f"Could not start prepared player: {error}", file=sys.stderr)
         return 67

@@ -503,7 +503,7 @@ int play(Options options) {
     if (!had_keys) controls.save_config(keys_file);
 
     host::SdlMenu menu(steam_deck);
-    std::vector<u32> pixels(max_width * height);
+    std::vector<u32> upload_fallback;
     int last_width = host_settings.wide ? max_width : VIS_MAXX - VIS_MINX + 1;
     bool quit = false;
     bool previous_paused = false;
@@ -513,7 +513,9 @@ int play(Options options) {
     auto fps_window_start = SDL_GetTicksNS();
 
     auto apply_video = [&] {
-        SDL_SetWindowFullscreen(window, host_settings.fullscreen);
+        if (bool(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != host_settings.fullscreen)
+            SDL_SetWindowFullscreen(window, host_settings.fullscreen);
+        if (host_settings.filter < 2) sharp.reset();
         SDL_SetTextureScaleMode(texture.get(),
             host_settings.filter == 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
         lock_failed = false;
@@ -566,7 +568,10 @@ int play(Options options) {
     };
 
     unsigned frames = 0;
-    auto present_frame = [&](int width) {
+    const char* driver = SDL_GetRendererName(renderer);
+    const bool software = driver && std::string_view(driver) == "software";
+    bool sharp_ready = false;
+    auto present_frame = [&](int width, bool repeat = false) {
         int w = 0, h = 0;
         if (!SDL_GetRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) return;
         const auto scaled = host::compute_scale(w, h, width, height, host_settings.scale_mode());
@@ -575,31 +580,35 @@ int play(Options options) {
                              float(scaled.w), float(scaled.h)};
         bool drawn = false;
         // An exact whole-number size is already crisp with nearest sampling.
-        if (host_settings.filter == 2 && (scaled.w % width != 0 || scaled.h % height != 0)) {
-            const int kx = std::clamp((scaled.w + width - 1) / width, 1, 8);
-            const int ky = std::clamp((scaled.h + height - 1) / height, 1, 8);
+        const int kx = host_settings.prescale(scaled.w, width, software);
+        const int ky = host_settings.prescale(scaled.h, height, software);
+        if (!repeat) sharp_ready = false;
+        if ((kx > 1 || ky > 1) && (scaled.w % width != 0 || scaled.h % height != 0)) {
             if (!sharp || kx != sharp_kx || ky != sharp_ky) {
+                sharp_ready = false;
                 sharp.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_TARGET,
                                               max_width * kx, height * ky));
                 if (sharp) SDL_SetTextureScaleMode(sharp.get(), SDL_SCALEMODE_LINEAR);
                 sharp_kx = kx;
                 sharp_ky = ky;
             }
-            if (sharp && SDL_SetRenderTarget(renderer, sharp.get())) {
-                const SDL_FRect big{0.0f, 0.0f, float(width * kx), float(height * ky)};
-                SDL_RenderTexture(renderer, texture.get(), &source, &big);
-                SDL_SetRenderTarget(renderer, nullptr);
-                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-                SDL_RenderClear(renderer);
-                SDL_RenderTexture(renderer, sharp.get(), &big, &dest);
-                drawn = true;
+            const SDL_FRect big{0.0f, 0.0f, float(width * kx), float(height * ky)};
+            if (!sharp_ready && sharp && SDL_SetRenderTarget(renderer, sharp.get())) {
+                sharp_ready = SDL_RenderTexture(renderer, texture.get(), &source, &big);
+                if (!SDL_SetRenderTarget(renderer, nullptr)) throw std::runtime_error(SDL_GetError());
             }
         }
-        if (!drawn) {
+        // Both source formats are opaque. Only clear if the presentation
+        // leaves bars around the image.
+        if (scaled.w != w || scaled.h != h) {
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
             SDL_RenderClear(renderer);
-            SDL_RenderTexture(renderer, texture.get(), &source, &dest);
         }
+        if (sharp_ready && sharp && (scaled.w % width || scaled.h % height)) {
+            const SDL_FRect big{0.0f, 0.0f, float(width * sharp_kx), float(height * sharp_ky)};
+            drawn = SDL_RenderTexture(renderer, sharp.get(), &big, &dest);
+        }
+        if (!drawn) SDL_RenderTexture(renderer, texture.get(), &source, &dest);
         if (host_settings.scanlines > 0) {
             host::sdl_render_scanlines(renderer, dest, host_settings.scanlines);
         }
@@ -647,6 +656,20 @@ int play(Options options) {
     };
     const auto bench_start = SDL_GetTicksNS();
     while (!quit && (!options.frames || frames < options.frames)) {
+        // Wait before polling so the simulation sees the latest controller state.
+        if (!menu.open()) {
+            refresh_lock(lock_force);
+            lock_force = false;
+            if (lock.repeats) {
+                // The display's VSync paces the game. The floor only matters when
+                // VSync does not block; the check below then returns to the timer.
+                const auto floor_at = lock_last + Uint64(lock_period_ns * 0.90);
+                if (const auto now = SDL_GetTicksNS(); lock_last && now < floor_at) SDL_DelayPrecise(floor_at - now);
+            } else if (const auto now = SDL_GetTicksNS(); now < deadline && !options.benchmark) {
+                // Precise wait: an early or late wake shows as judder at 54.7 Hz.
+                SDL_DelayPrecise(deadline - now);
+            }
+        }
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) { quit = true; continue; }
@@ -705,17 +728,6 @@ int play(Options options) {
             fps_frames = 0;
             SDL_Delay(16);
             continue;
-        }
-        refresh_lock(lock_force);
-        lock_force = false;
-        if (lock.repeats) {
-            // The display's VSync paces the game. The floor only matters when
-            // VSync does not block; the check below then returns to the timer.
-            const auto floor_at = lock_last + Uint64(lock_period_ns * 0.90);
-            if (const auto now = SDL_GetTicksNS(); lock_last && now < floor_at) SDL_DelayPrecise(floor_at - now);
-        } else if (const auto now = SDL_GetTicksNS(); now < deadline && !options.benchmark) {
-            // Precise wait: an early or late wake shows as judder at 54.7 Hz.
-            SDL_DelayPrecise(deadline - now);
         }
         const auto frame_now = SDL_GetTicksNS();
         if (lock.repeats) {
@@ -784,11 +796,25 @@ int play(Options options) {
         last_width = width;
         // A minimized window shows nothing: keep the game and audio running, skip the drawing.
         if (!options.frames && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) continue;
+        // Write the whole visible rectangle, including the crosshair, directly
+        // into the streaming texture. SDL can pad rows independently of width.
+        const SDL_Rect updated{0, 0, width, height};
+        void* mapped = nullptr;
+        int pitch = 0;
+        const bool locked = SDL_LockTexture(texture.get(), &updated, &mapped, &pitch);
+        if (!locked) {
+            upload_fallback.resize(max_width * height);
+            mapped = upload_fallback.data();
+            pitch = max_width * sizeof(u32);
+        }
+        const auto pixel_row = [&](int y) {
+            return reinterpret_cast<u32*>(static_cast<unsigned char*>(mapped) + std::size_t(y) * pitch);
+        };
         {
             const auto* pens = m.pens.data();
             for (int y = 0; y < height; ++y) {
                 const auto* src = &m.frame[std::size_t((y + VIS_MINY) * m.vram_w + VIS_MINX)];
-                u32* dst = &pixels[std::size_t(y * max_width)];
+                u32* dst = pixel_row(y);
                 for (int x = 0; x < width; ++x) dst[x] = pens[src[x] & 0xfff];
             }
         }
@@ -815,16 +841,16 @@ int play(Options options) {
                     const int gx = px.x - VIS_MINX;
                     const int gy = px.y - VIS_MINY;
                     if (gx >= 0 && gx < width && gy >= 0 && gy < height) {
-                        pixels[std::size_t(gy * max_width + gx)] = px.rgb;
+                        pixel_row(gy)[gx] = px.rgb;
                     }
                 }
             }
         }
 
-        const SDL_Rect updated{0, 0, width, height};
-        SDL_UpdateTexture(texture.get(), &updated, pixels.data(), max_width * sizeof(u32));
+        if (locked) SDL_UnlockTexture(texture.get());
+        else if (!SDL_UpdateTexture(texture.get(), &updated, mapped, pitch)) throw std::runtime_error(SDL_GetError());
         present_frame(width);
-        for (int extra = 1; extra < lock.repeats; ++extra) present_frame(width);
+        for (int extra = 1; extra < lock.repeats; ++extra) present_frame(width, true);
         bench_video += SDL_GetTicksNS() - bench_t2;
     }
     if (options.benchmark && frames) {

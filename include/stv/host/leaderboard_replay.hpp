@@ -127,7 +127,16 @@ public:
         seek_room_ = false;
     }
     // Play on unseen until the room changes (NEXT ROOM past the last known chapter).
-    void seek_next_room() { seek_target_ = proof_.frames; seeking_ = active_ && frame_ < proof_.frames; seek_room_ = seeking_; }
+    void seek_next_room() {
+        if (const auto known = next_room_frame()) { seek(known); return; }
+        seek_target_ = proof_.frames;
+        seeking_ = active_ && frame_ < proof_.frames;
+        seek_room_ = seeking_;
+    }
+    bool finding_room() const { return seek_room_; }
+    std::uint64_t timeline_frame(unsigned percent) const {
+        return cue_ + std::max<std::uint64_t>(1, shown_frames() * std::min(percent, 100u) / 100);
+    }
     void end_seek() { seeking_ = seek_room_ = false; }
     bool seeking() const { return seeking_; }
     std::uint64_t seek_target() const { return seek_target_; }
@@ -138,7 +147,7 @@ public:
     // ---- Room chapters. The owner reports the live game's room after every frame it plays.
     void note_room(int circuit, int wave) {
         const int room = circuit * 64 + wave;
-        if (room == room_) return;
+        if (frame_ <= cue_ || wave <= 0 || circuit < 0 || room == room_) return;
         room_ = room;
         if (frame_ > cue_ && (chapters_.empty() || frame_ > chapters_.back().frame)) {
             chapters_.push_back({frame_, circuit, wave});

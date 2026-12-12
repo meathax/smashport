@@ -151,10 +151,11 @@ Controls (SDL3 player)
   Stick Deadzone), Video (Fullscreen, Scaling, Filter, VSync, CRT Scanlines,
   Show FPS), and Audio (Master Volume, Mute, Hi-Fi, Stereo Wide, Reverb).
 - Controls & settings are saved automatically to ~/.local/share/SmashTV/keys.cfg
-  and sdl-settings.cfg (or ./data in --portable mode).
+  and sdl-settings.cfg. Portable mode uses ./data for the unpacked kit
+  and SmashTV-data beside the AppImage for the mounted kit.
 - Steam Deck / SteamOS: automatically applies handheld first-run defaults
-  (1280x800 fullscreen, Sharp filter for crisp pixels at the panel's
-  non-integer scale, Widescreen 16:9, aiming crosshair, 10000 stick deadzone).
+  (1280x800 fullscreen, single-pass Nearest filter, Widescreen 16:9,
+  aiming crosshair, 10000 stick deadzone).
   In Gaming Mode the player's own VSync is off because gamescope already
   presents tear-free; this removes a frame of input latency and keeps full
   game speed when the Deck refresh rate is set below 55 Hz.
@@ -173,8 +174,11 @@ Controls (SDL3 player)
   already shows exact 54.7 Hz without it.
 - Sound output now follows the game clock with a small resampling ratio
   (at most 0.5%) and a 30 ms cushion instead of dropping or starving.
-- Video > Filter: Nearest, Linear, or Sharp (whole-number prescale followed
-  by one linear resample; recommended for any non-integer window size).
+- Video > Filter offers Nearest, Linear, Sharp and Balanced. Balanced limits
+  the intermediate image to 2x on GPUs and uses Nearest on software renderers.
+  Existing choices are preserved. Choose Nearest for speed or Balanced for
+  softer pixel edges on an older install.
+- Repeating --rom with the same ZIP reuses the verified local player.
 - CLI overrides: --classic, --widescreen, --fullscreen, --windowed, --steamdeck,
   --swap-pads, --deadzone=4000..24000
 - --frames=N --benchmark runs N unpaced frames and prints the time per frame.
@@ -395,7 +399,7 @@ def package(out_dir: Path, version: str, sdl3_dir: Path | None = DEFAULT_SDL3):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--version", default="1.0.23")
+    parser.add_argument("--version", default="1.0.24")
     parser.add_argument("--sdl3-dir", type=Path, default=DEFAULT_SDL3,
                         help="Output of tools/release/linux_sdl3/build_sdl3.sh")
     parser.add_argument("--no-bundled-sdl", action="store_true",

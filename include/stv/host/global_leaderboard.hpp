@@ -8,6 +8,7 @@
 #include "stv/host/arcade_scores.hpp"
 #include "stv/host/pad.hpp"
 #include "stv/host/replay_proof.hpp"
+#include "stv/host/update_check.hpp"
 
 #include <algorithm>
 #include <array>
@@ -92,9 +93,8 @@ inline constexpr LeaderboardBoardName kWidescreenBoard = widescreen_board_name(k
 // the difficulty the run was played on and how many AI companions fought (LeaderboardRunTag);
 // the former COMPANIONS ("compN") and INSANE ("insaneN") boards are retired. Ruleset 22
 // ("wide22", 10 December 2026) keeps that board layout for the tank-shot and companion AI changes.
-// Build label sent with every submission. The Worker accepts scores only from
-// the release labels listed in its GAMES "versions" rule, so bump this with
-// each public release and add the new label there before publishing.
+// Worker allowlist token. This was shared across releases and cannot by
+// itself identify the executable that produced a historical score.
 inline constexpr const char* kLeaderboardClientVersion = "l8-player-1.0.15";
 inline constexpr int kLeaderboardBoardCount = 2;
 enum : int { kBoardArcade = 0, kBoardWidescreen = 1 };
@@ -268,6 +268,87 @@ inline std::string leaderboard_age_text(std::int64_t then, std::int64_t now) {
     return text;
 }
 
+// Preserve release identity when the service shares an allowlist token.
+// Append one board per new release. Never relabel an existing board.
+inline constexpr const char* kWideReleases[] = {"1.0.24"}; // starting at wide24
+static_assert(kWidescreenRuleset == 23 + std::size(kWideReleases) &&
+              std::string_view(kWideReleases[std::size(kWideReleases)-1]) == kPlayerVersion,
+              "Add the new player version and advance the Widescreen board together");
+
+inline std::string wide_release(int rules, const std::string& recorded) {
+    if (rules >= 24 && rules <= kWidescreenRuleset) return kWideReleases[rules - 24];
+    if (rules == 22) return "1.0.23";
+    if (rules == 21) return "1.0.21-22";
+    if (rules == 20) return "1.0.15-20";
+    if (rules == 14 && recorded == "l8-player-1.0.11") return "1.0.11-14";
+    if (rules == 2 && recorded == "l8-player") return "1.0.5-8";
+    if (recorded.empty() || recorded == "l8-player") return "R" + std::to_string(rules);
+    return recorded;
+}
+
+// Combine the best runs from each ruleset, keeping submission and verification
+// on the original board. Rebuild only on a cache change or a timed refresh.
+struct WideStandings {
+    struct Score : rl::lb::Row {
+        bool archived_replay = false;
+        bool team_board = false;
+        bool untagged = false;
+    };
+    std::vector<Score> rows;
+    rl::lb::MyRank me{};
+    std::int64_t fetched = 0, refresh_at = 0;
+    std::uint64_t revision = 0;
+    bool loading = false, available = false;
+    void sync(rl::lb::Client& client, const std::string& period, std::int64_t now, bool force) {
+        if (!force && revision == client.revision() && now < refresh_at) return;
+        revision = client.revision();
+        refresh_at = now + 120;
+        rows.clear();
+        me = {};
+        fetched = 0;
+        loading = available = false;
+        const int size = std::max(1, client.page_size());
+        auto collect = [&](const std::string& board, int rules) {
+            for (int offset = 0; ; offset += size) {
+                client.request(board, period, offset, force);
+                loading |= client.loading(board, period, offset);
+                rl::lb::Page page;
+                std::int64_t when = 0;
+                if (!client.page(board, period, offset, page, &when) || page.board != board ||
+                    page.period != period || page.offset != offset) break;
+                available = true;
+                fetched = std::max(fetched, when);
+                for (auto& row : page.rows) {
+                    row.version = wide_release(rules, row.version);
+                    // The local simulation can only play its own ruleset.
+                    const bool archived = rules != kWidescreenRuleset && row.replay_id;
+                    if (archived) row.replay_id = 0;
+                    if (board == "insane20" && row.deaths >= 0)
+                        row.deaths = leaderboard_pack_deaths(row.deaths, 2, 0);
+                    rows.push_back({std::move(row), archived, board == "comp20", rules == 20 && board != "insane20"});
+                }
+                if (int(page.rows.size()) < size || page.total - offset <= size) break;
+            }
+        };
+        for (int n = kWidescreenRuleset; n >= 2; --n) collect("wide" + std::to_string(n), n);
+        collect("wide", 1);
+        collect("comp20", 20);
+        collect("insane20", 20);
+        std::stable_sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+            return a.score != b.score ? a.score > b.score : a.ts < b.ts;
+        });
+        const auto pid = client.pid();
+        int rank = 0;
+        for (auto& row : rows) {
+            row.rank = ++rank;
+            if (!me.found && !pid.empty() && row.pid == pid) {
+                me.found = true; me.rank = rank; me.name = row.name; me.score = row.score;
+            }
+        }
+        me.total = rank;
+    }
+};
+
 // ---------------------------------------------------------------- board renderer
 // The leaderboard as a Smash TV broadcast-studio stage matching CharacterSelect and
 // CompanionsSelect: rotating studio sunburst tinted by the active board, perspective-scrolling
@@ -276,6 +357,11 @@ inline std::string leaderboard_age_text(std::int64_t then, std::int64_t now) {
 // personal-best strip, and the studio controls bar with a gold-framed BACK plate.
 // Narrow windows drop the spotlight for a one-line info bar. Original port art.
 struct LeaderboardView {
+    bool older_replay = false;
+    const WideStandings* standings = nullptr;
+    const WideStandings::Score* wide_row(int rank) const {
+        return standings && rank > 0 && rank <= int(standings->rows.size()) ? &standings->rows[rank-1] : nullptr;
+    }
     int board = 0, period = 0, total = -1, top = 0, selected = 0;
     bool configured = false, offline = false, loading = false, have_me = false, status_warn = false;
     rl::lb::MyRank me;
@@ -664,8 +750,8 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     const int c_name_r = list_l + tw * (show_ver ? 26 : 37) / 100;
     const int c_mode_l = list_l + tw * 27 / 100, c_mode_r = list_l + tw * 38 / 100;
     const int c_ai_l = list_l + tw * 39 / 100, c_ai_r = list_l + tw * 43 / 100;
-    const int c_ver_l = list_l + tw * 44 / 100, c_ver_r = list_l + tw * 51 / 100;
-    const int c_kills_l = list_l + tw * (show_ver ? 52 : 38) / 100;
+    const int c_ver_l = list_l + tw * 43 / 100, c_ver_r = list_l + tw * 54 / 100;
+    const int c_kills_l = list_l + tw * (show_ver ? 54 : 38) / 100;
     const int c_kills_r = list_l + tw * (show_ver ? 59 : 51) / 100;
     const int c_deaths_l = list_l + tw * (show_ver ? 60 : 53) / 100;
     const int c_deaths_r = list_l + tw * (show_ver ? 68 : 65) / 100;
@@ -750,15 +836,16 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         text({c_name, tt, c_name_r, tb}, r->name, true, on ? gold : own ? cyan : white, plate);
         const LeaderboardRunTag tag = leaderboard_run_tag(r->deaths, show_ver);
         if (show_ver) {
+            const auto* entry = v.wide_row(r->rank);
             const int vpad = (tb - tt) / 6;
             {   // Difficulty plate: the colour is the indicator, the name says it outright.
                 const COLORREF dp = diff_plate[tag.difficulty];
                 fill(c_mode_l, tt, c_mode_r, tb, on ? gold : mix_cr(dp, ink, 96));
                 fill(c_mode_l + u, tt + u, c_mode_r - u, tb - u, dp);
-                text({c_mode_l + u, tt + vpad, c_mode_r - u, tb - vpad}, kLeaderboardDifficultyNames[tag.difficulty], true,
+                text({c_mode_l + u, tt + vpad, c_mode_r - u, tb - vpad}, entry && entry->untagged ? "-" : kLeaderboardDifficultyNames[tag.difficulty], true,
                      diff_ink[tag.difficulty], dp, DT_CENTER);
             }
-            text({c_ai_l, tt, c_ai_r, tb}, tag.companions ? "+" + std::to_string(tag.companions) : std::string("-"), true,
+            text({c_ai_l, tt, c_ai_r, tb}, entry && entry->team_board ? "AI" : tag.companions ? "+" + std::to_string(tag.companions) : std::string("-"), true,
                  tag.companions ? (on ? pale : green) : off_ink, plate, DT_CENTER);
             text({c_ver_l, tt + vpad, c_ver_r, tb - vpad}, leaderboard_version_text(r->version), false,
                  r->version.empty() ? off_ink : on ? pale : hint, plate, DT_CENTER);
@@ -904,9 +991,10 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             std::vector<Fact> facts;
             const LeaderboardRunTag stag = leaderboard_run_tag(s.deaths, show_ver);
             if (show_ver) {
-                facts.push_back({"DIFFICULTY", kLeaderboardDifficultyNames[stag.difficulty],
+                const auto* entry = v.wide_row(s.rank);
+                facts.push_back({"DIFFICULTY", entry && entry->untagged ? "UNKNOWN" : kLeaderboardDifficultyNames[stag.difficulty],
                                  stag.difficulty == 2 ? toxic : mix_cr(diff_plate[stag.difficulty], white, 96)});
-                facts.push_back({"AI COMPANIONS", stag.companions ? std::to_string(stag.companions) : std::string("NONE"),
+                facts.push_back({"AI COMPANIONS", entry && entry->team_board ? "YES" : stag.companions ? std::to_string(stag.companions) : std::string("NONE"),
                                  stag.companions ? green : hint});
             }
             // The Widescreen row already carries kills and deaths beside four more columns, so there
@@ -969,7 +1057,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 fill(std::max(cl + u, cl + u + at), btn_t + u, std::min(cr - u, cl + u + at + span), btn_b - u, go_hot);
             }
             if (sel_cached) fill(cr - 3 * u, btn_t + u, cr - u, btn_b - u, cyan);
-            const std::string label = !sel_can ? "NO REPLAY"
+            const std::string label = v.older_replay ? "OLDER RULESET" : !sel_can ? "NO REPLAY"
                 : sel_busy ? (v.replay_progress >= 0.0 ? "CUEING " + std::to_string(int(v.replay_progress * 100.0 + 0.5)) + "%"
                                                        : "FETCHING ...")
                 : sel_cached ? "{A} REPLAY (SAVED)" : "{A} WATCH REPLAY";
@@ -990,7 +1078,9 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 left += " - " + leaderboard_version_text(selected_row->version);
             const LeaderboardRunTag ltag = leaderboard_run_tag(selected_row->deaths, show_ver);
             if (show_ver) {
-                left += std::string(" - ") + kLeaderboardDifficultyNames[ltag.difficulty];
+                const auto* entry = v.wide_row(selected_row->rank);
+                if (!entry || !entry->untagged) left += std::string(" - ") + kLeaderboardDifficultyNames[ltag.difficulty];
+                if (entry && entry->team_board) left += " + AI";
                 if (ltag.companions) left += " +" + std::to_string(ltag.companions) + " AI";
             }
             if (selected_row->kills >= 0) left += " - " + leaderboard_kills_text(selected_row->kills) + " KILLS";
@@ -1004,7 +1094,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             else if (sel_can) {
                 right = sel_cached ? "{A} REPLAY (SAVED)" : "{A} WATCH REPLAY";
                 right_ink = sel_cached ? cyan : green;
-            } else right = "NO REPLAY";
+            } else right = v.older_replay ? "REPLAY NEEDS OLDER RULESET" : "NO REPLAY";
         }
         text({x0 + m, tt, x0 + bw * 60 / 100, tb}, left, false, selected_row ? white : dim, dark);
         text({x0 + bw * 60 / 100, tt, x1 - m, tb}, right, false, right_ink, dark, DT_RIGHT);
@@ -1063,6 +1153,14 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
 // ---------------------------------------------------------------- screen
 class GlobalLeaderboardScreen {
 public:
+    bool archived_replay(int rank) const {
+        const auto& rows = wide_[nav.period].rows;
+        return nav.board == kBoardWidescreen && rank > 0 && rank <= int(rows.size()) && rows[rank-1].archived_replay;
+    }
+    const WideStandings& menu_standings(rl::lb::Client& client, std::int64_t now) {
+        wide_[0].sync(client, "all", now, false);
+        return wide_[0];
+    }
     LeaderboardNav nav;
     bool is_open() const { return open_; }
     void open(int board) {
@@ -1097,6 +1195,12 @@ public:
     // Any loaded row of the open view by its index (rank - 1).
     bool row_at(const rl::lb::Client& client, int index, rl::lb::Row& out) const {
         if (index < 0) return false;
+        if (nav.board == kBoardWidescreen) {
+            const auto& rows = wide_[nav.period].rows;
+            if (index >= int(rows.size())) return false;
+            out = rows[index];
+            return true;
+        }
         const int size = std::max(1, client.page_size());
         const int offset = (index / size) * size;
         rl::lb::Page page;
@@ -1120,6 +1224,19 @@ public:
         const int size = client.page_size();
         const bool force = nav.refresh;
         nav.refresh = false;
+        if (nav.board == kBoardWidescreen) {
+            auto& w = wide_[nav.period];
+            w.sync(client, period, now, force);
+            nav.my_row = w.me.found ? w.me.rank - 1 : -1;
+            nav.total = w.available && (!w.rows.empty() || !w.loading) ? int(w.rows.size()) : -1;
+            if (nav.find_me && (w.me.found || !w.loading)) {
+                nav.find_me = false;
+                if (w.me.found) nav.restore = nav.my_row;
+            }
+            if (!w.loading) nav.settle();
+            nav.clamp();
+            return;
+        }
         if (first_request_ || force) {
             client.request_rank(board, period, force);
             first_request_ = false;
@@ -1158,9 +1275,14 @@ public:
         const std::string board = kLeaderboardBoards[nav.board], period = kLeaderboardPeriods[nav.period];
         LeaderboardView v;
         v.board = nav.board; v.period = nav.period; v.total = nav.total; v.top = nav.top; v.selected = nav.selected;
+        v.older_replay = archived_replay(nav.selected + 1);
         v.configured = client.configured();
         v.offline = client.offline();
-        v.have_me = client.rank(board, period, v.me);
+        const auto& wide = wide_[nav.period];
+        if (nav.board == kBoardWidescreen) {
+            v.standings = &wide;
+            v.me = wide.me; v.have_me = wide.available; v.loading = wide.loading;
+        } else v.have_me = client.rank(board, period, v.me);
         v.now = now;
         v.me_pid = client.pid();
         v.sprite = sprite;
@@ -1173,7 +1295,7 @@ public:
         // Rows come from the cached pages; the fetch time is taken from the first page shown.
         std::deque<rl::lb::Page> pages;   // stable addresses for returned rows
         std::vector<int> page_offsets;
-        std::int64_t fetched = 0;
+        std::int64_t fetched = nav.board == kBoardWidescreen ? wide.fetched : 0;
         auto page_for = [&](int offset) -> const rl::lb::Page* {
             for (std::size_t i = 0; i < page_offsets.size(); ++i)
                 if (page_offsets[i] == offset) return pages[i].rows.empty() ? nullptr : &pages[i];
@@ -1188,6 +1310,8 @@ public:
         };
         v.row = [&](int index) -> const rl::lb::Row* {
             if (index < 0) return nullptr;
+            if (nav.board == kBoardWidescreen)
+                return index < int(wide.rows.size()) ? &wide.rows[index] : nullptr;
             const int offset = (index / size) * size;
             const rl::lb::Page* p = page_for(offset);
             const int local = index - offset;
@@ -1212,6 +1336,7 @@ public:
     }
 
 private:
+    WideStandings wide_[3];
     bool open_ = false;
     bool first_request_ = true;
     bool replay_wanted_ = false;

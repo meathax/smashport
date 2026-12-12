@@ -133,6 +133,7 @@ struct CompanionActor {
     u16 deaths{};         // deaths taken this run
     u16 entry_target_x{}; // local arena X target after walking through doorway
     u16 entry_target_y{}; // local arena Y target after walking through doorway
+    u16 reserved{};       // initialize the alignment gap for byte-exact replay state
     s32 wx_q8{}, wy_q8{}; // world pixel coordinates in Q8.8 fixed point
     s32 vx_q8{}, vy_q8{}; // world velocity in Q8.8 fixed point
     s16 muzzle_lx{}, muzzle_ly{}; // last muzzle local screen position for host FX

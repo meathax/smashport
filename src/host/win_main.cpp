@@ -2731,10 +2731,11 @@ void connect_machine_callbacks() {
                 g_prev_run_kills[std::size_t(p)] = cur;
             }
             const auto sc = stv::gsp::game_scene_state(g_m);
-            if (g_char_kills_dirty && (sc == 0x30 || sc == 0x40)) {
-                g_char_kills_dirty = false;
-                save_preferences();
-            }
+            static bool in_save_scene = false;
+            const bool save_scene = sc == 0x30 || sc == 0x40;
+            // Leave failed saves pending without retrying disk I/O every frame.
+            if (g_char_kills_dirty && save_scene && !in_save_scene) save_preferences();
+            in_save_scene = save_scene;
         }
         g_frame_done = true;
         g_sched->request_stop();
@@ -3671,6 +3672,7 @@ void save_preferences() {
     g_settings.swap_pads = g_swap_pads;
     std::string error;
     if (!stv::host::save_pc_settings(preferences_path(), g_settings, error)) g_menu_status = error;
+    else g_char_kills_dirty = false;
 }
 
 stv::host::PcMenuContext menu_context() {
@@ -4208,6 +4210,10 @@ void cancel_leaderboard_replay_download() {
 void request_leaderboard_replay(const rl::lb::Row& row) {
     if (g_lbr.active() || g_lbr_wanted) return;
     if (!row.replay_id) {
+        if (g_global_lb.archived_replay(row.rank)) {
+            replay_note("REPLAY NEEDS OLDER RULESET");
+            return;
+        }
         replay_note(row.character < 0 ? "NO REPLAY - RUN FROM AN EARLIER VERSION" : "NO REPLAY STORED FOR THIS RUN");
         return;
     }
@@ -4261,6 +4267,7 @@ bool restart_replay_machine() {
 // WATCH AGAIN from the cue-point snapshot; false leaves a power-on restart to the caller.
 bool resume_replay_cue_point() {
     if (g_lbr_cue_snapshot.empty() || !g_lbr.has_cue_point()) return false;
+    g_lbr.end_seek();
     if (!load_coupled_snapshot(g_lbr_cue_snapshot) || !g_lbr.seek_cue_point()) {
         g_lbr_cue_snapshot.clear();
         return false;
@@ -4344,7 +4351,9 @@ void service_replay_seek(int budget_ms) {
     QueryPerformanceCounter(&start);
     while (g_lbr.seeking()) {
         const bool last = g_lbr.frame() + 1 >= g_lbr.seek_target();
-        if (!replay_frame(!last)) {   // the recording ended first
+        // A previously unseen chapter can be identified only after stepping.
+        // Keep its pixels so a paused skip presents that exact frame.
+        if (!replay_frame(!last && !g_lbr.finding_room())) {
             g_lbr.end_seek();
             g_lbr.finish();
             g_paused = true;
@@ -4352,8 +4361,13 @@ void service_replay_seek(int budget_ms) {
         }
         record_replay_bookmark();
         if (g_m.stop || !g_snd.fault.empty()) { g_lbr.end_seek(); break; }
-        if (last) {
+        g_pcm.clear();
+        if (g_lbr.frame() >= g_lbr.seek_target()) {
+            const bool missing = g_lbr.finding_room() && !g_lbr.remaining() &&
+                (g_lbr.chapters().empty() || g_lbr.chapters().back().frame != g_lbr.frame());
             g_lbr.end_seek();
+            if (missing) { g_paused = true; replay_flash("NO MORE ROOMS"); }
+            else if (!g_lbr.chapter_label().empty()) replay_flash(g_lbr.chapter_label());
             clear_show_overlays();
             if (g_frame_done) present_frame(g_m);
             g_pcm.clear();
@@ -4385,6 +4399,7 @@ bool replay_previous_room() { return seek_replay_to(g_lbr.previous_room_frame(),
 bool replay_next_room() {
     if (!g_lbr.active() || g_lbr.finished() || g_lbr.remaining() <= 1) return false;
     if (const u64 known = g_lbr.next_room_frame()) return seek_replay_to(known, "NEXT ROOM");
+    g_lbr_step_one = false;
     g_lbr_seek_from = g_lbr.frame();   // not reached yet: play on unseen until the room changes
     g_lbr.seek_next_room();
     replay_flash("NEXT ROOM");
@@ -4573,9 +4588,11 @@ void replay_menu_choice() {
         // The run one place higher on the same board and period (its row is index rank - 2).
         rl::lb::Row row;
         const int index = g_lbr.info().rank - 2;
-        const bool have = g_global_lb.row_at(g_lb_client, index, row) && row.replay_id != 0;
+        int playable = index;
+        while (playable >= 0 && g_global_lb.row_at(g_lb_client, playable, row) && !row.replay_id) --playable;
+        const bool have = playable >= 0 && row.replay_id != 0;
         end_leaderboard_replay();
-        if (index >= 0) { g_global_lb.nav.selected = index; g_global_lb.nav.clamp(); }
+        if (have) { g_global_lb.nav.selected = playable; g_global_lb.nav.clamp(); }
         if (have) request_leaderboard_replay(row);
         else replay_note("NO REPLAY FOR THE NEXT RANK UP");
         return;
@@ -4623,6 +4640,13 @@ void replay_toggle_inputs() {
     replay_flash(g_lbr.show_inputs() ? "INPUTS ON" : "INPUTS OFF");
 }
 void replay_start_pressed() {
+    if (g_lbr.seeking()) {
+        g_lbr.end_seek();
+        g_paused = true;
+        g_lbr_step_one = g_lbr.remaining() != 0;
+        replay_flash("SEEK STOPPED");
+        return;
+    }
     if (g_lbr.menu_open()) { g_lbr.close_menu(); g_paused = g_lbr.menu_open(); }
     else { g_lbr.open_menu(); g_paused = true; (void)g_audio.discard_pending(); }
     if (g_wnd) InvalidateRect(g_wnd, nullptr, FALSE);
@@ -4736,9 +4760,9 @@ void draw_replay_overlay(HDC dc, int cw, int ch) {
             fill(fx0 + u, fy0 + u, fx0 + fw + u, fy0 + fh + u, ink);
             fill(fx0, fy0, fx0 + fw, fy0 + fh, dark);
             fill(fx0, fy0, fx0 + fw, fy0 + u, steel);
-            const std::string hint = g_paused
+            const std::string hint = g_lbr.seeking() ? "{START} STOP SEEK" : g_paused
                 ? "{X:SPACE} RESUME   {LB:,}{RB:.} STEP -1F/+1F   {LR:PGUP/PGDN} ROOM   {LT:BKSP}{RT:TAB} -10S/+10S   {START} MENU"
-                : "{LB:[}{RB:]} SPEED   {LR:PGUP/PGDN} ROOM   {LT:BKSP}{RT:TAB} -10S/+10S   {X:SPACE} PAUSE   {Y:H} HUD   {START} MENU";
+                : "{LB:[}{RB:]} SPEED   {LR:PGUP/PGDN} ROOM   {LT:BKSP}{RT:TAB} -10S/+10S   {X:SPACE} PAUSE   0-9 SEEK   {START} MENU";
             text({fx0 + fh / 2, fy0 + fh / 6, fx0 + fw - fh / 2, fy0 + fh - fh / 6}, hint, false, silver, dark, DT_CENTER);
             bottom_hud_top = fy0;
         }
@@ -6253,19 +6277,16 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         leaders_changed=true;
     }
     static ULONGLONG leader_poll=0;
-    // Only the live, current board is shown: offline, an error, an empty board
+    // Use the same all-time Widescreen standings as the browser. Offline, an error, an empty board
     // or a cached page older than ten minutes drops the cards and the monitors
     // fall back to the standard images until a fresh fetch succeeds.
     if(menu_scene&&GetTickCount64()>=leader_poll){
         leader_poll=GetTickCount64()+2000;
-        const char* board=stv::host::kLeaderboardBoards[1];
-        rl::lb::Page page;
-        std::int64_t fetched=0;
         const bool usable=g_menu_font_ready&&g_lb_client.started()&&g_lb_client.configured();
-        if(usable)g_lb_client.request(board,"all",0);   // the client throttles repeats
+        static const stv::host::WideStandings empty;
+        const auto& page=usable?g_global_lb.menu_standings(g_lb_client,lb_now()):empty;
         const bool live=usable&&!g_lb_client.offline()&&g_lb_client.last_error().empty()&&
-                        g_lb_client.page(board,"all",0,page,&fetched)&&!page.rows.empty()&&
-                        lb_now()-fetched<=600;
+                        !page.rows.empty()&&lb_now()-page.fetched<=600;
         {
             std::string signature;
             if(live)
@@ -6853,7 +6874,7 @@ void setup_enter(SetupStep step) {
     switch (step) {
     case SetupStep::Difficulty: g_setup_choice = std::clamp(g_settings.difficulty, 0, stv::gsp::kDifficultyCount - 1); break;
     case SetupStep::Character:
-        if (g_char_kills_dirty) { g_char_kills_dirty = false; save_preferences(); }
+        if (g_char_kills_dirty) save_preferences();
         g_char_select.open();
         break;
     case SetupStep::AskCompanions: g_setup_choice = g_settings.active_companion_count() > 0 ? 1 : 0; break;
@@ -7263,7 +7284,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 g_toast_until = GetTickCount64() + 5000;
                 break;
             case I::MainMenu: g_confirm = ConfirmAction::MainMenu; break;
-            case I::Character: if (g_char_kills_dirty) { g_char_kills_dirty = false; save_preferences(); } g_char_select.open(); break;
+            case I::Character: if (g_char_kills_dirty) save_preferences(); g_char_select.open(); break;
             case I::RestartGame: g_confirm = ConfirmAction::Restart; break;
             case I::Quit: g_confirm = ConfirmAction::Quit; break;
             case I::Disconnect: g_confirm = ConfirmAction::Disconnect; break;
@@ -7843,7 +7864,11 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_lbr.active() && !g_lbr_launch) {
             // Playback: START (or Esc/F1) opens the replay menu; VCR hotkeys control speed/seek/pause/HUD.
             const bool repeat = (lp & (LPARAM(1) << 30)) != 0;
-            const bool start = wp == UINT(g_keys[START1]) || wp == UINT(g_keys[START2]) || wp == VK_ESCAPE || wp == VK_F1;
+            // The default player start keys are 1 and 2. During playback the
+            // full digit row belongs to the timeline. Esc/F1 always opens the menu.
+            const bool digit = wp >= '0' && wp <= '9';
+            const bool start = wp == VK_ESCAPE || wp == VK_F1 ||
+                (!digit && (wp == UINT(g_keys[START1]) || wp == UINT(g_keys[START2])));
             if (g_lbr.menu_open()) {
                 if (wp == VK_UP || wp == 'W' || wp == UINT(g_keys[P1_UP])) replay_menu_move(-1);
                 else if (wp == VK_DOWN || wp == 'S' || wp == UINT(g_keys[P1_DOWN])) replay_menu_move(1);
@@ -7861,6 +7886,9 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (g_paused) { g_lbr_step_one = true; replay_flash("FRAME +1"); }
             } else if (wp == VK_OEM_COMMA || (g_paused && wp == VK_LEFT)) {
                 if (g_paused) step_replay_back();
+            } else if (wp == VK_HOME || wp == VK_END || digit) {
+                const unsigned percent = wp == VK_HOME ? 0 : wp == VK_END ? 100 : unsigned(wp - '0') * 10;
+                seek_replay_to(g_lbr.timeline_frame(percent), "TIMELINE");
             } else if (wp == VK_PRIOR) {
                 replay_previous_room();
             } else if (wp == VK_NEXT) {
@@ -8760,7 +8788,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             wait_seconds(timer, since >= period ? 0.0 : std::min(0.004, double(period - since) / double(freq.QuadPart)));
             continue;
         }
-        if (g_paused || g_menu || g_m.stop || !g_snd.fault.empty()) {
+        // Seeking owns the simulation clock during playback as well as pause.
+        // Otherwise a playing replay advances at normal speed instead of skipping.
+        if (g_paused || g_menu || g_m.stop || !g_snd.fault.empty() || g_lbr.seeking()) {
             // Explicit pause stops wall-clock accumulation. A CPU/render stall
             // does not enter this path and its owed simulation steps are kept.
             clock_paused = output_was_paused = true;
