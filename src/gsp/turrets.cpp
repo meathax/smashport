@@ -555,18 +555,48 @@ inline bool is_hud_pixel(const Machine& m, std::size_t off) {
     return (m.presentation_frame[off] >> 12) == Machine::overlay_ink;
 }
 
+// Match the footprint used by the lighting casters (7.5 / 9 pixels below
+// the pivot). Deployment lifts the artwork, never the ground contact.
+int foot_y(const TurretActor& t) { return t.wy + (t.tier == 4 ? 9 : 7); }
+
+struct TurretLayer {
+    s32 depth;
+    u16 tag;
+};
+constexpr TurretLayer floor_layer{Machine::kDepthBackground, 0};
+constexpr TurretLayer effect_layer{Machine::kDepthHud, Machine::static_foreground_tag};
+
+void put_solid(Machine& m, std::size_t off, u16 pen, TurretLayer layer) {
+    if (is_hud_pixel(m, off)) return;
+    const u16 pv = u16(pen | (u16(Machine::world_ink) << 12));
+    if (layer.tag != Machine::static_foreground_tag && !m.presentation_depth.empty()) {
+        auto& depth = m.presentation_depth[off];
+        if (depth > layer.depth) {
+            // A gliding sprite can uncover the stationary turret between frames.
+            // Keep its visible pixels, tag and depth intact.
+            if (!m.presentation_back.empty() && !m.presentation_tag.empty() &&
+                m.presentation_tag[off] && m.presentation_tag[off] <= object_slots)
+                m.presentation_back[off] = pv;
+            return;
+        }
+        depth = layer.depth;
+    }
+    m.frame[off] = pen;
+    if (!m.presentation_frame.empty()) m.presentation_frame[off] = pv;
+    if (!m.presentation_without_blobs.empty()) m.presentation_without_blobs[off] = pv;
+    if (!m.presentation_tag.empty()) m.presentation_tag[off] = layer.tag;
+    if (!m.presentation_back.empty()) m.presentation_back[off] = pv;
+}
+
 // shadow_mode: 0 = normal (all pens solid), 1 = base (pen 1 is translucent floor shadow),
 //              2 = shadow pass only (pen 1 only), 3 = solid pass only (skip pen 1).
 void blit_rle_turret(Machine& m, const turret_pack::RleFrame& fr, int screen_x, int screen_y,
-                     u8 pal_bank_idx, u8 accent_slot, int shadow_mode = 0) {
+                     u8 pal_bank_idx, u8 accent_slot, int shadow_mode, TurretLayer layer) {
     if (fr.w == 0 || fr.h == 0) return;
     const u8* ptr = turret_pack::kRleBlob + fr.offset;
     const u8* end = ptr + fr.length;
     const u16 base_pen = u16(turret_pal_bank(pal_bank_idx) << 6);
     const bool has_pres = !m.presentation_frame.empty();
-    const bool has_clean = !m.presentation_without_blobs.empty();
-    const bool has_tag = !m.presentation_tag.empty();
-    const bool has_back = !m.presentation_back.empty();
 
     int idx = 0;
     const int total = int(fr.w) * int(fr.h);
@@ -587,7 +617,6 @@ void blit_rle_turret(Machine& m, const turret_pack::RleFrame& fr, int screen_x, 
                                   ? u8(16 + accent_slot * 6 + (raw_pen - 16))
                                   : raw_pen;
         const u16 out_pen = u16(base_pen | mapped_pen);
-        const u16 pres_val = u16(out_pen | (u16(Machine::world_ink) << 12));
         while (run-- > 0 && idx < total) {
             const int sx_local = idx % fr.w;
             const int sy_local = idx / fr.w;
@@ -596,7 +625,6 @@ void blit_rle_turret(Machine& m, const turret_pack::RleFrame& fr, int screen_x, 
             const int dy = screen_y + sy_local;
             if (dx < VIS_MINX || dx >= int(m.vram_w) || dy < VIS_MINY || dy > VIS_MAXY) continue;
             const std::size_t off = std::size_t(dy) * m.vram_w + std::size_t(dx);
-            if (is_hud_pixel(m, off)) continue;
             if (is_shadow) {
                 // Keep floor pen and darken cleanly via shadow bit 13 (DXR ignores it and casts 3D shadows).
                 // Never stamp floor shadows over existing sprites, turrets, or Ultra floor auras.
@@ -608,25 +636,15 @@ void blit_rle_turret(Machine& m, const turret_pack::RleFrame& fr, int screen_x, 
                 }
                 continue;
             }
-            m.frame[off] = out_pen;
-            if (has_pres) m.presentation_frame[off] = pres_val;
-            if (has_clean) m.presentation_without_blobs[off] = pres_val;
-            if (has_tag) m.presentation_tag[off] = Machine::static_foreground_tag;
-            if (has_back) m.presentation_back[off] = pres_val;
+            put_solid(m, off, out_pen, layer);
         }
     }
 }
 
-void put_px(Machine& m, int x, int y, u16 pen) {
+void put_px(Machine& m, int x, int y, u16 pen, TurretLayer layer = effect_layer) {
     if (x < VIS_MINX || x >= int(m.vram_w) || y < VIS_MINY || y > VIS_MAXY) return;
     const std::size_t off = std::size_t(y) * m.vram_w + std::size_t(x);
-    if (is_hud_pixel(m, off)) return;
-    m.frame[off] = pen;
-    const u16 pv = u16(pen | (u16(Machine::world_ink) << 12));
-    if (!m.presentation_frame.empty()) m.presentation_frame[off] = pv;
-    if (!m.presentation_without_blobs.empty()) m.presentation_without_blobs[off] = pv;
-    if (!m.presentation_tag.empty()) m.presentation_tag[off] = Machine::static_foreground_tag;
-    if (!m.presentation_back.empty()) m.presentation_back[off] = pv;
+    put_solid(m, off, pen, layer);
 }
 
 void draw_beam_line(Machine& m, int x0, int y0, int x1, int y1, u16 glow_pen, u16 outer_pen, u16 core_pen,
@@ -936,7 +954,10 @@ void turrets_render(Machine& m) {
     int order_n = 0;
     for (int i = 0; i < TurretState::kMaxTurrets; ++i)
         if (st.turrets[i].active) order[order_n++] = i;
-    std::sort(order, order + order_n, [&](int a, int b) { return st.turrets[a].wy < st.turrets[b].wy; });
+    std::sort(order, order + order_n, [&](int a, int b) {
+        const int ay = foot_y(st.turrets[a]), by = foot_y(st.turrets[b]);
+        return ay == by ? a < b : ay < by;
+    });
 
     for (int oi = 0; oi < order_n; ++oi) {
         const auto& t = st.turrets[order[oi]];
@@ -946,19 +967,22 @@ void turrets_render(Machine& m) {
         const auto& vis = turret_pack::kTurretVisual[t.type];
         const int sx = VIS_MINX + int(t.wx - tlx);
         const int sy = VIS_MINY + int(t.wy - tly) - int(t.deploy_tick / 2);
+        const TurretLayer body{Machine::pack_sprite_depth(159, foot_y(t)), u16(Machine::turret_tag_base + order[oi])};
+        if (body.tag < m.presentation_motion_ext.size())
+            m.presentation_motion_ext[body.tag] = {0.f, 0.f, 0.f, -float(body.depth)};
 
         const int base_anim = int((t.anim_tick / (t.tier == 4 ? 3 : 5)) & 3);
         const auto& bfr = turret_pack::kBaseFrames[vis.base_kind * turret_pack::kBaseAnimFrames + base_anim];
 
         if (t.tier == 4) {
             // Draw floor contact shadow FIRST, then subtle tactical lock brackets OVER the shadowed floor, then solid chassis!
-            blit_rle_turret(m, bfr, sx - bfr.w / 2, sy - bfr.h / 2 + 2, vis.pal_bank, vis.accent_slot, 2);
+            blit_rle_turret(m, bfr, sx - bfr.w / 2, sy - bfr.h / 2 + 2, vis.pal_bank, vis.accent_slot, 2, body);
             const int af = int((t.anim_tick / 4) & 3);
             const auto& afr = turret_pack::kFxFrames[turret_pack::kFxUltraAuraStart + af];
-            blit_rle_turret(m, afr, sx - afr.w / 2, sy - afr.h / 2 + 3, vis.pal_bank, vis.accent_slot, 0);
-            blit_rle_turret(m, bfr, sx - bfr.w / 2, sy - bfr.h / 2 + 2, vis.pal_bank, vis.accent_slot, 3);
+            blit_rle_turret(m, afr, sx - afr.w / 2, sy - afr.h / 2 + 3, vis.pal_bank, vis.accent_slot, 0, floor_layer);
+            blit_rle_turret(m, bfr, sx - bfr.w / 2, sy - bfr.h / 2 + 2, vis.pal_bank, vis.accent_slot, 3, body);
         } else {
-            blit_rle_turret(m, bfr, sx - bfr.w / 2, sy - bfr.h / 2 + 2, vis.pal_bank, vis.accent_slot, 1);
+            blit_rle_turret(m, bfr, sx - bfr.w / 2, sy - bfr.h / 2 + 2, vis.pal_bank, vis.accent_slot, 1, body);
         }
 
         // Animated Rotating Head (16 angles x 4 frames!)
@@ -970,7 +994,7 @@ void turrets_render(Machine& m) {
         else head_anim = int((t.anim_tick / (t.tier >= 3 ? 3 : 6)) & 3);
         const int hidx = (vis.head_kind * turret_pack::kHeadAngles + angle_idx) * turret_pack::kHeadAnimFrames + head_anim;
         const auto& hfr = turret_pack::kHeadFrames[hidx];
-        blit_rle_turret(m, hfr, sx - hfr.w / 2, sy - hfr.h / 2 - 2, vis.pal_bank, vis.accent_slot, 0);
+        blit_rle_turret(m, hfr, sx - hfr.w / 2, sy - hfr.h / 2 - 2, vis.pal_bank, vis.accent_slot, 0, body);
 
         // Compact dark-industrial ammo gauge + owner pip under the turret base
         const int bar_w = (t.tier == 4) ? 16 : (t.tier == 3 ? 13 : 11);
@@ -986,17 +1010,17 @@ void turrets_render(Machine& m) {
         const u16 bg_pen = u16(bank_base | 3u);
         const u16 owner_pen = (t.owner == 0) ? u16(bank_base | 15u) : u16(bank_base | 14u);
         for (int x = -2; x <= bar_w; ++x) {
-            put_px(m, bx0 + x, by - 1, ink);
-            put_px(m, bx0 + x, by + 1, ink);
+            put_px(m, bx0 + x, by - 1, ink, body);
+            put_px(m, bx0 + x, by + 1, ink, body);
             if (x == -2 || x == -1) {
-                put_px(m, bx0 + x, by, x == -2 ? ink : owner_pen);
+                put_px(m, bx0 + x, by, x == -2 ? ink : owner_pen, body);
             } else if (x >= bar_w) {
-                put_px(m, bx0 + x, by, ink);
+                put_px(m, bx0 + x, by, ink, body);
             } else if (x < filled) {
                 const bool seg = (t.tier == 4 && x > 0 && (x % 5) == 0);
-                put_px(m, bx0 + x, by, seg ? ink : (x == filled - 1 ? tip_pen : fill_pen));
+                put_px(m, bx0 + x, by, seg ? ink : (x == filled - 1 ? tip_pen : fill_pen), body);
             } else {
-                put_px(m, bx0 + x, by, bg_pen);
+                put_px(m, bx0 + x, by, bg_pen, body);
             }
         }
     }
@@ -1009,7 +1033,7 @@ void turrets_render(Machine& m) {
         else if (f.kind == 2) { base = turret_pack::kFxBoomStart; cnt = 4; }
         const int fi = std::min(cnt - 1, int(f.tick) * cnt / std::max<int>(1, f.max_ticks));
         const auto& fr = turret_pack::kFxFrames[base + fi];
-        blit_rle_turret(m, fr, VIS_MINX + f.x - fr.w / 2, VIS_MINY + f.y - fr.h / 2, f.bank, f.accent_slot, 0);
+        blit_rle_turret(m, fr, VIS_MINX + f.x - fr.w / 2, VIS_MINY + f.y - fr.h / 2, f.bank, f.accent_slot, 0, effect_layer);
     }
 }
 

@@ -11,10 +11,16 @@ COMPUTE = ("integrate", "spawn", "binParticles", "composite", "markHud",
            "dilateTagsH", "dilateTagsV", "stampCorpse", "buildSurface", "denoiseDxr", "stepRipples")
 
 
-def compile_shaders(fxc, output):
-    header = ["#pragma once", "#include <cstddef>", "namespace resident_shader {"]
-    stages = [(entry, "cs", "effects") for entry in COMPUTE]
-    stages.extend([("vs", "vs", "display"), ("ps", "ps", "display"),
+PARTICLES = ("emitFine", "buildWind", "stepFine", "shadeMist", "splatFine", "resolveFine", "countFine")
+
+
+def compile_shaders(fxc, output, particles=False):
+    entries = PARTICLES if particles else COMPUTE
+    namespace = "particle_shader" if particles else "resident_shader"
+    header = ["#pragma once", "#include <cstddef>", "namespace " + namespace + " {"]
+    stages = [(entry, "cs", "particles" if particles else "effects") for entry in entries]
+    if not particles:
+        stages.extend([("vs", "vs", "display"), ("ps", "ps", "display"),
                    ("bloomDownPS", "ps", "display"), ("bloomUpPS", "ps", "display"),
                    ("anamorphicPS", "ps", "display"),
                    ("overlayPS", "ps", "display"), ("showOverlayPS", "ps", "display"),
@@ -39,7 +45,7 @@ def compile_shaders(fxc, output):
             header.append("};")
     header.extend(["struct Code { const void* data; std::size_t size; const char* name; };",
                    "inline constexpr Code compute[] = {"])
-    header.extend(f'{{{entry}, sizeof({entry}), "{entry}"}},' for entry in COMPUTE)
+    header.extend(f'{{{entry}, sizeof({entry}), "{entry}"}},' for entry in entries)
     header.extend(["};", "}"])
     output.write_text("\n".join(header) + "\n", encoding="ascii")
 
@@ -48,5 +54,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fxc", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--particles", action="store_true")
     args = parser.parse_args()
-    compile_shaders(args.fxc, args.output)
+    compile_shaders(args.fxc, args.output, args.particles)

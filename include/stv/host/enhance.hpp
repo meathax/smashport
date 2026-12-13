@@ -1,6 +1,7 @@
 #pragma once
 // Host-only cosmetics. Input is a const RAM snapshot, never a Machine or CPU bus.
 #include "stv/host/pc_settings.hpp"
+#include "stv/host/player_markers.hpp"
 #include "stv/gsp/object_lifecycle.hpp"
 #include "stv/host/ray_scene.hpp"
 #include "stv/host/room_cinema.hpp"
@@ -42,7 +43,24 @@ struct EnemyRemains { float x{},y{},scale{}; uint32_t oid{},seed{},room{},upper{
 struct EnemyImpact {float x{},y{},dx{},dy{};uint32_t oid{},flags{},room{},paletteBank{};uint16_t weapon{};
     uint16_t variant{}; uint8_t variant_tier{}; EffectElement element{}; uint32_t color{}; bool companion{};};
 struct CustomLight { float x{}, y{}, z{}, radius{}, r{}, g{}, b{}, power{}; };
-struct PickupBurst { float x{}, y{}; uint8_t tier{}; EffectElement element{}; uint32_t color{}; bool emit_light{true}; };
+struct PickupBurst { float x{}, y{}; uint8_t tier{}; EffectElement element{}; uint32_t color{}; bool emit_light{true}; uint16_t item{}; };
+struct PickupIcon { uint32_t node{}; float x{},y{},radius{}; };
+// Screen coordinates, before the optional centred 410-pixel aperture.
+// Only the host consumes these records. No gameplay RNG or persistent state.
+enum class ParticleCueKind : uint8_t {
+    Collect, Offer, Ability, Deploy, Turret, Launch, Flight, Bounce, Impact,
+    Blast, Patch, Beam, Arc, Solar, Frost, Fracture, Wreck, Gate, Exit, Boss
+};
+struct ParticleCue {
+    ParticleCueKind kind{};
+    float x{},y{},dx{},dy{};
+    uint32_t tint{};
+    uint16_t item{};
+    uint8_t tier{};
+    EffectElement element{};
+    uint8_t owner{};
+};
+inline constexpr size_t kParticleCueCapacity=320;
 struct BeamFx { float x0{}, y0{}, x1{}, y1{}; uint8_t kind{}, width{}, tier{}; EffectElement element{}; uint32_t color{}; };
 // A fallen player's body (retail PDTH14, the contestant flat on the floor),
 // decoded from the drawn object's own art and live display pens. World-space
@@ -106,6 +124,9 @@ struct EffectScene {
     std::vector<PickupBurst> pickup_bursts;
     std::vector<BeamFx> turret_beams;
     uint16_t freeze_timer{};
+    std::vector<PickupIcon> icons;
+    std::vector<ParticleCue> particleAnchors;
+    markers::Feet playerFeet{};
 };
 EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, int width, int height, bool observe_objects=true,
                                  bool override_camera=false, int camera_x=0, int camera_y=0);
@@ -177,6 +198,8 @@ struct EffectPacket { std::vector<RoomLamp> dxrLights; // ray-traced gameplay li
     RoomCinemaCue cinema;
     std::array<RoomLamp,3> lamps{};
     WeaponFxPacket weaponFx;
+    std::vector<ParticleCue> particleCues;
+    markers::Feet playerFeet{};
     std::vector<TankShadow> tankShadows;
 };
 inline constexpr std::size_t MaxGameplayLights = 10;

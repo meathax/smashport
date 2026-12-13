@@ -467,13 +467,14 @@ void Machine::motion_scan_finished() {
         } else {
             slot_display[slot]={};
         }
+        if(k<motion_history && h[k].valid) ext[3]=float(std::max<s32>(0,h[k].depth));
         presentation_motion[slot+1]=motion;
         presentation_motion_ext[slot+1]=ext;
         presentation_motion_depth[slot+1]=(k<motion_history && h[k].valid) ? h[k].depth : kDepthBackground;
     }
     presentation_motion[static_foreground_tag]={0.f,0.f,1.f,0.f};
     presentation_motion_ext[static_foreground_tag]={0.f,0.f,motion_max_draw_order+0.5f,0.f};
-    // Clear companion & lob slots before companions_render() populates live entries.
+    // Clear companion, lob and turret slots before the overlay passes.
     for(usize i=companion_tag_base;i<motion_tag_count;++i){
         presentation_motion[i]={0.f,0.f,1.f,0.f};
         presentation_motion_ext[i]={0.f,0.f,0.f,0.f};

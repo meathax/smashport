@@ -1,5 +1,6 @@
 #include "stv/host/enhance.hpp"
 #include "stv/host/gpu_effects.hpp"
+#include "particle_cues.hpp"
 #include "stv/gsp/scene.hpp"
 #include <algorithm>
 #include <cmath>
@@ -467,6 +468,7 @@ EffectScene observe_effect_scene(std::span<const uint16_t> ram, uint64_t frame, 
                                     type==21 ? 2 :
                                     (material&MachinePart) ? 2 : (material&BossPart) ? 5 : 1;
             s.casters.push_back({x,y,w,h,y+h,bank,float(player),float(response)});
+            if(type==12)s.icons.push_back({node,x+w*.5f,y+h*.5f,std::max(w,h)*.5f});
             if(player)playerFeet[player-1]=std::max(playerFeet[player-1],y+h);
         }
         if (((oid&0xc000)==0x8000 || enemy_body(oid)) && w>=2 && w<=160 && h>=2 && h<=160)
@@ -493,7 +495,7 @@ size_t EnhanceEffects::voxel_count() const { return size_t(std::count_if(particl
 void EnhanceEffects::reset_weapon_fx() { packet_.weaponFx={}; }
 void EnhanceEffects::reset() {
     bossSmokeDeath_=false;blastStart_={};blastSeen_={};blastStyle_={};blastNext_={};blastLeft_={};fireGroups_={};fireNext_=0;blastLights_={};blastLightNext_=0;wrecks_={};wreckNext_=0;
-    packet_.remains.clear();packet_.spawns.clear();packet_.reset=true;packet_.dt=0;
+    packet_.remains.clear();packet_.spawns.clear();packet_.particleCues.clear();packet_.reset=true;packet_.dt=0;
     packet_.boxes.clear();packet_.casters.clear();packet_.hud.clear();packet_.lamps={};packet_.cinema={};
     reset_weapon_fx();++packet_.serial;particles_.clear();contacts_.clear();
     gpu_error_.clear();previous_={};primed_=false;weaponFxObjectContinuity_=false;
@@ -621,6 +623,7 @@ void EnhanceEffects::impact(ImpactTier tier, bool camera_motion) {
     director.tier=static_cast<uint8_t>(tier)>static_cast<uint8_t>(director.tier)?tier:director.tier;
 }
 void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings,float audioPulse) {
+    packet_.playerFeet=scene.playerFeet;
     packet_.remains=scene.remains;
     packet_.corpses=scene.corpses;
     packet_.in_arena=scene.in_arena || scene.valid;
@@ -795,7 +798,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             for(auto& lamp:packet_.dxrLights)if(lamp.cosOuter<=-1.f)lamp.power*=exposure;
         }
     }
-    packet_.spawns.clear();packet_.dt=0;packet_.reset=false;++packet_.serial;
+    packet_.spawns.clear();packet_.particleCues.clear();packet_.dt=0;packet_.reset=false;++packet_.serial;
     packet_.weaponFx.event_count=0;
     packet_.boxes=scene.blockers;
     if(!settings.enhance || !scene.valid || scene.roomIntro) {
@@ -872,7 +875,9 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
         // Retain scene identity, not emitter continuity: an explosion already
         // visible when scrolling stops must still seed its cosmetic burst.
         previous_.objects.clear();packet_.remains=scene.remains;primed_=true;
-        advance_weapon_fx(scene,elapsed,settings);emitDeaths();return;
+        advance_weapon_fx(scene,elapsed,settings);emitDeaths();
+        ParticleCues(packet_,settings,resident_).pickups(scene);
+        return;
     }
     if(camera_shake){
         for(auto& o:previous_.objects){o.x+=float(camDx);o.y+=float(camDy);}
@@ -887,6 +892,8 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
     const float dt=float(scene.frame-previous_.frame)*.01827925f; // 506*289 / 8 MHz
     packet_.dt=dt;
     advance_weapon_fx(scene,dt,settings);
+    ParticleCues fine(packet_,settings,resident_);
+    fine.environment(scene,previous_);
     for(auto& p:particles_) {
         p.life-=dt; p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;
         if(p.kind==Kind::Smoke) {p.size+=dt*1.5f;p.vx*=std::exp(-dt*2);p.vy*=std::exp(-dt*2);}
@@ -1157,6 +1164,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             return old.slot==obj.slot && old.kind==obj.kind && old.weapon==obj.weapon && std::abs(old.x-obj.x)<32 && std::abs(old.y-obj.y)<32;});
         bool newly_visible=prior==previous_.objects.end();
         bool launched=newly_visible || (prior->vx==0 && prior->vy==0 && (obj.vx!=0 || obj.vy!=0));
+        fine.object(obj,newly_visible?nullptr:&*prior,launched);
         // Variant floor hazards (VariantChild::Patch=2 napalm/acid/frost pools, VariantChild::Trail=3 afterburner):
         // ignite real procedural groundFire + flickering true-colored floor light + rising elemental sparks!
         if(resident_ && (obj.child_kind==2 || obj.child_kind==3)){
@@ -1456,6 +1464,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             if(settings.persistent_gore)command(11,x,y,1,old.vx,old.vy,target.metal?1:0,target.metal?3:6);
             if(!old.companion && (settings.weapon_impacts || settings.fluid_smoke))command(15,x,y,1,old.vx,old.vy,
                 old.weapon==0x4204?2:(old.weapon==0x4205 || old.element==EffectElement::Electric || old.element==EffectElement::Cryo)?1:3,1);
+            fine.contact(old,ParticleCueKind::Impact,x,y,-old.vx,-old.vy);
             if(old.weapon==0x4204||old.weapon==0x4206)shellBlast(x,y,1.f,old.element,old.variant_tier,old.companion);
             if(target.metal) {
                 if(settings.particles)emit(Kind::Spark,x,y,old.companion?3:(scene.studio.boss?24:5));
@@ -1539,6 +1548,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                 else if(old.y<33)ry=std::abs(ry)+1.5f;
                 else if(leftContact || (floor.w<=0 && old.x<12))rx=std::abs(rx)+1.5f;
                 else if(rightContact || (floor.w<=0 && old.x>scene.width-13))rx=-std::abs(rx)-1.5f;
+                fine.contact(old,ParticleCueKind::Bounce,x,y,rx,ry);
                 const float bounce=aimArg(rx,ry);
                 const float style=old.element!=EffectElement::Default
                     ? float(element_blast_style(old.element,old.variant_tier,random()))
@@ -1670,6 +1680,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             if(age>=1.f)continue;
             const float x=w.x-scene.camera_x,y=w.y-scene.camera_y;
             if(x<0 || x>=scene.width || y<24 || y>=scene.height)continue;
+            fine.wreck(x,y,age);
             const float jitter=(random()-.5f)*8.f;
             if((settings.smoke || settings.fluid_smoke) && random()<.3f*(1.f-age))command(0,x+jitter,y-4,1,0,.55f,3,1);
             if(settings.particles && random()<.010f*(1.f-age))command(0,x+jitter,y-3,1,0,.3f,1,1);

@@ -149,8 +149,9 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
 
         break;
     case PcMenuPage::Game:   // widescreen gameplay options, in-game notifications and HUD show elements
-        add(Item::WeaponVariants, "300 powerups & weapons", Kind::Adjustment, !context.online,
+        add(Item::WeaponVariants, "325 powerups & weapons", Kind::Adjustment, !context.online,
             context.online ? "Available offline" : "Widescreen only");
+        add(Item::PlayerMarker, "Player markers", Kind::Adjustment, true, "Widescreen only");
         add(Item::ItemNames, "Pickup name labels", Kind::Adjustment, true, "Widescreen only");
         add(Item::VariantNotify, "Pickup notification cards", Kind::Adjustment);
         add(Item::Announcer, "Announcer call-outs", Kind::Adjustment, true, "Widescreen only");
@@ -166,6 +167,7 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::RtBounce, "Ray-traced bounce light", Kind::Adjustment);
         add(Item::VolumetricLight, "Volumetric light", Kind::Adjustment);
         add(Item::Particles, "Tiny impact sparks", Kind::Adjustment);
+        add(Item::ParticleBudget, "GPU particle budget", Kind::Adjustment);
         add(Item::Blood, "Physics blood", Kind::Adjustment);
         add(Item::Debris, "Blood chunks", Kind::Adjustment);
         add(Item::Smoke, "Smoke", Kind::Adjustment);

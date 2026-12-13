@@ -13,6 +13,11 @@ Texture2D<float4> bloomTex:register(t12);Texture2D<float4> dxrHiLight:register(t
 Texture2D<float4> dxrHiSpec:register(t16);Texture2D<float4> displaySurface:register(t17);
 Texture2D<float4> anamorphicTex:register(t18);Texture2D<float4> bloomLowTex:register(t19);
 Texture2D<float4> dxrVolTex:register(t20);
+// Premultiplied display-space layers keep bloom from expanding bright flecks.
+Texture2D<float4> particleDetail:register(t21);
+Texture2D<float4> particleMist:register(t22);
+// Two player colours across, three marker styles down. Premultiplied BGRA.
+Texture2D<float4> markerAtlas:register(t23);
 // motion.x: 1 - phase of this video frame; motion.y: 1 when the motion
 // layer describes this picture.
 cbuffer Display:register(b1){float sw,sh,dw,dh;uint mode;float glow,sharpen,curvature;float2 pan,motion;
@@ -25,7 +30,7 @@ cbuffer DisplayFx:register(b8){
  float4 beamStart[16];  // xy = start (sw/sh px), zw = end (sw/sh px)
  float4 beamColor[16];  // rgb = linear color, a = half-width (px)
  // Next-gen SDR post-processing controls (0..1 normalized per toggle/level):
- // postOptics:    x = prismatic waves, y = 4K thermal heat-haze, z/w = unused (reserved)
+ // postOptics:    x = prismatic waves, y = 4K thermal heat-haze, z = GPU particle mix, w = reserved
  // postTemporal:  x/y = unused (reserved), z = blast radial blur, w = radial pulse (0..1)
  // postBroadcast: x = EMP broadcast glitch, y = filmic halation, z = broadcast grain, w = room broadcast grade
  // postMood:      x = MoodTheme index (0..11), y = post clock (seconds), z = blue-noise dither on, w = EMP pulse (0..1)
@@ -33,6 +38,7 @@ cbuffer DisplayFx:register(b8){
  float4 postTemporal;
  float4 postBroadcast;
  float4 postMood;
+ float4 footMarker[2]; // xy = tile origin in source pixels, z = style (1..3), w = opacity
 };
 struct V{float4 p:SV_Position;float2 uv:TEXCOORD0;};
 V vs(uint i:SV_VertexID){V v;v.uv=float2((i<<1)&2,i&2);v.p=float4(v.uv*float2(2,-2)+float2(-1,1),0,1);return v;}
@@ -121,6 +127,9 @@ float3 sampleHdrSpriteLayer(float2 uv,uint tag,int2 fallback){
              lerp(hdrSpriteTap(p+int2(0,1),tag,fallback),hdrSpriteTap(p+1,tag,fallback),f.x),f.y);
 }
 bool protectedPixel(float2 uv);
+// The first candidate owns this pixel. A stationary turret has negative w,
+// so only sprites in front of its base can glide onto the pixel. Keep the
+// usual draw order between those sprites, including the player's two halves.
 // Pick the frontmost (highest draw_order) moving sprite covering `uv`,
 // applying exact continuous sub-pixel displacement `s = xy - err + step * rem`.
 // Sets `isSprite` to the displaced sprite mask so post/DXR passes stay locked to
@@ -134,11 +143,13 @@ float3 sampleMoving(float2 uv,out bool isSprite){
  uint4 k=motionNear.Load(int3(p,0));
  if(k.x!=0u){
   uint c[8]={k.x&65535,k.x>>16,k.y&65535,k.y>>16,k.z&65535,k.z>>16,k.w&65535,k.w>>16};
-  float bestOrder=-1.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
+  float bestOrder=-1.,turretDepth=0.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
   [unroll]for(int i=0;i<8;i++){
    uint tag=c[i];if(tag==0)break;
    float4 v=motionVector[tag*2];
    float4 e=motionVector[tag*2+1];
+   if(i==0)turretDepth=-e.w;
+   else if(turretDepth>0. && e.w<=turretDepth)continue;
    float rem=saturate(1.-(v.w+1.-motion.x)/max(v.z,1.));
    float2 s=xy-e.xy+v.xy*rem;
    int2 q=int2(floor(s));
@@ -164,11 +175,13 @@ float3 sampleHdrMoving(float2 uv,out bool isSprite){
  uint4 k=motionNear.Load(int3(p,0));
  if(k.x!=0u){
   uint c[8]={k.x&65535,k.x>>16,k.y&65535,k.y>>16,k.z&65535,k.z>>16,k.w&65535,k.w>>16};
-  float bestOrder=-1.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
+  float bestOrder=-1.,turretDepth=0.;uint bestTag=0;float2 bestS=0;int2 bestQ=0;
   [unroll]for(int i=0;i<8;i++){
    uint tag=c[i];if(tag==0)break;
    float4 v=motionVector[tag*2];
    float4 e=motionVector[tag*2+1];
+   if(i==0)turretDepth=-e.w;
+   else if(turretDepth>0. && e.w<=turretDepth)continue;
    float rem=saturate(1.-(v.w+1.-motion.x)/max(v.z,1.));
    float2 s=xy-e.xy+v.xy*rem;
    int2 q=int2(floor(s));
@@ -583,6 +596,19 @@ float4 ps(V v):SV_Target{
  if(mode==3 && !useHdr){
   rgb=linearToSrgb(saturate(applyHdrCrt(srgbToLinearDisp(rgb),uv,v.p.xy,protectedHud)));
  }
+ // Reuse the displaced silhouette mask during interpolated frames.
+ // CRT and Modern prepasses already contain the particles.
+ [branch]if(postOptics.z>0 && mode<8 && !hud && !isSprite){
+  int2 at=clamp(int2(sampleUv*float2(sw,sh)),int2(0,0),int2(sw-1,sh-1));
+  if(!(protectionMap.Load(int3(at,0))&40) && !protectedPixel(sampleUv)){
+   float4 mist=particleMist.SampleLevel(linearSampler,sampleUv,0);
+   float4 fleck=particleDetail.SampleLevel(linearSampler,sampleUv,0);
+   // Bright shots and fire keep priority even on RGB-only pages.
+   float fade=postOptics.z*(1.-smoothstep(.63,.96,max(rgb.r,max(rgb.g,rgb.b))));
+   float3 base=rgb*(1.-mist.a)+mist.rgb;
+   rgb=lerp(rgb,base*(1.-fleck.a)+fleck.rgb,fade);
+  }
+ }
  float edgeDistance=min(min(v.uv.x,v.uv.y),min(1-v.uv.x,1-v.uv.y));
  if(!protect){
   rgb*=1-vignette*.42*(1-smoothstep(0,.24,edgeDistance));
@@ -608,6 +634,20 @@ float4 ps(V v):SV_Target{
  if(postMood.z>0.5){
   float dither=(postBlueNoise(v.p.xy,postMood.y*60.0)-0.5)/255.0;
   rgb+=dither;
+ }
+ // Draw on the floor after grading, under the displaced actor and projectile
+ // silhouettes. CRT/Modern final quads already contain the prepass markers.
+ [branch]if(mode<8 && !hud && !isSprite && (footMarker[0].z+footMarker[1].z)>0){
+  [unroll]for(int player=0;player<2;++player){
+   float4 mark=footMarker[player];
+   float2 local=(suv*float2(sw,sh)-mark.xy)*2.;
+   [branch]if(mark.z>0 && all(local>=0.) && all(local<float2(56,28))){
+    float2 at=local+float2(player*56,(mark.z-1.)*28.);
+    float4 ink=dw>=sw*2. && dh>=sh*2. ? markerAtlas.Load(int3(int2(at),0))
+              : markerAtlas.SampleLevel(linearSampler,at/float2(112,84),0);
+    rgb=rgb*(1.-ink.a*mark.w)+ink.rgb*mark.w;
+   }
+  }
  }
  return float4(saturate(rgb),1);
 }

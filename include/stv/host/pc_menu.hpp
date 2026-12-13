@@ -50,7 +50,7 @@ enum class PcMenuItem : std::uint8_t {
     MasterVolume, Mute, SoundTest,
     KeyboardBindings, PadBindings, SwapPads, StickDeadzone, ResetControls,
     PlayerName, HostGame, DirectHost, FindRooms, DirectJoin, Disconnect,
-    Enhance, VisualPreset, EnhanceAll, EnableAllEffects, Particles, Blood, Debris, Smoke, Fire, Voxels, Shockwaves, Brass, MuzzleFlash, PersistentGore, Destruction, WeaponImpacts, FluidSmoke, ExplosiveDebris, RoomCinema,
+    Enhance, VisualPreset, EnhanceAll, EnableAllEffects, Particles, ParticleBudget, Blood, Debris, Smoke, Fire, Voxels, Shockwaves, Brass, MuzzleFlash, PersistentGore, Destruction, WeaponImpacts, FluidSmoke, ExplosiveDebris, RoomCinema,
     Back, Options,
     RoomScores, PublicHost, PublicBrowser, Connections, HostMode, RunAhead, HardwareRT, RtBounce, VolumetricLight,
     Atmosphere, SpriteRim, ContactShadows, WetMaterials, HeatDistortion, EmissiveSpill, CinematicGrade,
@@ -67,6 +67,7 @@ enum class PcMenuItem : std::uint8_t {
     MenuBackground,
     ServiceFactoryReset,   // Options > Service top row: every adjustment back to retail factory
     PostPrismaticWaves, PostHeatHaze, PostRadialBlur, PostBroadcastGlitch, PostHalationGrain, PostRoomGrade,
+    PlayerMarker,
     Count
 };
 

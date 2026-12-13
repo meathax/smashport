@@ -42,7 +42,7 @@ constexpr std::size_t kMaxSettingsBytes = 16384;
 bool valid(const PcSettings& s) {
     return s.run_ahead >= 0 && s.run_ahead <= 3 && s.window_scale >= 0 && s.window_scale <= 6 && s.scaling >= 0 && s.scaling <= 2 &&
            s.filter >= 0 && s.filter < kVideoFilterCount && s.glow >= 0 && s.glow <= 3 && s.sharpen >= 0 && s.sharpen <= 3 &&
-           s.room_cinema >= 0 && s.room_cinema <= 3 &&
+           s.room_cinema >= 0 && s.room_cinema <= 3 && s.particle_budget >= 0 && s.particle_budget <= 3 &&
            s.atmosphere >= 0 && s.atmosphere <= 3 && s.sprite_rim >= 0 && s.sprite_rim <= 3 &&
            s.contact_shadows >= 0 && s.contact_shadows <= 3 && s.wet_materials >= 0 && s.wet_materials <= 3 &&
            s.heat_distortion >= 0 && s.heat_distortion <= 3 && s.emissive_spill >= 0 && s.emissive_spill <= 3 &&
@@ -57,6 +57,7 @@ bool valid(const PcSettings& s) {
            s.post_halation_grain >= 0 && s.post_halation_grain <= 3 &&
            s.post_room_grade >= 0 && s.post_room_grade <= 3 &&
            s.volume >= 0 && s.volume <= 100 && s.reverb >= 0 && s.reverb <= 2 &&
+           s.player_marker >= 0 && s.player_marker <= 3 &&
            s.announcer >= 0 && s.announcer <= 3 && s.prompt_style >= 0 && s.prompt_style <= 3 &&
            s.difficulty >= 0 && s.difficulty <= 2 &&
            s.outfit[0] >= 0 && s.outfit[0] <= 15 && s.outfit[1] >= 0 && s.outfit[1] <= 15 &&
@@ -182,6 +183,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "post_broadcast_glitch") candidate.post_broadcast_glitch = n;
         else if (key == "post_halation_grain") candidate.post_halation_grain = n;
         else if (key == "post_room_grade") candidate.post_room_grade = n;
+        else if (key == "particle_budget") candidate.particle_budget = n;
         else if (key == "ultra_plus") { if (n != 0 && n != 1) return invalid(); candidate.ultra_plus = n != 0; }
         else if (key == "test_graphics") { if (n != 0 && n != 1) return invalid(); } // retired: native grid is the default outside Ultra+
         else if (key == "temporal_trails") { if (n < 0 || n > 3) return invalid(); } // retired preference
@@ -196,6 +198,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         }
         else if (key == "announcer") { if (n < 0 || n > 3) return invalid(); candidate.announcer = n; }
         else if (key == "difficulty") { if (n < 0 || n > 2) return invalid(); candidate.difficulty = n; }
+        else if (key == "player_marker") candidate.player_marker = n;
         else if (key == "item_names") { if (n != 0 && n != 1) return invalid(); candidate.item_names = n != 0; }
         else if (key == "outfit_p1" || key == "outfit_p2") { if (n < 0 || n > 15) return invalid(); candidate.outfit[key == "outfit_p2"] = n; }
         else if (key == "button_prompts") { if (n < 0 || n > 3) return invalid(); candidate.prompt_style = n; }
@@ -265,6 +268,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
     // A file from before the visual options, saved with every effect on, turns the later effects on too.
     if (!hasVisualOptions && candidate.enhance && candidate.shockwaves && legacyOn.count("tracers") && candidate.brass && candidate.voxels && legacyOn.count("ray_tracing") && legacyOn.count("lighting") && candidate.particles && candidate.blood && candidate.smoke && candidate.fire && candidate.debris && legacyOn.count("room_lights") && candidate.muzzle_flash)
         candidate.persistent_gore = candidate.destruction = candidate.weapon_impacts = candidate.fluid_smoke = true;
+    if (candidate.ultra_plus && !has("particle_budget")) candidate.particle_budget = 3;
     settings = candidate;
     return SettingsLoad::Loaded;
 }
@@ -311,6 +315,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\npost_broadcast_glitch=" << settings.post_broadcast_glitch
            << "\npost_halation_grain=" << settings.post_halation_grain
            << "\nultra_plus=" << settings.ultra_plus
+           << "\nparticle_budget=" << settings.particle_budget
            << "\npost_room_grade=" << settings.post_room_grade
            << "\nreduce_shake=" << int(settings.reduce_shake)
            << "\nreduce_flashing=" << int(settings.reduce_flashing)
@@ -332,6 +337,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\ninstant_replay=" << int(settings.instant_replay)
            << "\nannouncer=" << settings.announcer
            << "\ndifficulty=" << settings.difficulty
+           << "\nplayer_marker=" << settings.player_marker
            << "\nitem_names=" << int(settings.item_names)
            << "\noutfit_p1=" << settings.outfit[0] << "\noutfit_p2=" << settings.outfit[1]
            << "\nbutton_prompts=" << settings.prompt_style

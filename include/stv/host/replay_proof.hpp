@@ -55,8 +55,8 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // under its own rules.
 // Ruleset 23 changes deterministic companion targeting and squad movement.
 // Ruleset 24 accounts for crossing fire and wall-limited escape routes.
-// Ruleset 25 labels the 1.0.25 board. Gameplay is unchanged from 24.
-inline constexpr std::uint8_t kWidescreenRuleset = 25;
+// Rulesets 25 and 26 label the 1.0.25 and 1.0.26 boards. Gameplay is unchanged from 24.
+inline constexpr std::uint8_t kWidescreenRuleset = 26;
 
 class ReplayProof {
 public:

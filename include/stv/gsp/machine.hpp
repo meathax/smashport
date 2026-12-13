@@ -128,7 +128,7 @@ struct Machine {
     // A zero step means not drawn, stale, a new occupant or a teleport.
     std::vector<u16> vram_tag, vram_back, presentation_tag, presentation_back;
     // Presentation-only per-pixel sprite depth (packed (OZPOS, world_foot_y), never serialized)
-    // so post-scanout overlays (AI companions) Y-sort cleanly with players, enemies, and shots.
+    // so turrets and companions Y-sort with players, enemies, and shots.
     static constexpr s32 kDepthBackground = (-2147483647 - 1);
     static constexpr s32 kDepthHud = 2147483647;
     static constexpr s32 pack_sprite_depth(int z, int world_y) noexcept {
@@ -186,14 +186,16 @@ struct Machine {
     int dma_start_x{}, dma_start_y{};   // unclipped DMA XSTART/YSTART of the blit in flight
     // Heap-held (allocated with sprite coverage): machines are often copied on the stack.
     // Entries: 0 = background, 1..object_slots = retail objects,
-    // static_foreground_tag = stationary custom overlays (turrets/vanish FX/beams),
-    // companion_tag_base..+3 = AI companions, companion_lob_tag_base..+11 = companion lobs.
+    // static_foreground_tag = stationary custom overlays (vanish FX/beams),
+    // then companions, companion lobs and one stationary tag per turret.
     static constexpr u16 static_foreground_tag = u16(object_slots + 1);
     static constexpr u16 companion_tag_base = u16(object_slots + 2);
     static constexpr u16 companion_lob_tag_base = u16(companion_tag_base + kMaxCompanions);
-    static constexpr std::size_t motion_tag_count = std::size_t(companion_lob_tag_base) + CompanionState::kMaxLobs;
+    static constexpr u16 turret_tag_base = u16(companion_lob_tag_base + CompanionState::kMaxLobs);
+    static constexpr std::size_t motion_tag_count = std::size_t(turret_tag_base) + TurretState::kMaxTurrets;
     std::vector<std::array<float, 4>> presentation_motion;       // {step_x, step_y, frames, age}
-    std::vector<std::array<float, 4>> presentation_motion_ext;   // {err_x, err_y, draw_order, flags}
+    // w is the positive sprite depth for moving actors, negated for stationary turret occluders.
+    std::vector<std::array<float, 4>> presentation_motion_ext;   // {err_x, err_y, draw_order, depth}
     std::vector<s32> presentation_motion_depth;                  // packed sprite depth per tag (0..object_slots)
     // Presentation-only sub-pixel history for AI companions and their arcing lobs (never serialized).
     struct CompanionMotionHist {

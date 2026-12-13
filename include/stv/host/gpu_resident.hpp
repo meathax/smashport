@@ -1,6 +1,7 @@
 #pragma once
 #include "stv/host/enhance.hpp"
 #include "stv/host/room_lighting.hpp"
+#include <array>
 #include <memory>
 #include <string>
 #include <span>
@@ -25,9 +26,9 @@ public:
  // (1 + slot, 0 = background) and the page without world sprites, both laid
  // out like its indices, plus 4 floats of motion per tag (Machine::presentation_motion;
  // index 0 unused) and optional 4 floats of extended motion per tag
- // (Machine::presentation_motion_ext: {err_x, err_y, draw_order, flags}).
+ // (Machine::presentation_motion_ext: {err_x, err_y, draw_order, depth}).
  // Empty spans turn the layer off.
- static constexpr size_t kMotionTagCapacity = 438;
+ static constexpr size_t kMotionTagCapacity = 446;
  void set_motion_layer(std::span<const uint16_t> tags,std::span<const uint16_t> background,
                        std::span<const float> motion,std::span<const float> motion_ext={});
  // GPU-native game-show canvas (547x256 or 410x256 colour-keyed B8G8R8A8, uploaded
@@ -89,6 +90,13 @@ public:
  const std::string& error() const;
  std::string adapter() const;
  uint64_t readback_bytes() const;
+ // Explicit GPU diagnostic. Also counts mobile particles, not just allocated slots.
+ struct ParticleCensus {
+  unsigned capacity{};
+  std::array<unsigned,7> alive{}, moving{}; // sparks, blood, debris, smoke, dust, liquid, foil
+  unsigned invalid{};
+ };
+ bool particle_census(ParticleCensus&);
  // Unlocked frame rate: request DXGI exclusive fullscreen (applied on the next draw).
  void set_exclusive_fullscreen(bool on);
  bool exclusive_fullscreen() const;

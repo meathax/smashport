@@ -438,6 +438,8 @@ int play(Options options) {
             if (!apply_enhanced(m, 137)) throw std::runtime_error("The enhanced table does not match retail L8");
         }
         m.reset();
+        // The indexed frame also needs the scanned sprite depths for turret occlusion.
+        if (wide) m.enable_sprite_coverage();
         if (!options.frames) {
             std::ifstream file(cmos_path_for(wide), std::ios::binary);
             std::vector<u16> saved(m.cmos.size());

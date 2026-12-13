@@ -76,6 +76,8 @@ def host_objects(stage, temp, tc, eos, dxc, sdl):
     fxc = dxc.with_name("fxc.exe")
     subprocess.run([sys.executable, HERE / "compile_shaders.py",
                     fxc if fxc.is_file() else "fxc.exe", gen / "resident_bytecode.hpp"], check=True)
+    subprocess.run([sys.executable, HERE / "compile_shaders.py",
+                    fxc if fxc.is_file() else "fxc.exe", gen / "particle_bytecode.hpp", "--particles"], check=True)
     subprocess.run([dxc, "-T", "cs_6_5", "-E", "main", "-O3", "-Fh", gen / "dxr_shader.hpp",
                     "-Vn", "stv_dxr_shader", ROOT / "src/host/dxr_lighting.hlsl"], check=True)
     includes = [ROOT / "include", ROOT / "third_party/ymfm", GRAPHICS / "runtime/post",

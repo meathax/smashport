@@ -2591,7 +2591,7 @@ void blit_companion_frame(Machine& m, int slot, u32 hdr, int anchor_sx, int anch
                 // if this companion is stationary behind a moving sprite, seed presentation_back
                 // so smooth-motion uncovers the companion cleanly instead of bare floor.
                 if (has_back && motion_tag == Machine::static_foreground_tag &&
-                    has_tag && m.presentation_tag[off] != 0)
+                    has_tag && m.presentation_tag[off] != 0 && m.presentation_tag[off] <= object_slots)
                     m.presentation_back[off] = pres_val;
                 continue;
             }
@@ -2778,7 +2778,7 @@ void companions_install_fx_palette(Machine& m) {
     m.pens[base + 1] = 0x080A10u; // dark crisp outline ink
     m.pens[base + 2] = 0x181C24u; // shadow
     m.pens[base + 3] = 0xFFFFFFu; // pure white hot core
-    // 4 slot reticle ramps (3 shades each: dim back arc, mid neon, bright specular hi -> pens 4..15)
+    // Keep the four slot colours available to the beam and lob pen lookup (4..63).
     for (int s = 0; s < kMaxCompanions; ++s) {
         const u32 c = companion_slot_color(s);
         const u32 r = (c >> 16) & 255u, g = (c >> 8) & 255u, b = c & 255u;
@@ -3368,7 +3368,7 @@ void companions_render(Machine& m) {
                      col, core, b.width, b.kind, b.life, b.max_life, u32(m.frame_number * 67u + u32(b.slot) * 19u));
     }
 
-    // 2. Y-sorted companions (underfoot locator ring + legs + signature-weapon torso OR PDTH death)
+    // 2. Prepare Y-sorted companion bodies.
     const bool has_motion = m.presentation_motion.size() >= Machine::motion_tag_count &&
                             m.presentation_motion_ext.size() >= Machine::motion_tag_count;
     const s32 cam_delta_x = m.presentation_camera.valid ? (m.presentation_camera.x - tlx) : 0;
@@ -3452,7 +3452,7 @@ void companions_render(Machine& m) {
         int slot{};
         int foot_sx{}, foot_sy{}, anchor_sx{}, anchor_sy{};
         int clip_x0{}, clip_x1{}, clip_y0{};
-        s32 comp_depth{}, ring_depth{};
+        s32 comp_depth{};
         u16 motion_tag{};
         bool visible{};
         bool dying{};
@@ -3469,7 +3469,6 @@ void companions_render(Machine& m) {
 
         const int foot_world_y = int(a.wy_q8 >> 8);
         pc.comp_depth = Machine::pack_sprite_depth(pc.dying ? 132 : 159, foot_world_y);
-        pc.ring_depth = Machine::pack_sprite_depth(157, foot_world_y);
 
         // Keep sub-pixel continuity across invulnerability blink frames too.
         const s32 pw_x_q8 = a.wx_q8 + (cam_delta_x << 8);
@@ -3479,6 +3478,7 @@ void companions_render(Machine& m) {
         pc.motion_tag = update_q8_motion(m.companion_motion_hist[std::size_t(slot)],
                                          pw_x_q8, pw_y_q8, comp_tag, draw_ord,
                                          !pc.dying);
+        if (pc.motion_tag == comp_tag) m.presentation_motion_ext[comp_tag][3] = float(pc.comp_depth);
 
         // Classic post-respawn invulnerability blink
         if (ph == CompanionPhase::Active && a.invuln_timer > 0 && ((a.invuln_timer / 3) & 1)) continue;
@@ -3512,33 +3512,7 @@ void companions_render(Machine& m) {
         pc.visible = true;
     }
 
-    // 2A. Underfoot floor reticles (drawn on the floor plane z=157 before all companion bodies
-    // so they never overlap human players, enemies, or other companions' boots).
-    for (int oi = 0; oi < order_n; ++oi) {
-        const auto& pc = prepared[oi];
-        if (!pc.visible || pc.dying) continue;
-        const u16 fx_base = u16(kCompanionFxBank << 6);
-        const u16 pen_dim = u16(fx_base + 4 + (pc.slot & 3) * 3);
-        const u16 pen_mid = u16(fx_base + 5 + (pc.slot & 3) * 3);
-        const u16 pen_hi  = u16(fx_base + 6 + (pc.slot & 3) * 3);
-        const int cy = pc.foot_sy - 1;
-        // Compact 19x7 elliptical ring (rx=9, ry=3): subtle dim rear arc, crisp front arc
-        static constexpr s8 kRingPts[][2] = {
-            {-9,  0}, {-8, -1}, {-7, -2}, {-5, -2}, {-3, -3}, { 0, -3}, { 3, -3}, { 5, -2}, { 7, -2}, { 8, -1}, { 9,  0},
-            {-8,  1}, {-7,  2}, {-5,  2}, {-3,  3}, {-1,  3}, { 0,  3}, { 1,  3}, { 3,  3}, { 5,  2}, { 7,  2}, { 8,  1},
-            {-6, -2}, {-4, -3}, {-2, -3}, {-1, -3}, { 1, -3}, { 2, -3}, { 4, -3}, { 6, -2},
-            {-6,  2}, {-4,  3}, {-2,  3}, { 2,  3}, { 4,  3}, { 6,  2}
-        };
-        for (const auto& pt : kRingPts) {
-            const int px = pc.foot_sx + int(pt[0]);
-            const int py = cy + int(pt[1]);
-            if (px < pc.clip_x0 || px > pc.clip_x1 || py < pc.clip_y0) continue;
-            const u16 pen = (pt[1] < 0) ? pen_dim : (pt[1] == 3 && std::abs(int(pt[0])) <= 1 ? pen_hi : pen_mid);
-            put_fx_px(m, px, py, pen, pc.motion_tag, pc.ring_depth);
-        }
-    }
-
-    // 2B. Y-sorted companion bodies (legs + signature-weapon torso OR PDTH death)
+    // Draw companion bodies (legs + signature-weapon torso OR PDTH death)
     for (int oi = 0; oi < order_n; ++oi) {
         const auto& pc = prepared[oi];
         if (!pc.visible) continue;
@@ -3590,6 +3564,7 @@ void companions_render(Machine& m) {
         const float lob_ord = m.motion_max_draw_order + 16.f + float(li);
         const u16 motion_tag = update_q8_motion(m.companion_lob_motion_hist[std::size_t(li)],
                                                 lob_x_q8, lob_y_q8, lob_tag, lob_ord, true);
+        if (motion_tag == lob_tag) m.presentation_motion_ext[lob_tag][3] = float(Machine::kDepthHud);
         draw_lob_sprite(m, l, tlx, tly, motion_tag);
     }
 }

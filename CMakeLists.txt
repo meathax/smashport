@@ -101,7 +101,12 @@ if(WIN32)
    COMMAND "${Python3_EXECUTABLE}" "${STV_SHADER_BUILDER}" "${STV_FXC}" "${STV_SHADER_HEADER}"
    DEPENDS "${STV_SHADER_BUILDER}" src/host/resident_effects.hlsl src/host/resident_display.hlsl src/host/resident_menu.hlsl
    VERBATIM)
- add_custom_target(stv_resident_bytecode DEPENDS "${STV_SHADER_HEADER}")
+ set(STV_PARTICLE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/particle_bytecode.hpp")
+ add_custom_command(OUTPUT "${STV_PARTICLE_HEADER}"
+   COMMAND "${Python3_EXECUTABLE}" "${STV_SHADER_BUILDER}" "${STV_FXC}" "${STV_PARTICLE_HEADER}" --particles
+   DEPENDS "${STV_SHADER_BUILDER}" src/host/resident_particles.hlsl
+   VERBATIM)
+ add_custom_target(stv_resident_bytecode DEPENDS "${STV_SHADER_HEADER}" "${STV_PARTICLE_HEADER}")
  add_dependencies(stv_pc_frontend stv_resident_bytecode)
  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/host/dxr_lighting.hlsl")
  execute_process(

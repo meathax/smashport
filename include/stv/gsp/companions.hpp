@@ -18,9 +18,9 @@ inline constexpr int kMaxMenuCompanions = kMaxCompanions; // all four are the pl
 inline constexpr int kCompanionCharacterCount = 100; // 0 = The Contestant, 1..99 = kPack[0..98]
 
 // Palette bank assignments inside Machine::pens (4096 entries = 64 banks of 64 pens).
-// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..58 (one 64-pen bank per slot) + 59 (FX/rings).
+// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..58 (one 64-pen bank per slot) + 59 (FX).
 inline constexpr u16 kCompanionPalBaseBank = 55; // banks 55..58 for up to 4 companions
-inline constexpr u16 kCompanionFxBank = 59;      // bank 59 for beams, shadows & underfoot rings
+inline constexpr u16 kCompanionFxBank = 59;      // bank 59 for beams, lob effects and shadows
 
 // Disjoint variant-id tag range in VariantState/VariantSpawn for companion signature shots
 // (keeps sizeof(VariantState) unchanged and never collides with Variant ids 0..325).

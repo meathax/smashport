@@ -1,0 +1,114 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace stv::host::markers {
+
+// Anchor is the standing player's displayed foot, in native picture pixels.
+// The tag belongs to the torso on that same scanout. Zero uses the integer point.
+struct Foot {
+    int x{}, y{};
+    unsigned tag{};
+    bool visible{};
+};
+using Feet = std::array<Foot, 2>;
+
+// Each tile uses a 2x grid, matching the sampling in resident_display.hlsl.
+// The middle is open so the floor, shadows and both boots stay visible.
+inline constexpr int width=56, height=28, stride=width*2, rows=height*3;
+inline constexpr int originX=width/4, originY=5;
+using Atlas=std::array<std::uint32_t, stride*rows>;
+
+inline const Atlas& atlas() {
+    static const Atlas pixels=[]{
+        Atlas dst{};
+        for(int p=0;p<2;++p) {
+            // From the blue and red contestant suits. A dark edge keeps
+            // the accent readable on bright fires and polished flooring.
+            const unsigned deep=p?0x931f37:0x0757b6;
+            const unsigned mid=p?0xff5049:0x19baff;
+            const unsigned light=p?0xffac84:0x95f4ff;
+            const unsigned white=p?0xffede0:0xeaffff;
+            auto put=[&](int row,int x,int y,unsigned color,unsigned alpha){
+                auto scale=[&](unsigned v){return ((v&255u)*alpha+127u)/255u;};
+                dst[(row*height+y)*stride+p*width+x]=(alpha<<24)|(scale(color>>16)<<16)|
+                    (scale(color>>8)<<8)|scale(color);
+            };
+            for(int y=0;y<height;++y)for(int x=0;x<width;++x) {
+                const int u=x<28?27-x:x-28;
+                // Split ring. The centre of the front arc carries one or two
+                // pale notches, so colour isn't the only distinction.
+                const float dx=float(u)+.5f, dy=float(y)-9.5f;
+                const float r=std::sqrt(dx*dx/484.f+dy*dy/46.f);
+                const float d=std::abs(r-1.f)/(std::sqrt(dx*dx/(484.f*484.f)+dy*dy/(46.f*46.f))+.0001f);
+                if((dy>0 || u>10) && !(u>=13 && u<=15 && dy>0)){
+                    if(d<2.25f)put(0,x,y,0x040c1b,dy>0?199:132);
+                    if(d<1.14f)put(0,x,y,dy<0?mid:r<1?light:mid,dy<0?149:236);
+                    if(d<.85f && u>=21)put(0,x,y,white,235);
+                }
+                if(y>=15 && y<=19 && u<=6){
+                    const bool notch=p?(u==2 || u==3):u<=1;
+                    if(notch)put(0,x,y,y==19?deep:white,249);
+                }
+                // Stepped upward chevron with two short, swept wing tips.
+                const int v=y-11;
+                if(u<=10 && v>=u*2/3 && v<=u*2/3+6)put(1,x,y,0x050c19,220);
+                if(u<=8 && v>=(u*2/3)+1 && v<=(u*2/3)+5)
+                    put(1,x,y,v==u*2/3+1?light:v==u*2/3+5?deep:mid,249);
+                if(u<=1 && v>=1 && v<=3)put(1,x,y,white,255);
+                if(u>=11 && u<=19 && v>=5 && v<=9 && u+v<=26)
+                    put(1,x,y,0x060d18,207);
+                if(u>=12 && u<=18 && v>=6 && v<=8 && u+v<=24)
+                    put(1,x,y,v==6?light:mid,229);
+                // Compact scoreboard tab, with a hand-pixelled 5x7 legend.
+                const int ty=y-12;
+                if(ty>=0 && ty<=12 && u<=14-std::max(0,std::abs(ty-6)-3)){
+                    put(2,x,y,0x050b18,220);
+                    if(ty==11 && u<=9)put(2,x,y,mid,255);
+                    if(u>=10 && u<=13 && ty>=3 && ty<=9 && u+std::abs(ty-6)<=13)
+                        put(2,x,y,u==10?light:mid,249);
+                    static constexpr unsigned glyph[3][7]={
+                        {30,17,17,30,16,16,16}, {4,12,4,4,4,4,14}, {14,17,1,2,4,8,31}};
+                    if(ty>=2 && ty<=8){
+                        int col=(x-19)*2/3;
+                        if(x>=19 && col<12 && (col<5 || col>=7) &&
+                           (glyph[col<5?0:1+p][ty-2]&(16u>>(col%7))))
+                            put(2,x,y,col<5?light:white,255);
+                    }
+                }
+            }
+        }
+        return dst;
+    }();
+    return pixels;
+}
+
+// Downsample four premultiplied subpixels for a native-size software frame.
+inline void draw_software(std::uint32_t* rgb,int w,int h,const std::uint16_t* coverage,int pitch,
+                          const Feet& feet,int style){
+    if(style<1 || style>3 || !rgb)return;
+    const auto& pixels=atlas();
+    for(int p=0;p<2;++p){
+        auto foot=feet[p];
+        if(!foot.visible)continue;
+        for(int y=0;y<height/2;++y)for(int x=0;x<width/2;++x){
+            const int sx=foot.x+x-originX,sy=foot.y+y-originY;
+            if(sx<0 || sy<0 || sx>=w || sy>=h || (coverage && (coverage[sy*pitch+sx]&0x5000)))continue;
+            const auto i=((style-1)*height+2*y)*stride+p*width+2*x;
+            auto average=[&](int shift){
+                unsigned sum=0;
+                for(auto j:{i,i+1,i+stride,i+stride+1})sum+=(pixels[j]>>shift)&255u;
+                return (sum+2)/4;
+            };
+            const auto a=average(24);
+            if(!a)continue;
+            auto& dst=rgb[sy*w+sx];
+            auto channel=[&](int shift){return average(shift)+(((dst>>shift)&255u)*(255-a)+127)/255;};
+            dst=(channel(16)<<16)|(channel(8)<<8)|channel(0);
+        }
+    }
+}
+} // namespace stv::host::markers

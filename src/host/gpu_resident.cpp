@@ -21,6 +21,7 @@
 #include <vector>
 #include <initializer_list>
 #include "resident_bytecode.hpp"
+#include "particle_field.hpp"
 #include "dxr_lighting.hpp"
 #include "title_background.hpp"
 using Microsoft::WRL::ComPtr;
@@ -43,8 +44,8 @@ struct Params{uint32_t width,height,casterCount,fixtureCount,tracing,tileWidth,s
  F4 fixtureDir[6]; float fixtureInner[8]; F4 studioAim;};
 struct Display{float sw,sh,dw,dh;uint32_t mode;float glow,sharpen,curvature,dx,dy,pad[2];float hitFlash,vignette,chromatic,padding2;uint32_t sourceMode;float hdrOn,bloomStrength,hiResDxr;float zoom,volSmoothScale,padD1,padD2;F4 heroRect[2];F4 heroLight;};
 static_assert(sizeof(Display)==144);
-struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood;};
-static_assert(sizeof(DisplayFxGpu)==16+8*16+16*16+16*16+4*16);
+struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood,footMarker[2];};
+static_assert(sizeof(DisplayFxGpu)==16+8*16+16*16+16*16+6*16);
 struct ActiveWave{float x,y,age,maxAge,yield;};
 struct ShowOverlayGpu{F4 showRect;F4 crossRect[2];float showPan[2],showSourceSize[2];float showZoom,showPad[3];};
 static_assert(sizeof(ShowOverlayGpu)==80);
@@ -96,6 +97,7 @@ struct ResidentEffects::Impl {
  ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> ctx;
  DxrLighting hardware;
  RoomLightRig roomLighting;
+ ParticleField fine;
  std::array<ComPtr<ID3D11ComputeShader>,17> cs;
  // Uncapped smooth motion: the page composed without world sprites, object
  // tags at output resolution, nearby moving tags and per-object motion.
@@ -105,6 +107,8 @@ struct ResidentEffects::Impl {
  int motionW{},motionH{},backW{},backH{};std::vector<uint16_t> motionTagRows;
  std::span<const uint16_t> pendingTags,pendingBack;std::span<const float> pendingMotion,pendingMotionExt;
  bool motionValid{};float motionLag{};unsigned fxTick{};
+ markers::Feet playerFeet{};
+ ComPtr<ID3D11ShaderResourceView> markerSRV;
  F4 heroRects[2]{};F4 heroLight{};   // player search rects and key-light lean for the display-resolution rim spill
  // CPU copies for re-placing sprite-attached effects between game frames (8 floats/tag: step4 + ext4).
  std::vector<float> motionCpu;std::array<CombatGlyphGpu,kCombatGlyphCapacity> heldGlyphs{};CombatParamsGpu heldCombat{};
@@ -256,7 +260,7 @@ struct ResidentEffects::Impl {
   inExclusive=want;cw=ch=0;resizeTarget(hwnd,w,h); // DXGI asks for ResizeBuffers after every transition
  }
  PassProbe passes;GpuInterval gpuCompose,gpuDisplay;bool gpuTiming=GetEnvironmentVariableW(L"STV_HOST_FRAMES",nullptr,0)>0;
- uint64_t postFrame=~uint64_t(0);int postGlow=-1,postSharpen=-1;float postLag=-1.f;
+ uint64_t postFrame=~uint64_t(0);int postGlow=-1,postSharpen=-1,postMarker=-1;float postLag=-1.f;
  // The CRT chain input (postSRV) changes only with the source frame (or with
  // sub-frame motion when uncapped FPS is active).
  uint64_t chainPost=~uint64_t(0),postSerial=0;int chainMode=-1;void* chainHandle=nullptr;
@@ -307,6 +311,17 @@ struct ResidentEffects::Impl {
   // writes) so the first arena frame, kill and blast do not hitch.
   for(auto& shader:cs){ctx->CSSetShader(shader.Get(),nullptr,0);ctx->Dispatch(1,1,1);}
   ctx->CSSetShader(nullptr,nullptr,0);
+  {
+   D3D11_TEXTURE2D_DESC atlasDesc{};
+   atlasDesc.Width=markers::stride;atlasDesc.Height=markers::rows;
+   atlasDesc.MipLevels=atlasDesc.ArraySize=atlasDesc.SampleDesc.Count=1;
+   atlasDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;atlasDesc.Usage=D3D11_USAGE_IMMUTABLE;
+   atlasDesc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+   D3D11_SUBRESOURCE_DATA initial{markers::atlas().data(),markers::stride*4,0};
+   ComPtr<ID3D11Texture2D> atlas;
+   check(device->CreateTexture2D(&atlasDesc,&initial,&atlas),"player marker atlas");
+   check(device->CreateShaderResourceView(atlas.Get(),nullptr,&markerSRV),"player marker view");
+  }
   check(device->CreateVertexShader(resident_shader::vs,sizeof(resident_shader::vs),nullptr,&vs),"vs");
   check(device->CreatePixelShader(resident_shader::ps,sizeof(resident_shader::ps),nullptr,&ps),"ps");
   check(device->CreatePixelShader(resident_shader::bloomDownPS,sizeof(resident_shader::bloomDownPS),nullptr,&bloomDownPS),"bloomDownPS");
@@ -547,7 +562,7 @@ struct ResidentEffects::Impl {
   }
   unbind();
  }
- void unbind(){ID3D11ShaderResourceView* s[23]{};ID3D11UnorderedAccessView* u[8]{};ctx->CSSetShaderResources(0,16,s);ctx->CSSetShaderResources(25,4,s);ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);ctx->PSSetShaderResources(0,23,s);ctx->OMSetRenderTargets(0,nullptr,nullptr);}
+ void unbind(){ID3D11ShaderResourceView* s[24]{};ID3D11UnorderedAccessView* u[8]{};ctx->CSSetShaderResources(0,16,s);ctx->CSSetShaderResources(25,4,s);ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);ctx->PSSetShaderResources(0,24,s);ctx->OMSetRenderTargets(0,nullptr,nullptr);}
  void texture(int w,int h,DXGI_FORMAT format,unsigned bind,ComPtr<ID3D11Texture2D>& tex){D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=1;d.Format=format;d.SampleDesc.Count=1;d.BindFlags=bind;check(device->CreateTexture2D(&d,nullptr,tex.ReleaseAndGetAddressOf()),"texture");}
  void resizeSource(int w,int h){if(w==sw&&h==sh)return;unbind();flowActive=false;rippleActive=false;for(int i=0;i<2;i++){flowSRV[i].Reset();flowUAV[i].Reset();}
   texture(w,h,DXGI_FORMAT_R32_UINT,D3D11_BIND_SHADER_RESOURCE,input);check(device->CreateShaderResourceView(input.Get(),nullptr,inputSRV.ReleaseAndGetAddressOf()),"input SRV");
@@ -902,6 +917,7 @@ struct ResidentEffects::Impl {
   } else if(!packet.in_arena) {
    roomLighting.reset();
   }
+  playerFeet=packet.playerFeet;
   heroRects[0]=heroRects[1]={};heroLight={};
   if(testGfx && s.enhance && s.sprite_rim && packet.in_arena){
    for(const auto& c:packet.casters){
@@ -1196,6 +1212,13 @@ struct ResidentEffects::Impl {
    rippleActive=true;
   }else rippleActive=false;
   passes.mark(ctx.Get(),5);
+  fine.step(device.Get(),ctx.Get(),packet,s,w,h,sourceMode,fresh,p.reset || p.clearBrass,p.floorPan,
+            p.panX,p.panY,p.floorRect,flowActive?flowSRV[flowRead].Get():nullptr,
+            rippleActive?rippleSRV[rippleRead].Get():nullptr,sampler.Get());
+  if(fine.visible()){
+   auto originalCB=constants.Get();ctx->CSSetConstantBuffers(0,1,&originalCB);
+  }
+  passes.mark(ctx.Get(),6);
   // The display pass also reads this mask on frames with no HUD or casters.
   constexpr UINT zeroMask[4]{};
   ctx->ClearUnorderedAccessViewUint(shadowUAV.Get(),zeroMask);
@@ -1216,13 +1239,13 @@ struct ResidentEffects::Impl {
   auto combatSrv=combatGlyphSRV.Get();ctx->CSSetShaderResources(16,1,&combatSrv);
   auto combatTileSrv=combatTileSRV.Get();ctx->CSSetShaderResources(17,1,&combatTileSrv);
   auto combatBuffer=combatConstants.Get();ctx->CSSetConstantBuffers(2,1,&combatBuffer);
-  passes.mark(ctx.Get(),6);if(dxr)hardware.acquire();passes.mark(ctx.Get(),7);
+  passes.mark(ctx.Get(),7);if(dxr)hardware.acquire();passes.mark(ctx.Get(),8);
   ctx->CSSetShaderResources(15,1,&dxr);
   auto ripSrv=rippleActive?rippleSRV[rippleRead].Get():nullptr;
   ctx->CSSetShaderResources(28,1,&ripSrv);
   if(dxr){runSurfaceAndDenoise(w,h);runGi(s,packet,w,h,sourceMode==2?68:0);}
   else{ID3D11Buffer* noGi=nullptr;ctx->CSSetConstantBuffers(1,1,&noGi);}
-  passes.mark(ctx.Get(),8);auto bodies=bodySRV.Get();ctx->CSSetShaderResources(14,1,&bodies);
+  passes.mark(ctx.Get(),9);auto bodies=bodySRV.Get();ctx->CSSetShaderResources(14,1,&bodies);
   std::fill(std::begin(u),std::end(u),nullptr);u[0]=outputHdrUAV.Get();u[1]=outputUAV.Get();ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);ctx->CSSetShaderResources(0,14,srvs);ctx->CSSetShader(cs[3].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
   if(motionValid){
    // The same lit composite of the page without world sprites: what a moving
@@ -1245,7 +1268,7 @@ struct ResidentEffects::Impl {
   unbind();
   {ID3D11ShaderResourceView* noGi[4]{};ctx->CSSetShaderResources(18,4,noGi);}
   
-  passes.mark(ctx.Get(),9);passes.end(ctx.Get());if(gpuTiming)gpuCompose.stop(ctx.Get());
+  passes.mark(ctx.Get(),10);passes.end(ctx.Get());if(gpuTiming)gpuCompose.stop(ctx.Get());
   if(dxr)dxrHeld=true;   // released at the next game-frame compose (see above)
   composedHdr=dxr!=nullptr;++hdrSerial;
   for(size_t i=0;i<composed.srvs.size();++i)composed.srvs[i]=srvs[i];
@@ -1420,6 +1443,23 @@ struct ResidentEffects::Impl {
   d.pad[0]=moving?motionLag:0.f;d.pad[1]=moving?1.f:0.f;
   ctx->UpdateSubresource(displayConstants.Get(),0,nullptr,&d,0,0);auto cb=displayConstants.Get();ctx->PSSetConstantBuffers(1,1,&cb);
   DisplayFxGpu fx{};
+  if(s.player_marker>0 && s.player_marker<=3 && s.filter<8){
+   for(int p=0;p<2;++p){
+    const auto& foot=playerFeet[p];
+    if(!foot.visible)continue;
+    float mx=float(foot.x-markers::originX+(sourceMode==2?68:0));
+    float my=float(foot.y-markers::originY);
+    if(moving && foot.tag && foot.tag<ResidentEffects::kMotionTagCapacity){
+     // Forward transform matching the inverse sprite lookup in sampleMoving.
+     const auto* m=motionCpu.data()+size_t(foot.tag)*8;
+     float rem=std::clamp(1.f-(m[3]+1.f-motionLag)/std::max(1.f,m[2]),0.f,1.f);
+     mx+=m[4]-m[0]*rem;my+=m[5]-m[1]*rem;
+    }
+    fx.footMarker[p]={mx,my,float(s.player_marker),1.f};
+   }
+   auto* atlas=markerSRV.Get();
+   ctx->PSSetShaderResources(23,1,&atlas);
+  }
   fx.anamorphicStrength=(useHdr && s.enhance && !s.reduce_flashing)?(.10f+float(s.glow)*.05f):0.f;
   fx.eyeExposure=(useHdr && s.enhance && !s.reduce_flashing)?eyeExposure:1.f;
   if(useHdr && s.enhance && s.shockwaves && !activeWaves.empty()){
@@ -1441,7 +1481,7 @@ struct ResidentEffects::Impl {
    fx.postOptics={
     (s.shockwaves && s.post_prismatic_waves && !s.reduce_flashing)?1.f:0.f,
     (s.fire && !s.reduce_motion)?lvl(s.post_heat_haze):0.f,
-    0.f, // unused (wet-puddle reflections removed)
+    0.f, // set below when the GPU particle layers are ready
     0.f  // unused (studio lens optics removed)
    };
    fx.postTemporal={
@@ -1464,6 +1504,11 @@ struct ResidentEffects::Impl {
    };
   }else if(testGfx){
    fx.postMood={float(currentRoomTheme),postClock,1.f,0.f};
+  }
+  if(fine.visible() && s.enhance && s.particle_budget && s.filter<8){
+   fx.postOptics.z=s.reduce_motion?.46f:1.f;
+   ID3D11ShaderResourceView* layers[]{fine.detailView(),fine.mistView()};
+   ctx->PSSetShaderResources(21,2,layers);
   }
   ctx->UpdateSubresource(displayFxConstants.Get(),0,nullptr,&fx,0,0);auto fcb=displayFxConstants.Get();ctx->PSSetConstantBuffers(8,1,&fcb);
   auto srv=outputSRV.Get();ctx->PSSetShaderResources(0,1,&srv);auto filtered=s.filter==9?postSRV.Get():filteredSRV.Get();ctx->PSSetShaderResources(2,1,&filtered); // mode 9 (Modern clean) shows the post pass; 8 shows the CRT chain
@@ -1585,6 +1630,7 @@ struct ResidentEffects::Impl {
   resizeTarget(hwnd,width,height);applyExclusive(hwnd,width,height);float black[4]={0,0,0,1};ctx->ClearRenderTargetView(target.Get(),black);ensurePreset(s.filter);
   syncMotion=s.vsync;
   if(!menuScene && motionLag>=0)particlePass(motionLag);
+  if(!menuScene && s.enhance && s.particle_budget)fine.render(ctx.Get(),motionLag);
   // Exclusive fullscreen tears natively; ALLOW_TEARING is invalid there.
   useTearing=supportsTearing&&!s.vsync&&!inExclusive;
   if(menuScene&&menuStatic)drawMenuPoster(width,height);
@@ -1594,10 +1640,10 @@ struct ResidentEffects::Impl {
   shownFilter=s.filter;shownPath=crtActive?1:s.filter>=4?2:0;
   const bool needPost=crtActive || (s.filter>=4 && !composedHdr && motionLag<0);
   const bool motionChanged=motionLag>=0 && (motionValid || composed.binGroups) && std::abs(motionLag-postLag)>=.004f;
-  if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||motionChanged)){
+  if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||postMarker!=s.player_marker||motionChanged)){
    PcSettings pre=s;pre.filter=4;
    quad(postRTV.Get(),0,0,sw,sh,pre,0,0,false,motionLag>=0,0.f);
-   postFrame=frame;postGlow=s.glow;postSharpen=s.sharpen;postLag=motionLag;++postSerial;
+   postFrame=frame;postGlow=s.glow;postSharpen=s.sharpen;postMarker=s.player_marker;postLag=motionLag;++postSerial;
   }
   if(crtActive){
    // Zoom punch scales the final quad only. Keep the CRT chain at the
@@ -1938,7 +1984,7 @@ void ResidentEffects::set_fade(float level){impl_->fadeLevel=std::clamp(level,0.
 void ResidentEffects::set_overlay_alpha(float alpha){if(impl_)impl_->overlayAlpha=std::clamp(alpha,0.f,1.f);}
 void ResidentEffects::set_menu_budget(float ms){impl_->menuBudget=std::clamp(ms,1.f,16.f);}
 void ResidentEffects::set_menu_scene(bool on,float seconds,float scale,bool calm,bool static_poster){impl_->menuScene=on;impl_->menuStatic=static_poster;impl_->menuTime=seconds;impl_->menuScale=std::clamp(scale,.2f,1.f);impl_->menuCalm=calm?1.f:0.f;}
-std::string ResidentEffects::pass_timing_json() const{if(!impl_||!impl_->passes.frames)return "{}";const auto& p=impl_->passes;static const char* names[]{"","setup","bodies","spawn","particles","flow","shadow","dxr_wait","gi","composite"};std::string o="{";char t[160];for(int i=1;i<10;++i){std::snprintf(t,sizeof t,"%s\"%s\": [%.3f, %.3f, %.3f]",i>1?", ":"",names[i],p.sum[size_t(i)]/double(p.frames),p.peak[size_t(i)],p.last[size_t(i)]);o+=t;}double l=0,m=0,x=0;if(impl_->hardware.trace_ms(l,m,x)){std::snprintf(t,sizeof t,", \"dxr_trace\": [%.3f, %.3f, %.3f]",m,x,l);o+=t;}return o+"}";}
+std::string ResidentEffects::pass_timing_json() const{if(!impl_||!impl_->passes.frames)return "{}";const auto& p=impl_->passes;static const char* names[]{"","setup","bodies","spawn","particles","flow","fine_sim","shadow","dxr_wait","gi","composite"};std::string o="{";char t[160];for(int i=1;i<11;++i){std::snprintf(t,sizeof t,"%s\"%s\": [%.3f, %.3f, %.3f]",i>1?", ":"",names[i],p.sum[size_t(i)]/double(p.frames),p.peak[size_t(i)],p.last[size_t(i)]);o+=t;}double l=0,m=0,x=0;if(impl_->hardware.trace_ms(l,m,x)){std::snprintf(t,sizeof t,", \"dxr_trace\": [%.3f, %.3f, %.3f]",m,x,l);o+=t;}return o+"}";}
 std::string ResidentEffects::gpu_timing_json() const{if(!impl_)return "{}";char t[256];auto& c=impl_->gpuCompose;auto& d=impl_->gpuDisplay;std::snprintf(t,sizeof t,"{\"compose\": {\"count\": %llu, \"mean_ms\": %.4f, \"max_ms\": %.4f}, \"display\": {\"count\": %llu, \"mean_ms\": %.4f, \"max_ms\": %.4f}}",(unsigned long long)c.count,c.count?c.sumMs/double(c.count):0.0,c.maxMs,(unsigned long long)d.count,d.count?d.sumMs/double(d.count):0.0,d.maxMs);return t;}
 void ResidentEffects::set_exclusive_fullscreen(bool on){if(!impl_)return;impl_->wantExclusive=on;if(!on)impl_->exclusiveFailed=false;
  // A swap chain that carries the frame-latency waitable flag cannot enter
@@ -2026,6 +2072,9 @@ void ResidentEffects::replay_clip_clear(){if(impl_)impl_->clearClip();}
 void ResidentEffects::replay_view(const ReplayView& v){if(impl_)impl_->replayView=v;}
 void ResidentEffects::replay_clear(){if(!impl_)return;std::fill(impl_->replayTags.begin(),impl_->replayTags.end(),~uint64_t(0));impl_->replayLast=~uint64_t(0);impl_->replayView={};impl_->clearClip();}
 bool ResidentEffects::filter_ready(int mode)const{return mode<5||impl_->active==mode;}
+bool ResidentEffects::particle_census(ParticleCensus& result){
+ STV_RESIDENT_TRY(impl_->fine.census(impl_->device.Get(),impl_->ctx.Get(),result,impl_->reads))
+}
 bool ResidentEffects::finish(){STV_RESIDENT_TRY(impl_->finish())}
 bool ResidentEffects::capture(std::vector<uint32_t>& p,bool display){STV_RESIDENT_TRY(impl_->capture(p,display))}
 const std::string& ResidentEffects::error()const{return impl_->failure;}std::string ResidentEffects::adapter()const{return impl_->name;}uint64_t ResidentEffects::readback_bytes()const{return impl_->reads;}

@@ -35,6 +35,7 @@ struct PcSettings {
     // Native-grid pixel-art graphics mode (default on; retired Options toggle).
     bool test_graphics = true;
     bool ultra_plus = false;
+    int particle_budget = 0; // Additional GPU simulation: off / 250k / 500k / 1M
     bool native_grid() const { return test_graphics && !(enhance && ultra_plus); }
     // Cosmetic combat feedback. Levels are 0 = off, 1 = low, 2 = medium, 3 = high.
     int combat_feedback = 1;
@@ -78,6 +79,7 @@ struct PcSettings {
     bool update_check = true;      // main menu "update available" notice
     // Widescreen game-show presentation (host overlay only, never game state).
     bool score_popups = true, room_clear_show = true, prize_bursts = true, instant_replay = true;
+    int player_marker = 2;   // Widescreen only, off / split ring / chevron / P1 and P2 tags
     bool item_names = true;   // Widescreen: name label for every collected item
     std::array<int, 2> outfit{};   // contestant style per player (outfits.hpp; 0 = classic), all selectable
     std::array<int, 2> character{};   // playable character per player (characters.hpp; 0 = the contestant)
@@ -159,6 +161,7 @@ inline constexpr const char* kVisualPresetNames[] = {"LOW", "MEDIUM", "HIGH", "U
 inline void apply_visual_preset(PcSettings& s, int preset) {
     preset = preset < 0 ? 0 : preset > 4 ? 4 : preset;
     s.ultra_plus = preset == 4;
+    s.particle_budget = s.ultra_plus ? 3 : 0;
     if (preset >= 3) {
         enable_all_visual_effects(s);
         s.hardware_rt = true; s.rt_bounce = s.vol_light = 3;

@@ -834,6 +834,10 @@ void build_software_frame(const Machine& m) {
         u32* dst = &g_pixels[std::size_t(y) * g_frame_width];
         for (int x = 0; x < g_frame_width; ++x) dst[x] = pens[src[x] & 0x0fff];
     }
+    const auto start=std::size_t(VIS_MINY)*m.vram_w+VIS_MINX;
+    const auto* coverage=m.presentation_frame.empty()?nullptr:m.presentation_frame.data()+start;
+    stv::host::markers::draw_software(g_pixels.data(),g_frame_width,VIS_H,coverage,int(m.vram_w),
+                                      g_enhance_effects.packet().playerFeet,g_settings.player_marker);
     stv::host::extend_title(g_pixels,g_frame_width,m.enhanced,
                            game_scene_state(m)==0x30 && scene_background(m)==0xffea56d0u);
 }
@@ -1283,6 +1287,51 @@ bool torso_anim_point(const Machine& m, std::uint32_t torso, int& x, int& y) {
     return ok;
 }
 
+// The standing torso's animation origin is 54 pixels above the floor, as
+// in Machine's sprite-depth calculation. Use the draw actually on the screen
+// when available. RAM may already describe a later step or a different cel.
+static stv::host::markers::Feet player_feet(const Machine& m, const stv::host::EffectScene& scene,
+                                            bool use_presentation_rows) {
+    stv::host::markers::Feet feet{};
+    if (!m.enhanced || !scene.in_arena || game_scene_state(m)!=0x10) return feet;
+    // The sort plane is just below the boots. Centre the open arc on the
+    // soles and leave a small gap for the chevron and number tab.
+    constexpr int markerY=54-3;
+    for (int p=0;p<2;++p) {
+        const auto pivot=stv::host::crosshair::torso_pivot(m.ram,p,scene.camera_x,scene.camera_y);
+        if (!pivot.valid) continue;
+        const u32 offset=pivot.torso-object_pool_base;
+        if (offset>=object_slots*object_stride || offset%object_stride) continue;
+        const auto slot=offset/object_stride;
+        int x=0,y=0;
+        unsigned tag=0;
+        if (use_presentation_rows && slot<m.shown_draw.size() && m.shown_draw[slot] &&
+            slot<m.drawn_history.size()) {
+            for (const auto& draw:m.drawn_history[slot]) {
+                if (!draw.valid || draw.frame!=m.shown_draw[slot] || (draw.depth>>16)!=159) continue;
+                // The queue adds the camera to records marked 0x0800.
+                // Undo that adjustment before projecting the torso anchor.
+                const auto flags=m.ram[(pivot.torso+0xb0u-0x01000000u)>>4];
+                const int worldX=(draw.x>>16)-((flags&0x0800)?draw.cx:0);
+                const int worldY=(draw.y>>16)-((flags&0x0800)?draw.cy:0);
+                x=worldX-draw.cx;
+                y=worldY-draw.cy+markerY;
+                tag=unsigned(slot+1);
+                break;
+            }
+        }
+        // Stationary characters can be on the static page with no motion tag.
+        if (!tag) {
+            const auto z=m.ram[(pivot.torso+0xa0u-0x01000000u)>>4];
+            if ((z!=158 && z!=159) || !torso_anim_point(m,pivot.torso,x,y)) continue;
+            x-=scene.camera_x;
+            y+=markerY-scene.camera_y;
+        }
+        if (x>=0 && x<scene.width && y>=24 && y<VIS_H) feet[p]={x,y,tag,true};
+    }
+    return feet;
+}
+
 // torso_pivot moved onto the animation point (offset `a` captured on first sight).
 stv::host::crosshair::Pivot stable_pivot(const Machine& m, int p, int cam_x, int cam_y, ShowAnchor& a) {
     auto pivot = stv::host::crosshair::torso_pivot(m.ram, p, cam_x, cam_y);
@@ -1510,7 +1559,7 @@ void clear_show_overlays() {
     }
 }
 
-static VariantFxMeta classify_variant_fx(std::uint16_t id) {
+static VariantFxMeta make_variant_fx(std::uint16_t id) {
     using EE = stv::host::EffectElement;
     VariantFxMeta out{};
     if (id == 0 || id >= std::uint16_t(stv::gsp::Variant::Count)) return out;
@@ -1527,21 +1576,25 @@ static VariantFxMeta classify_variant_fx(std::uint16_t id) {
     const char* name = info.name ? info.name : "";
     auto has = [&](const char* needle) { return std::strstr(name, needle) != nullptr; };
     const bool has_acid = has("ACID") || has("VENOM") || has("TOXIC") || has("BIO");
-    const bool has_cryo = has("FREEZ") || has("ICE") || has("FROST") || has("CRYO") || has("CHILL") ||
-                          rec.kill.stun || rec.impact.stun || rec.emit.stun || rec.muzzle.stun;
+    // A stun is a gameplay result, shared by lightning, ice and heavy blasts.
+    // Avoid matching ICE in DICE, RAIL in TRAIL and ORB in ORBIT.
+    const bool has_cryo = has("FREEZ") || has("FROST") || has("CRYO") || has("CHILL");
     const bool has_elec = has("TESLA") || has("LIGHTNING") || has("ELECTRIC") || has("SHOCK") ||
-                          has("CIRCUIT") || has("RAIL") || has("LASER") || has("OBELISK") ||
-                          has("SPARK") || has("STATIC") || has("VOLT") || has("ORB");
+                          has("CIRCUIT") || has("RAILGUN") || has("RAIL-SNIPER") || has("LASER") ||
+                          has("SPARK") || has("STATIC") || has("VOLT") || has("ZAP") ||
+                          (has("BEAM") && !has("SOLAR"));
     const bool has_fire = !has_acid && (rec.burn || rec.kill.patch || rec.impact.patch || rec.emit.patch || rec.muzzle.patch ||
-                          has("FIRE") || has("FLAME") || has("NAPALM") || has("LAVA") || has("INFERNO") ||
+                          has(" FIRE ") || has("FIRE-") || has("FIREW") || has("FIRECRACKER") || has("FIRESTORM") ||
+                          has("FLAME") || has("NAPALM") || has("LAVA") || has("INFERNO") ||
                           has("MOLTEN") || has("SOLAR") || has("BURN") || has("DRAGON") || has("FURNACE") || has("KILN"));
     const bool has_gold = rec.gold || rec.kill.cash || rec.impact.cash || rec.emit.cash ||
                           has("CASH") || has("GOLD") || has("JACKPOT") || has("COIN") || has("PRIZE") || has("VAULT");
     if (has_acid) out.element = EE::Acid;
     else if (has_cryo) out.element = EE::Cryo;
     else if (has_elec) out.element = EE::Electric;
-    else if (has_fire) out.element = EE::Fire;
     else if (has_gold) out.element = EE::Gold;
+    else if (has_fire) out.element = EE::Fire;
+    else if (has("STUN") || has("TIDAL") || has("STEAM")) out.element = EE::Plasma;
     else if (out.shotgun || stv::gsp::VariantFamily(rec.family) == stv::gsp::VariantFamily::Lobber ||
              stv::gsp::VariantFamily(rec.family) == stv::gsp::VariantFamily::Rocket ||
              stv::gsp::VariantFamily(rec.family) == stv::gsp::VariantFamily::Smart ||
@@ -1553,6 +1606,66 @@ static VariantFxMeta classify_variant_fx(std::uint16_t id) {
         out.element = (b >= 190u && (r < 200u || g < 160u)) ? EE::Plasma : EE::Kinetic;
     }
     return out;
+}
+
+static VariantFxMeta classify_variant_fx(std::uint16_t id) {
+    // One immutable presentation profile per catalogue entry. Resolve the
+    // recipe and turret palette once, even for volleys with many children.
+    static const auto profiles=[]{
+        std::array<VariantFxMeta,stv::gsp::kVariantCount> result{};
+        for (std::uint16_t i=1; i<result.size(); ++i) result[i]=make_variant_fx(i);
+        return result;
+    }();
+    return id<profiles.size()?profiles[id]:VariantFxMeta{};
+}
+
+static void observe_particle_anchors(stv::host::EffectScene& scene, const stv::gsp::VariantState& state) {
+    using Kind=stv::host::ParticleCueKind;
+    using Family=stv::gsp::VariantFamily;
+    auto anchor=[&](Kind kind, u16 id, float x, float y, float radius, u8 owner=0) {
+        if (!id || id>=stv::gsp::kVariantCount) return;
+        auto fx=classify_variant_fx(id);
+        scene.particleAnchors.push_back({kind,x,y,radius,0,fx.color,id,fx.tier,fx.element,owner});
+    };
+    for (const auto& icon:scene.icons) {
+        const u32 d=icon.node-object_pool_base;
+        if (d%object_stride || d/object_stride>=state.icon.size()) continue;
+        const u16 id=state.icon[d/object_stride];
+        if (id && (scene.frame+d/object_stride)%5==0)
+            anchor(Kind::Offer,id,icon.x,icon.y,icon.radius+2.f,0);
+    }
+    for (unsigned p=0;p<state.player.size();++p) {
+        const auto& pose=scene.players[p];
+        if (!pose.visible || pose.dead) continue;
+        const auto& v=state.player[p];
+        const auto tick=scene.frame+p;
+        const float y=pose.y-pose.height;
+        auto ability=[&](u16 id) {
+            if (!id) return;
+            const auto family=stv::gsp::variant_family(stv::gsp::Variant(id));
+            if (family==Family::Boots) anchor(Kind::Ability,id,pose.x,pose.y-1,0,u8(p));
+            else if (tick%3==0) anchor(Kind::Ability,id,pose.x,y,0,u8(p));
+        };
+        if (v.shoe) ability(v.shoe);
+        if (v.ring_timer) ability(v.ring);
+        if (v.blade && tick%3==0) {
+            for (size_t i=0;i<state.proc_var.size();++i) {
+                if (state.proc_var[i]==v.blade && state.proc_owner[i]==p+1 &&
+                    (state.proc_kind[i]==0 || state.proc_kind[i]==u8(stv::gsp::VariantChild::Thrown))) {
+                    ability(v.blade);
+                    break;
+                }
+            }
+        }
+        for (const auto& a:v.aura) {
+            if (a.var && a.var!=v.shoe && a.var!=v.ring && a.var!=v.blade && a.timer)
+                ability(a.var);
+        }
+        if (v.clone_timer && v.clone && !v.aura[size_t(stv::gsp::AuraSlot::Extra)].var)
+            ability(u16(stv::gsp::Variant::Clone));
+        if (v.grace) ability(v.rescue_var?v.rescue_var:u16(stv::gsp::Variant::LastStand));
+        if (v.gold_timer && !v.aura[size_t(stv::gsp::AuraSlot::Smart)].var) ability(v.smart_var);
+    }
 }
 
 static VariantFxMeta classify_companion_fx(std::uint16_t id) {
@@ -1596,6 +1709,7 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
                                                 m.presentation_camera.valid,
                                                 m.presentation_camera.x, m.presentation_camera.y);
     g_camera.observe(scene);
+    scene.playerFeet=player_feet(m,scene,use_presentation_rows);
     update_crosshair(m, scene);
     capture_outfit_sprite(m);
     update_show(m, scene, use_presentation_rows);
@@ -1732,6 +1846,8 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
             }
         }
         scene.freeze_timer = m.variants.stun_timer;
+        if (g_settings.enhance && g_settings.particle_budget && g_settings.particles && !g_settings.reduce_motion)
+            observe_particle_anchors(scene,m.variants);
     }
     // Feed Widescreen deployable Turrets into HDR/DXR shadows, true-colored lighting, beam FX & blasts!
     if (scene.in_arena && m.enhanced && !m.turrets.empty()) {
@@ -1754,6 +1870,17 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
             const float sx = float(t.wx) - tlx;
             const float sy = float(t.wy) - tly - float(t.deploy_tick / 2);
             if (sx > -24.0f && sx < float(g_frame_width) + 24.0f && sy > 16.0f && sy < float(VIS_H) + 24.0f) {
+                if (g_settings.enhance && g_settings.particle_budget && g_settings.particles) {
+                    using Kind=stv::host::ParticleCueKind;
+                    const auto fx=classify_variant_fx(t.variant);
+                    const float angle=t.angle_deg*.01745329252f;
+                    const float dx=std::cos(angle),dy=std::sin(angle)*.84f;
+                    const float reach=t.tier==4?13.f:10.f;
+                    if (t.recoil==8)
+                        scene.particleAnchors.push_back({Kind::Launch,sx+dx*reach,sy+dy*reach-2,dx,dy,fx.color,t.variant,t.tier,fx.element});
+                    if (!t.deploy_tick && (t.anim_tick%8)==0)
+                        scene.particleAnchors.push_back({Kind::Turret,sx,sy,dx,dy,fx.color,t.variant,t.tier,fx.element});
+                }
                 const float bank = float(stv::gsp::turret_pal_bank(tvis.pal_bank) * 64u);
                 const float hw = (t.tier == 4) ? 13.0f : 10.5f;
                 const float hh = (t.tier == 4) ? 12.0f : 10.0f;
@@ -1769,6 +1896,18 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
             const u8 btier = (b.width >= 3) ? 4 : 3;
             scene.turret_beams.push_back({float(b.x0), float(b.y0), float(b.x1), float(b.y1), b.kind, b.width, btier, bel, bcol});
         }
+        // Deployment and retirement can outlive the actor. The FX packet
+        // still carries its palette pair, including on the retirement frame.
+        auto turret_id=[](const stv::gsp::TurretFx& f)->u16 {
+            u16 match=0;
+            for (u8 n=0;n<stv::gsp::kTurretTypeCount;++n) {
+                const auto v=stv::gsp::turret_visual_info(n);
+                if (v.pal_bank!=f.bank || v.accent_slot!=f.accent_slot) continue;
+                if (match) return 0; // ambiguous palettes retain the observed tint only
+                match=u16(stv::gsp::kFirstTurretVariant+n);
+            }
+            return match;
+        };
         for (int i = 0; i < stv::gsp::TurretState::kMaxFx; ++i) {
             const auto& f = ts.fx[i];
             if (!f.active) continue;
@@ -1782,8 +1921,10 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
                 eo.x = float(f.x);
                 eo.y = float(f.y);
                 eo.w = 36.0f; eo.h = 36.0f;
-                eo.variant = stv::gsp::kFirstTurretVariant;
-                eo.variant_tier = 3;
+                eo.variant = turret_id(f);
+                const auto meta=classify_variant_fx(eo.variant);
+                eo.variant_tier = eo.variant?meta.tier:3;
+                eo.element = meta.element;
                 eo.color = fcol;
                 scene.objects.push_back(eo);
                 eo.slot = 0xF4100000u + u32(i);
@@ -1794,7 +1935,7 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
                 if (f.tick == 0) {
                     const auto del = (lg > lr * 1.25f && lg > lb * 1.25f) ? stv::host::EffectElement::Acid :
                                      (lb > lr * 1.2f) ? stv::host::EffectElement::Electric : stv::host::EffectElement::Gold;
-                    scene.pickup_bursts.push_back({float(f.x), float(f.y), 1, del, fcol, false});
+                    scene.pickup_bursts.push_back({float(f.x), float(f.y), 1, del, fcol, false, turret_id(f)});
                 }
             }
         }
@@ -3708,7 +3849,7 @@ stv::host::PcMenuContext menu_context() {
     context.set_available(stv::host::PcMenuItem::WeaponVariants, g_enhanced || g_title_submenu);
     context.set_available(stv::host::PcMenuItem::VariantNotify, g_enhanced);   // variants exist only in Widescreen
     for (auto item : {stv::host::PcMenuItem::ScorePopups, stv::host::PcMenuItem::Announcer, stv::host::PcMenuItem::ItemNames,
-                      stv::host::PcMenuItem::RoomClearShow,
+                      stv::host::PcMenuItem::PlayerMarker, stv::host::PcMenuItem::RoomClearShow,
                       stv::host::PcMenuItem::PrizeBursts, stv::host::PcMenuItem::InstantReplay})
         context.set_available(item, g_enhanced);   // the game show is Widescreen only
     context.set_available(stv::host::PcMenuItem::HostMode, !in_room && !g_net.on);
@@ -3864,9 +4005,9 @@ void sync_variant_state() {
                     if (pivot.valid) {
                         if (variant >= 1u && variant < std::uint16_t(stv::gsp::Variant::Count)) {
                             const auto meta = classify_variant_fx(variant);
-                            g_pending_pickup_bursts.push_back({float(pivot.x), float(pivot.y), meta.tier, meta.element, meta.color});
+                            g_pending_pickup_bursts.push_back({float(pivot.x), float(pivot.y), meta.tier, meta.element, meta.color, true, variant});
                         } else {
-                            g_pending_pickup_bursts.push_back({float(pivot.x), float(pivot.y), 1, stv::host::EffectElement::Gold, 0xffd84au});
+                            g_pending_pickup_bursts.push_back({float(pivot.x), float(pivot.y), 1, stv::host::EffectElement::Gold, 0xffd84au, true, variant});
                         }
                     }
                 }
@@ -4129,8 +4270,8 @@ void leaderboard_after_frame() {
         return;
     }
     if (g_enhanced && (g_variants_disabled_run || !g_settings.weapon_variants)) {
-        write_player_log("Leaderboard: score not submitted; 300 powerups & weapons disabled during this run.");
-        g_toast = "SCORE NOT RANKED: 300 POWERUPS & WEAPONS OFF";
+        write_player_log("Leaderboard: score not submitted; 325 powerups & weapons disabled during this run.");
+        g_toast = "SCORE NOT RANKED: 325 POWERUPS & WEAPONS OFF";
         g_toast_until = GetTickCount64() + 8000;
         return;
     }
@@ -5816,6 +5957,10 @@ std::string menu_value(stv::host::PcMenuItem item) {
     case I::EnhanceAll: return g_settings.enhance ? "on" : "off";
     case I::RoomCinema: return stv::host::room_cinema_quality_name(unsigned(g_settings.room_cinema));
     case I::Particles: return g_settings.particles ? "on" : "off";
+    case I::ParticleBudget: {
+        static constexpr const char* budget[] = {"off", "250,000", "500,000", "1,000,000"};
+        return budget[g_settings.particle_budget];
+    }
     case I::Blood: return g_settings.blood ? "on" : "off";
     case I::Debris: return g_settings.debris ? "on" : "off";
     case I::Smoke: return g_settings.smoke ? "on" : "off";
@@ -5880,6 +6025,10 @@ std::string menu_value(stv::host::PcMenuItem item) {
         return names[std::clamp(g_settings.announcer, 0, 3)];
     }
     case I::RoomClearShow: return g_settings.room_clear_show ? "on" : "off";
+    case I::PlayerMarker: {
+        static constexpr const char* names[] = {"off", "split ring", "chevron", "P1 / P2"};
+        return names[std::clamp(g_settings.player_marker, 0, 3)];
+    }
     case I::ItemNames: return g_settings.item_names ? "on" : "off";
     case I::OutfitP1: case I::OutfitP2: {
         const int p = item == I::OutfitP2;
@@ -5936,6 +6085,7 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::Destruction: return "FLESH, PLATING AND DISCHARGING ORB CORES";
     case I::WeaponImpacts: return "BALLISTIC, GRENADE AND ENERGY IMPACTS";
     case I::FluidSmoke: return "LIT SMOKE ROLLS AROUND WALLS AND RESPONDS TO SHOTS";
+    case I::ParticleBudget: return "GPU PARTICLES FOR BLASTS, POWER-UPS, WEAPONS AND ARENAS";
     case I::HardwareRT: return "DXR 1.1 / ROOM MOODS, LIVE LIGHTS AND SPRITE SHADOWS";
     case I::RtBounce: return "RADIANCE CASCADES / LIGHT BOUNCES OFF FLOORS, WALLS AND BLASTS";
     case I::VolumetricLight: return "RAY-TRACED BEAMS IN HAZE AND SMOKE / ACTORS CUT SHADOW SHAFTS";
@@ -5976,12 +6126,13 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::HiResAudio: return "CHIP-EXACT HI-RES FM / ALIAS-FREE SAMPLES / STEREO";
     case I::KillTick: return "A SOFT TICK FOR EVERY ENEMY KILL (WIDESCREEN)";
     case I::Controls: return "REMAP KEYS AND PADS / TUNE YOUR STICKS";
-    case I::WeaponVariants: return "WIDESCREEN 300+ CUSTOM WEAPONS, POWER-UPS & TURRETS / OFF = CLASSIC ARSENAL (UNRANKED)";
+    case I::WeaponVariants: return "WIDESCREEN 325 CUSTOM WEAPONS, POWER-UPS & TURRETS / OFF = CLASSIC ARSENAL (UNRANKED)";
     case I::VariantNotify: return "PICKUP TOAST NAMES THE VARIANT / PRESENTATION ONLY";
     case I::UpdateCheck: return "MAIN MENU SHOWS A NOTICE WHEN A NEW VERSION IS OUT";
     case I::ScorePopups: return "KILL STREAK METER";
     case I::Announcer: return "ULTRA KILL! HE'S ON FIRE! / HOW OFTEN THE SHOW SHOUTS";
     case I::RoomClearShow: return "MARQUEE BANNER, ROOM STATS AND CONFETTI CANNONS";
+    case I::PlayerMarker: return "MARK THE FEET OF P1 AND P2 ONLY";
     case I::ItemNames: return "NAMES EVERY WEAPON, POWER-UP AND PRIZE YOU PICK UP";
     case I::VisualPreset: return "{LR} LOW / MEDIUM / HIGH / ULTRA / ULTRA+ STUDIO LIGHTING";
     case I::OutfitP1: case I::OutfitP2: return "{LR} CHANGE SUIT";
@@ -7405,6 +7556,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             }
             case I::EnhanceAll: g_settings.enhance = !g_settings.enhance; break;
             case I::Particles: g_settings.particles = !g_settings.particles; break;
+            case I::ParticleBudget: g_settings.particle_budget = (g_settings.particle_budget + event.delta + 4) % 4; break;
             case I::Blood: g_settings.blood = !g_settings.blood; break;
             case I::Debris: g_settings.debris = !g_settings.debris; break;
             case I::Smoke: g_settings.smoke = !g_settings.smoke; break;
@@ -7465,6 +7617,11 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::ScorePopups: g_settings.score_popups = !g_settings.score_popups; break;
             case I::Announcer: g_settings.announcer = (g_settings.announcer + (event.delta ? event.delta : 1) + 4) % 4; break;
             case I::RoomClearShow: g_settings.room_clear_show = !g_settings.room_clear_show; break;
+            case I::PlayerMarker:
+                g_settings.player_marker = (g_settings.player_marker + (event.delta ? event.delta : 1) + 4) % 4;
+                ++g_pixel_revision;
+                if (!g_resident_ready && g_frame_ready) build_software_frame(g_net.on && g_net.mr ? *g_net.mr : g_m);
+                break;
             case I::ItemNames: g_settings.item_names = !g_settings.item_names; break;
             case I::OutfitP1: case I::OutfitP2: {
                 auto& o = g_settings.outfit[std::size_t(event.item == I::OutfitP2)];

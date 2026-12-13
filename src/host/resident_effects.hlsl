@@ -3538,7 +3538,7 @@ float2 giCameraPhase(uint level){
 // motionTags holds 1 + the object slot of the world sprite shown at each output
 // pixel (0 = background art); motionVectors holds two float4s per tag:
 //   [tag*2 + 0] = {step_x, step_y, frames, age}  (Machine::presentation_motion)
-//   [tag*2 + 1] = {err_x,  err_y,  draw_order, flags} (Machine::presentation_motion_ext)
+//   [tag*2 + 1] = {err_x,  err_y,  draw_order, depth} (Machine::presentation_motion_ext)
 // The display pass re-places each sprite at its continuous sub-pixel position
 // (s = xy - err + step * rem), so it needs the moving sprites that can reach
 // a pixel: its own tag first, then the nearest moving ones (8 at most, within
