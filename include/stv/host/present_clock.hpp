@@ -48,8 +48,10 @@ public:
             --fast_;
         }
         if (ahead > period_ * 12.0) return relock(now);   // stall, pause, window move
-        // A present up to most of a period late still makes its refresh.
-        const double steps = std::max(1.0, std::floor(ahead / period_ + 0.15));
+        // A late wake can still belong to this refresh. Leave only a small
+        // tolerance for clock error at the next boundary, otherwise a 90%
+        // late draw advances twice and the following on-time draw holds.
+        const double steps = std::max(1.0, std::floor(ahead / period_ + 0.05));
         if (steps > 1.0) missed_ += std::uint64_t(steps) - 1;
         time_ += steps * period_;
         // A present is never earlier than its refresh wake-up but is often

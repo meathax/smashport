@@ -88,7 +88,7 @@ public:
         };
         const COLORREF steel = RGB(84, 159, 158), dark = RGB(9, 21, 30), red = RGB(127, 26, 28), gold = RGB(255, 212, 78);
         const COLORREF white = RGB(236, 240, 232), ink = RGB(4, 8, 12), blue = RGB(170, 220, 255), slate = RGB(16, 28, 38);
-        const COLORREF rim_dim = RGB(48, 86, 90), purple = RGB(36, 12, 54), bulb_on = RGB(255, 250, 220), bulb_off = RGB(200, 110, 30);
+        const COLORREF rim_dim = RGB(48, 86, 90), purple = RGB(36, 12, 54);
 
         // Tallies.
         int found = 0, fresh = 0;
@@ -111,12 +111,10 @@ public:
         const int u = std::max(2, h / 270);
         const COLORREF bg = RGB(6, 10, 16);
         fill(0, 0, cw, y0, bg); fill(0, y1, cw, ch, bg); fill(0, y0, x0, y1, bg); fill(x1, y0, cw, y1, bg);
-        panel(fill, x0, y0, x1, y1, std::max(1, u / 2), 0, ink, RGB(36, 60, 66), -1);
-        // Minimal header: the title on the board colour over one thin gold rule.
+        panel(fill, x0, y0, x1, y1, u, 0, ink, steel, -1);
         const int head = std::max(30, h / 13);
-        fill(x0 + u, y0 + u, x1 - u, y0 + head, dark);
-        fill(x0 + m, y0 + head, x1 - m, y0 + head + std::max(1, u / 2), gold);
-        text({x0 + w / 4, y0 + head / 4, x1 - w / 4, y0 + head * 3 / 4}, "THE COMPENDIUM", true, gold, dark, DT_CENTER);
+        board_marquee(fill, x0, y0, w, head, u, ms);
+        text({x0 + w / 4, y0 + head / 4, x1 - w / 4, y0 + head * 3 / 4}, "THE COMPENDIUM", true, gold, red, DT_CENTER);
 
         // One line under the marquee: how many are found, and a progress bar.
         const int strip_t = y0 + head + u * 3, strip_h = std::max(14, h / 34);
@@ -140,7 +138,7 @@ public:
         {   // The dark board, painted only where nothing else will paint (the wall, card and range
             // cover the rest), so the frame costs about one screen of writes, not three.
             const int L = x0 + u, R = x1 - u, B = y1 - u;
-            fill(L, y0 + head + std::max(1, u / 2), R, gy, dark); fill(L, y0 + head, x0 + m, y0 + head + std::max(1, u / 2), dark); fill(x1 - m, y0 + head, R, y0 + head + std::max(1, u / 2), dark);                                       // band under the marquee
+            fill(L, y0 + head + u, R, gy, dark);
             fill(L, gy, gx, B, dark);                                                  // left gutter
             fill(gx + grid_w, gy, range ? arena_l : R, B, dark);                       // star column and the gap
             if (range) fill(arena_r, gy, R, B, dark);                                  // right of the range

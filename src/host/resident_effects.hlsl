@@ -26,6 +26,7 @@ cbuffer Params : register(b0) {
  float4 casterLag[420];
  float4 fixtureDir[6];
  float4 fixtureInner[2];
+ float4 studioAim; // player or exit prize xy, room clear, accessibility flags
 };
 cbuffer CombatParams : register(b2) { uint combatCount,combatTileWidth,combatTileCapacity,combatPadding; };
 struct CombatGlyph { float x,y,dx,dy,strength;uint kind,family,color; };
@@ -310,7 +311,15 @@ float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint 
  float dist=length(delta);
  float window=smoothstep(extent,extent*.68,dist);
  if(window<=0)return rgb;
- float R=extent*.48;
+ // Preserve the original bin and outer cutoff. A contracting luminous shell
+ // opens sight lines early, even when secondary detonations overlap.
+ float clearOut=smoothstep(.34,.84,age);
+ float R=extent*(.465-.072*clearOut);
+ float2 local=delta/max(R,1.);
+ float2 wind=float2(-local.y,local.x);
+ float front=1-exp(-age*8.);
+ float roll=(noise(local*1.3+seed*9.+float2(0,age*1.4))-.5)*front;
+ delta+=R*(wind*roll*.32+float2(0,.25*age*age));
  // No two blasts alike: each is stretched along its own random axis and its
  // outline is torn by a seeded domain warp before any lobe is placed.
  float s1=lobeHash(seed*4.37),s2=lobeHash(seed*8.71),s3=lobeHash(seed*1.93);
@@ -339,7 +348,8 @@ float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint 
  float swell=.18+.82*grow;
  float cool=(style==1?.76:style==2?1.32:style==3?1.12:style==4?1.56:style==6?.96:style==7?1.24:1.02)*(.85+.34*s3);
  float D=0,T=0,shade=.5;
- [unroll]for(int i=0;i<7;i++){
+ // Keep one copy of the noisy lobe integrator in the shader.
+ [loop]for(int i=0;i<7;i++){
   float h1=lobeHash(seed*7.13+i*1.71),h2=lobeHash(seed*3.71+i*5.13),h3=lobeHash(seed*9.37+i*2.29);
   float ang=6.2831853*(h1*.35+i/7.);
   float la=age;   // this lobe's own age (cluster lobes ignite late)
@@ -371,7 +381,14 @@ float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint 
    if(i==0){c=float2(0,-age*R*.22);r=R*.82*(.22+.78*grow)*(1+age*.24);}
   }
   if(r<.3)continue;
+  // Curl the fuel around each expanding lobe. Adjacent rolls turn in
+  // opposite directions. The outside cools faster than the dense centre.
   float2 l=(delta-c)/r;
+  float rr=dot(l,l);
+  if(rr>2.25)continue;
+  float swirl=((i&1)?1.:-1.)*(.8+.9*h2)*la*saturate(1.-rr*.74);
+  l+=float2(-l.y,l.x)*swirl;
+  l.y+=la*(.17+.29*h1)*saturate(1.-rr);
   float b=fbm3(l*1.75+float2(seed*7.1+i*3.3,age*1.6));
   float dl=length(l)+(b-.5)*.72+(noise(l*5.4+seed*11.+i*2.7-float2(0,age*2.3))-.5)*.22;
   float dens=smoothstep(1.06,.34,dl);
@@ -387,7 +404,18 @@ float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint 
  float coreBoost=exp(-dist*dist/(R*R*.68))*saturate(1-age*3.2)*.42;
  float pocket=smoothstep(.28+.34*age,.72+.16*age,fbm3(delta/max(R,1)*1.65+seed*5.3-float2(0,age*2.6)));
  T=saturate((T*(.68+.62*billow)+coreBoost*D)*lerp(1.,pocket,saturate(age*1.90-.14)*.72)*saturate(.66+energy*.38));
- float fade=1-smoothstep(.68,1,age);
+ // Advect a torn combustion front with the expanding gas. Only the
+ // thin edges of fuel pockets burn white. Voids expose the cooler interior.
+ float2 gas=local/(.56+.72*front)+float2(seed*11.,age*1.8);
+ gas+=float2(roll,noise(gas*1.9+3.2)-.5)*.36;
+ float fuel=fbm3(gas*4.35);
+ float lace=1-smoothstep(.018,.093,abs(fuel-.51));
+ float folds=smoothstep(.29,.65,fuel);
+ float mature=smoothstep(.035,.21,age);
+ float voids=mature*(1-folds);
+ T=saturate(T*(1.-.53*voids)+.14*lace*D*mature*(1-age));
+ D*=1.-.29*voids;
+ float fade=1-smoothstep(.49,.93,age);
  // Rising fireballs drag a compact soot stem behind them; ground bursts and clusters do not.
  if(variant<2){
   float wob=(fbm3(float2(delta.y*.12+seed*3.1,age*2.))-.5)*R*.32;
@@ -418,7 +446,9 @@ float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint 
  float3 underGlow=explosionRamp(style,.46);
  if(linearHdr)underGlow=srgbToLinear(underGlow);
  smokeC+=underGlow*saturate(.45+delta.y/max(R,1)*.7)*(1-smoothstep(.18,.74,age))*.25;
- smokeC*=.6+.8*shade;
+ smokeC*=.45+.83*shade;
+ smokeC+=underGlow*lace*D*(1.-age)*.12;
+ soot*=1.-clearOut*.72;
  rgb=lerp(rgb,smokeC,saturate(soot));
  // Low dust skirt pushed out along the floor by the blast.
  float2 sk=(delta-float2(0,R*.46))/float2(1,.38);
@@ -462,6 +492,9 @@ float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint 
  float st=noise(dir*11.0+seed*17.);st*=st;st*=st*st;
  float reachS=R*(.40+1.58*(1-exp(-age*9.2)));
  em+=rampCore*st*smoothstep(reachS,reachS*.34,dist)*smoothstep(reachS*.10,reachS*.46,dist)*exp(-age*5.8)*hdrGain*.92*energy;
+ // Bright filaments surround dark pockets instead of filling the
+ // entire footprint with additive yellow when several blasts coincide.
+ em=em*(1.-.40*voids)+rampVein*(lace*D*hotMask*mature*.34*hdrGain);
  em*=fade*window;
  // Warm blackbody cross-feed prevents PBR neutral tonemapper from turning high-HDR red-orange salmon-pink!
  if(linearHdr && style!=2 && style!=4 && style!=6 && style!=7){
@@ -474,12 +507,12 @@ float3 explosion(float3 rgb,float2 delta,float extent,float age,uint style,uint 
  em*=blastIntensity;
  float corePopFade=saturate(1-age*3.2);
  // Keep blastHeat off the frame-1 starburst spikes so hiresFire doesn't blur the sharp detonation core!
- blastHeat=max(blastHeat,saturate(D*fade*window*(.26+T*1.25)*smoothstep(.035,.13,age))*.85);
+ if(!foreign)blastHeat=max(blastHeat,saturate(D*fade*window*(.26+T*1.25)*smoothstep(.035,.13,age))*.85);
  float cover=saturate(T*3.0)*D*fade*window;
- float foreignCover=lerp(.24,.58,corePopFade);
- float foreignEm=lerp(.60,.88,corePopFade);
+ float foreignCover=lerp(.055,.18,corePopFade);
+ float foreignEm=lerp(.15,.33,corePopFade);
  float3 coreFlash=(flashC*core*(linearHdr?2.20:1.10)+coreRimC*(starReach*1.05+shockWave*.85)*(linearHdr?1.50:.80))*flash*window*blastIntensity;
- return rgb*(1-cover*(foreign?foreignCover:.86))+em*(foreign?foreignEm:1.)+coreFlash*(foreign?.56:1.);
+ return rgb*(1-cover*(foreign?foreignCover:.86))+em*(foreign?foreignEm:1.)+coreFlash*(foreign?.20:.84);
 }
 // Ground fire left burning around a blast. It sits in the world: a glowing
 // fuel bed on the floor, the floor texture lit by the flames (not paint added
@@ -849,6 +882,14 @@ float3 shadeGore(float3 rgb,int2 cell,uint type,float coverage,float age,float w
  float around=(l+r+u+d)*.25;
  float thick=saturate(coverage*(.32+.9*around))*(type==2?.55:1.);
  float edge=saturate(coverage-min(min(l,r),min(u,d)));
+ if(visualLevels&(1u<<14)){
+  // Capillary fill between adjacent wet samples. Dried flecks flatten
+  // into the floor instead of retaining a sharp reflective meniscus.
+  float fill=smoothstep(.28,.85,around)*wet;
+  coverage=lerp(coverage,max(coverage,around),fill*.65);
+  thick=lerp(thick,around,fill*.55);
+  edge*=wet;
+ }
  float fresh=pow(saturate(1-age/2600.),1.85);
  float cure=smoothstep(650.,6400.,age);
  float3 thinC=lerp(float3(.40,.014,.017),float3(.20,.034,.024),cure);
@@ -863,7 +904,7 @@ float3 shadeGore(float3 rgb,int2 cell,uint type,float coverage,float age,float w
  float2 grain=float2(noise(float2(cell)*.71),noise(float2(cell)*.71+17.3))-.5;
  float3 n=normalize(float3((l-r)*2.4+grain.x*.38,(u-d)*2.4+grain.y*.38,1));
  float facing=saturate(dot(n,normalize(float3(-.38,-.52,1.75))));
- float gloss=(.3+.7*wet)*(.32+.68*fresh)*saturate(thick*1.85);
+ float gloss=((visualLevels&(1u<<14))?wet:(.3+.7*wet))*(.32+.68*fresh)*saturate(thick*1.85);
  // Broad wet sheen plus a subtle highlight where the meniscus faces the light.
  col+=float3(.40,.035,.038)*pow(facing,6)*gloss*.36+float3(.92,.76,.74)*pow(facing,56)*gloss*.92;
  return lerp(rgb,col,saturate(coverage*(type==2?.86:.98)));
@@ -1344,6 +1385,126 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
  float peak=max(dynDiff.r,max(dynDiff.g,dynDiff.b));
  if(peak>2.)dynDiff*=(2.+(peak-2.)/(1.+(peak-2.)*.6))/peak;
 }
+// Ultra+ works on the native pixel grid. The material proxy follows the
+// displayed cel, including palette swaps, without a second atlas of ROM art.
+float3 studioAccent(uint mood){
+ switch(mood&255u){
+ case 7:return float3(1,.49,.13);
+ case 8:return float3(1,.075,.17);
+ case 9:return float3(.23,1,.39);
+ case 10:return float3(.79,.28,1);
+ default:return roomTint(mood)*float3(.55,.92,1);
+ }
+}
+float celHeight(int2 q,uint bank){
+ if(!spriteAtOutput(uint2(q)))return 0;
+ uint pen=arcade.Load(int3(q-int2(sourceMode==2?68:0,0),0));
+ if((pen&4032)!=bank)return 0;
+ return .38+.62*dot(decoded(originalPixel(uint2(q))),float3(.28,.57,.15));
+}
+float3 studioCel(float3 lit,float3 albedo,int2 q,uint ink,float3 accent,float2 key){
+ uint bank=ink&4032;
+ float2 slope=float2(celHeight(q-int2(1,0),bank)-celHeight(q+int2(1,0),bank),
+                     celHeight(q-int2(0,1),bank)-celHeight(q+int2(0,1),bank));
+ float3 N=normalize(float3(slope*1.7,1));
+ float peak=max(albedo.r,max(albedo.g,albedo.b));
+ float chroma=peak-min(albedo.r,min(albedo.g,albedo.b));
+ float metal=(1-smoothstep(.055,.23,chroma))*smoothstep(.12,.48,peak);
+ float skin=smoothstep(.05,.28,albedo.r-albedo.b)*smoothstep(.12,.42,albedo.g);
+ float3 L=normalize(float3(key,1));
+ float3 H=normalize(L+float3(0,0,1));
+ float glint=pow(saturate(dot(N,H)),lerp(12.,52.,metal));
+ float facing=dot(N.xy,L.xy);
+ float3 edge=lerp(accent,float3(1,.64,.38),skin);
+ return lit*(1+facing*.32)+edge*(max(0.,facing)*.16+glint*(.025+.34*metal))*smoothstep(.04,.35,peak);
+}
+// All dimensions are in room-local pixels so a scroll cannot move the
+// machining, recessed joints or light strips relative to the doors.
+float3 studioDeck(float3 rgb,int2 pos,float2 xy,float2 span,uint mood,float pulse,float4 boss,float4 death){
+ float2 uv=xy/span;
+ float2 inset=min(xy,span-xy);
+ float border=min(inset.x,inset.y);
+ float2 panel=frac(xy/float2(48,32))*float2(48,32);
+ float2 edge=min(panel,float2(48,32)-panel);
+ float seam=min(edge.x,edge.y);
+ float3 tint=studioAccent(mood);
+ bool steady=(uint(studioAim.w)&1)!=0;
+ bool gentle=(uint(studioAim.w)&2)!=0;
+ float t=steady?0.:float(tick)*.016;
+ if(gentle)pulse=0;
+ float brushed=hash(float2(floor(xy.x/8),floor(xy.y)))-.5;
+ float plate=hash(floor(xy/float2(48,32)))-.5;
+ float bevel=seam<1?-.32:seam<2?(panel.x<2||panel.y<2?.18:-.12):0;
+ float stud=all(abs(edge-3.5)<.51)?-.32:0;
+ float material=1-smoothstep(.04,.16,max(rgb.r,max(rgb.g,rgb.b))-min(rgb.r,min(rgb.g,rgb.b)));
+ rgb*=1+material*(bevel+stud+.095*plate+.048*brushed);
+ rgb*=.68+.32*smoothstep(0,13,border);
+ float along=inset.x<inset.y?xy.y:xy.x;
+ float chase=frac(along/96.-t*.68);
+ float strip=(border>=2 && border<3 && frac(along/12)<.76)?1.:0.;
+ float spill=exp2(-border*.32);
+ // An impact at the strip or its feed can knock out a whole 12px section.
+ if(border<12 && (mask&32768)){
+  int2 alongDir=inset.x<inset.y?int2(0,1):int2(1,0);
+  int2 feed=pos+floorOrigin+alongDir*(6-int(floor(along))%12);
+  uint damage=stains.Load(int3(feed,0));
+  uint kind=(damage>>8)&15;
+  if(kind==4 || kind==15){
+   float shortOut=gentle?0.:saturate(1-stainAge(damage)/75.);
+   strip*=.04+shortOut*smoothstep(.5,.85,sin(t*23+along));
+   spill*=.14;
+   rgb+=float3(.18,.32,.46)*shortOut*saturate(1-length(float2(pos+floorOrigin-feed))*.32);
+  }
+ }
+ // Vented inserts sit in alternating corner plates. Their rotor is seen
+ // through the slots only, with a one-pixel lip and a dark recessed bed.
+ if(inset.x>12 && inset.x<34 && inset.y>12 && inset.y<26 && material>.6){
+  float2 v=inset-float2(23,19);
+  float rim=max(abs(v.x)/10,abs(v.y)/6);
+  float blade=sin(t*1.8),c=cos(t*1.8);
+  float2 rotor=float2(v.x*c-v.y*blade,v.y*c+v.x*blade);
+  if(rim<1 && int(inset.x)%3!=0){
+   float vane=saturate(1-min(abs(rotor.x),abs(rotor.y))*.7);
+   rgb=rgb*(.29+.31*vane)+tint*.035*vane;
+  }else if(rim<1.16)rgb*=v.y<0?1.24:.79;
+ }
+ float3 lamp=lerp(tint,float3(1,.74,.25),((mood&255)==10)?chase:0.);
+ rgb+=lamp*(strip*.54+spill*.115)*(.62+.38*smoothstep(.52,1,chase)+.18*pulse);
+ // Paired moving spots with a soft penumbra.
+ float2 centre=float2(.27+.16*sin(t*.57),.46+.23*sin(t*.83));
+ float2 a=(uv-centre)*float2(5.5,3.2),b=(uv-1+centre)*float2(5.5,3.2);
+ float r=min(dot(a,a),dot(b,b));
+ float spot=1-smoothstep(.24,1.25,r);
+ rgb+=tint*spot*(.035+.18*rgb);
+ if(!gentle && (boss.z>0 || death.z>0)){
+   float d=length(xy-span*.5);
+   float sweep=saturate(1-abs(frac(d/84.-t*.85)-.5)*13);
+   rgb+=lamp*(sweep*.085*saturate(boss.z)+spill*.30*death.z);
+ }
+ return rgb;
+}
+// Use the same observed contestant, prize and exit coordinates as the studio
+// rig. Falling foil is drawn behind gameplay ink, once per native pixel.
+float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
+ float2 d=(p-studioAim.xy)/float2(48,27);
+ float pool=saturate(1-dot(d,d));
+ float3 accent=studioAccent(mood);
+ bool cleared=studioAim.z>0;
+ float3 lamp=cleared?float3(1,.76,.31):accent;
+ rgb+=lamp*pool*pool*(.054+.32*rgb);
+ if(!cleared || (uint(studioAim.w)&1)!=0)return rgb;
+ float t=tick*.016;
+ float2 q=p-deck.xy;
+ float lane=floor(q.x/14);
+ float seed=hash(float2(lane,17));
+ q.y-=t*(23+seed*23)+seed*81;
+ float2 cell=float2(lane,floor(q.y/52));
+ float h=hash(cell);
+ float2 local=q-cell*float2(14,52)-float2(7+4*sin(t*2.8+h*32),5+42*h);
+ if(abs(local.x)<.54+abs(sin(t*4+h*25)) && abs(local.y)<.85)
+  rgb=lerp(rgb,h<.33?float3(.98,.35,.56):h<.67?float3(.36,.94,1):float3(1,.82,.25),.82);
+ return rgb;
+}
 [numthreads(8,8,1)] void composite(uint3 id:SV_DispatchThreadID) {
  if(id.x>=width||id.y>=height)return;
  uint original=originalPixel(id.xy);
@@ -1356,7 +1517,8 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
  uint ink=pixelCoverage && sourceMode!=3?arcade.Load(int3(nativePixel,0)):0;
  bool visibleSprite=(ink&4096)!=0;
  uint hudBits=hudCount?shadows[id.xy]:0;
- bool protectedHud=(hudBits&8)!=0;
+ bool studio=(visualLevels&(1u<<14))!=0;
+ bool protectedHud=(hudBits&8)!=0 || (studio && (hudBits&32)!=0);
  bool scorePanel=(hudBits&32)!=0 && !protectedHud;
  // Hardware ray-traced room light (dxr_lighting.hlsl): HDR irradiance multiplies
  // the art; specular adds. Bright unmatched sprite pixels stay emissive.
@@ -1417,6 +1579,10 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
     float k=giProjectileAt(id.xy)?1:.55*(1-smoothstep(.55,.95,max(inkColor.r,max(inkColor.g,inkColor.b))));
     lit=inkColor*lerp(float3(1,1,1),min(groundLight,1.35),k);
     if(isTurret)lit=min(lit,float3(.86,.86,.86));
+   }
+   if(studio && !isTurret && tag && (tag&127)==1+palBank){
+    float2 key=clamp(sampleLightGrad(id.xy)*2.,-1.,1.)+float2(-.58,-.74);
+    lit=studioCel(lit,linearToSrgb(inkColor),int2(id.xy),ink,studioAccent(departing?oldMood:roomMood),key);
    }
    spriteHdr=lit;
    hasSpriteHdr=true;
@@ -1483,6 +1649,15 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
  }
  float3 cinemaRgb=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
  uint pixelMood=departing?oldMood:roomMood;
+ if(studio && !protectedHud && roomFloor.z>0 && roomFloor.w>0){
+  float2 xy=pixel-roomFloor.xy;
+  if(!visibleSprite && all(xy>=0) && all(xy<roomFloor.zw))
+   cinemaRgb=studioDeck(cinemaRgb,int2(id.xy),xy,roomFloor.zw,pixelMood,departing?oldPulse:cinemaPulse,departing?oldBoss:cinemaBoss,departing?oldDeath:cinemaDeath);
+  if(!departing && !visibleSprite && all(xy>=0) && all(xy<roomFloor.zw) && cinemaQuality)
+   cinemaRgb=studioShow(cinemaRgb,pixel,roomFloor,pixelMood);
+  if(!dxrOn && visibleSprite && casterCount && receiverMap[id.xy])
+   cinemaRgb=studioCel(cinemaRgb,cinemaRgb,int2(id.xy),ink,studioAccent(pixelMood),float2(-.58,-.74));
+ }
  if(!testGfx){
   cinemaRgb=roomCinema(cinemaRgb,id.xy,protectedHud || (visibleSprite && !scorePanel),departing);
   uint3 cinema8=(uint3)(saturate(cinemaRgb)*255+.5);
@@ -1565,11 +1740,22 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
    else coverage*=recessFade(id.xy);
    if(type==3)coverage*=saturate(age*.07-(1-coverage));
    surface=drawnSurface(id.xy);coverage*=surface;
+   // Preserve fresh spray. Dry pigment settles into joints, exposing the
+   // underlying deck and reducing contrast in heavily travelled areas.
+   if(studio && type!=4 && type!=15){
+    float2 joint=abs(frac((pixel-roomFloor.xy)/float2(48,32)+.5)-.5)*float2(48,32);
+    float groove=1-smoothstep(.5,2,min(joint.x,joint.y));
+    coverage*=lerp(1.,.19+.26*groove,smoothstep(65.,560.,age));
+   }
    wetDeposit=max(wetDeposit,wet*coverage);
    if(type==15){
     // Persistent chipped bullet pockmark / floor & wall impact gouge.
     float rimEdge=saturate(1.-abs(coverage-.48)*3.8);
     float3 pit=lerp(float3(.04,.04,.045),float3(.48,.50,.54),rimEdge*.55);
+    if(studio){
+     float hot=1-smoothstep(0.,42.,age);
+     rgb+=float3(1,.39,.085)*hot*rimEdge*.48;
+    }
     rgb=lerp(rgb,pit*(.65+dot(rgb,float3(.3,.55,.15))),coverage*.86);
    }else if(type==14){
     // Wall film: absorptive, so the wall's panels and rivets stay readable.
@@ -1630,9 +1816,11 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
    bool shaded=(restingBodies.Load(int3(bodyCell+int2(1,1),0))>>24)<=1;
    float wetGlint=debris.r>debris.g*1.6 && lit ? .5 : .18;
    debris=debris*(lit?1.16:1)*(shaded?.58:1)+float3(1,.8,.75)*(lit && !shaded?wetGlint*.22:0);
-   rgb=lerp(rgb,debris,(float(piece>>24)/255.)*floorCoverage(id.xy)*surface);
+   float opacity=float(piece>>24)/255.;
+   if(studio)opacity*=.46;
+   rgb=lerp(rgb,debris,opacity*floorCoverage(id.xy)*surface);
   }else if(floorPixel(id.xy) && (restingBodies.Load(int3(bodyCell-int2(1,1),0))>>24)>1){
-   rgb*=.62; // soft contact shadow down-right of each chunk
+   rgb*=studio?.84:.62; // soft contact shadow down-right of each chunk
   }
  }
  if(materialLevel && wetDeposit>0){
@@ -1673,7 +1861,7 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
   }
  }
  float3 smokeScatter=0;float smokeOpacity=0;float3 smokeFlash=0;
- if((!visibleSprite || scorePanel) && (mask&1024)){
+ if((!visibleSprite || scorePanel) && (mask&(1024|65536))){
   float4 fog=smokeField.SampleLevel(smokeSampler,(float2(id.xy)+.5)/(ceil(float2(width,height)*.5)*2.),0);
   if(fog.z>.014){
    // Advected curl-warped wispy filaments: crisp curling tendrils that break up cleanly at edges.
@@ -2025,7 +2213,9 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
    //          8 igniter ember (glowing coal, short flame tail), 9 tiny spark (fine fleck).
    bool ember=state.color.x>1.5 && state.color.x<2.5,comet=state.color.x>2.5 && state.color.x<7.5;
    bool igniter=state.color.x>7.5 && state.color.x<8.5,tiny=state.color.x>8.5;
-   float2 tail=-v*(comet?.092:igniter?.045:tiny?.024:.048);
+   // Short shutter streaks keep fast streakers distinct from projectiles.
+   float2 tail=-v*(comet?.067:igniter?.035:tiny?.016:.031);
+   tail*=min(1.,(comet?8.:tiny?2.5:5.)/max(.001,length(tail)));
    float h=saturate(dot(delta,tail)/max(dot(tail,tail),.01));
    float off=length(delta-tail*h);
    float sparkW=lerp(.84,.28,h);
@@ -2036,7 +2226,8 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
    if(cov+halo<=0)continue;
    uint style=uint(state.misc.y)-1;
    float heat=p.phase.x*state.misc.z;
-   float flick=.74+.26*hash(float2(slot,tick));
+   float flick=.81+.19*sin(float(tick)*.64+float(slot)*2.39);
+   if(comet)flick*=.80+.20*cos(float(tick)*.85+state.misc.z*21.);
    if(ember){flick=.42+.58*hash(float2(slot,tick>>2));heat=.28+.64*heat;}
    else if(igniter){flick=.75+.25*hash(float2(slot,tick>>1));heat=.44+.54*heat;}   // stays hot until it lands
    else if(!comet && heat<.32)flick*=.45+1.55*step(.52,hash(float2(slot,tick>>1))); // dying sparks crackle
@@ -2546,7 +2737,14 @@ void settlePlayerGore(State p){
    collideArena(p,before);pool[id]=p;return;
   }
   bool tinySpark=hotSpark && p.color.x>8.5;   // light flecks: livelier bounce, skitter further
-  if(hotSpark)p.vel.xy*=exp(-dt*(p.color.x>2.5 && !tinySpark?.6:1.6)); // air drag; heavy burning fragments carry further
+  if(hotSpark){
+   // Quadratic drag trims the fastest chips. Dense fragments retain
+   // momentum, lighter sparks lose more heat and speed on each rebound.
+   float massDrag=tinySpark?.013:p.color.x>2.5?.004:.008;
+   p.vel.xyz/=1.+dt*massDrag*length(p.vel.xyz);
+   p.vel.xy*=exp(-dt*(tinySpark?.96:.57));
+   if(p.pos.z<0 && p.vel.z<-12.)p.misc.z*=tinySpark?.67:.81;
+  } // air drag; heavy burning fragments carry further
   p.vel.z-=180*dt;if(p.pos.z<0){p.pos.z=0;p.vel.z=-p.vel.z*(tinySpark?.58:hotSpark?.45:.28);p.vel.xy*=tinySpark?.8:hotSpark?.7:.6;
   if(kind==1||abs(p.vel.z)<3)p.vel.xyz=0;}}
  collideArena(p,before);
@@ -3152,6 +3350,25 @@ bool smokeSolid(float2 p){
  f.xy+=dt*(float2(sin(p.y*.095+phase)*14.,cos(p.x*.088-phase)*10.)*saturate(f.z*2.5)+float2(0,-24.*f.w-6.*saturate(f.z)));
  for(uint j=0;j<flowCount;j++){
   float4 e=flowEvents[j*2],v=flowEvents[j*2+1];float2 delta=p-e.xy;
+  if(v.x==4){
+   // A blast leaves a rising hot core and a cooler rolling collar.
+   float d2=dot(delta,delta);
+   if(d2<900.){
+    // Break the circular fog disk into two rising counter-rotating
+    // eddies. A cooler gap between them clears the point of impact.
+    float2 q=delta/float2(9.,7.);
+    float plume=exp(-dot(q,q))*(.58+.42*noise(p*.23+e.xy));
+    float side=delta.x<0?-1.:1.;
+    float2 arm=delta-float2(6.*side,-3.);
+    float swirl=exp(-dot(arm,arm)*.023);
+    f.xy+=float2(-arm.y,arm.x)*side*swirl*5.5;
+    float collar=swirl*(.4+.6*noise(p*.28));
+    f.xy+=delta*(plume*5.)-float2(0,32.*plume);
+    f.z=min(1.05,f.z+.22*plume+.31*collar);
+    f.w=min(1.,f.w+plume*.53);
+   }
+   continue;
+  }
   if(v.x==10){
    // Living gun muzzle jet: twin-vortex roll-up strictly forward of the barrel tip.
    float2 axis=dot(e.zw,e.zw)>.0001?normalize(e.zw):float2(1,0);

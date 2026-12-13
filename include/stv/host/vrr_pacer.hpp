@@ -190,9 +190,14 @@ public:
         // Non-integer VRR rate (e.g., 75-112 Hz VRR in Unlocked mode).
         const std::uint64_t target_ticks = std::uint64_t(std::llround(plan_.target_period_s * double(freq_)));
         std::uint64_t target = next_flip_qpc_;
-        if (!target || now_qpc > target + target_ticks * 4) {
-            target = now_qpc + std::uint64_t(std::llround(plan_.lead_seconds * double(freq_)));
-        }
+        // A poll and the subsequent draw must see the same first deadline.
+        // Recomputing now + 4 ms forever misses the 3.5 ms pre-render window.
+        if (!target || now_qpc > target + target_ticks * 4)
+            target = frame_epoch_qpc_ + std::uint64_t(std::llround(plan_.lead_seconds * double(freq_)));
+        // A late game tick may have replaced the page for a pending flip.
+        // Keep the original cadence and skip slots belonging to the old page.
+        if (target_ticks && target < frame_epoch_qpc_)
+            target += ((frame_epoch_qpc_ - target + target_ticks - 1) / target_ticks) * target_ticks;
         if (target >= sim_deadline_qpc) return false;
         out_flip_qpc = target;
         const double rem_s = double(sim_deadline_qpc - target) / double(freq_);

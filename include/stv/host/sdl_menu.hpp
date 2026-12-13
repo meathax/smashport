@@ -1162,7 +1162,7 @@ inline void sdl_render_menu(SDL_Renderer* renderer, int out_w, int out_h,
     const SDL_FRect full{0.0f, 0.0f, float(out_w), float(out_h)};
     SDL_RenderFillRect(renderer, &full);
 
-    const float scale = std::max(1.0f, std::floor(std::min(out_w / 480.0f, out_h / 320.0f)));
+    const float scale = std::min(out_w / 448.0f, out_h / 270.0f);
     const float glyph_w = 8.0f * scale;
     const float line_h = 14.0f * scale;
     const float panel_w = std::min(float(out_w) - 24.0f, 52.0f * glyph_w);
@@ -1182,24 +1182,27 @@ inline void sdl_render_menu(SDL_Renderer* renderer, int out_w, int out_h,
     const float px = std::floor((out_w - panel_w) * 0.5f);
     const float py = std::floor((out_h - panel_h) * 0.5f);
 
-    // Outer neon-cyan border + dark broadcast-booth fill.
-    SDL_SetRenderDrawColor(renderer, 14, 18, 34, 245);
-    const SDL_FRect box{px, py, panel_w, panel_h};
-    SDL_RenderFillRect(renderer, &box);
-    SDL_SetRenderDrawColor(renderer, 0, 220, 255, 255);
-    SDL_RenderRect(renderer, &box);
-    const SDL_FRect inner{px + 2.0f, py + 2.0f, panel_w - 4.0f, panel_h - 4.0f};
-    SDL_SetRenderDrawColor(renderer, 255, 60, 180, 200);
-    SDL_RenderRect(renderer, &inner);
-
-    // Title bar.
+    const SDL_Color steel{84,159,158,255}, dark{9,21,30,255}, red{127,26,28,255};
+    const SDL_Color gold{255,212,78,255}, white{236,240,232,255}, ink{4,8,12,255};
+    auto fill = [&](float x, float y, float w, float h, SDL_Color c) {
+        SDL_SetRenderDrawColor(renderer,c.r,c.g,c.b,c.a);
+        const SDL_FRect rect{x,y,w,h};
+        SDL_RenderFillRect(renderer,&rect);
+    };
+    fill(px+3*scale,py+3*scale,panel_w,panel_h,ink);
+    fill(px,py,panel_w,panel_h,steel);
+    fill(px+scale,py+scale,panel_w-2*scale,panel_h-2*scale,dark);
+    fill(px+scale,py+scale,panel_w-2*scale,header_h-4*scale,red);
+    fill(px+scale,py+header_h-3*scale,panel_w-2*scale,scale,gold);
+    const int chase = int((SDL_GetTicks()/110)%3);
+    for (int i = 0; (i*7+7)*scale < panel_w; ++i) {
+        for (int band = 0; band < 2; ++band)
+            fill(px+(i*7+4)*scale,py+(3+19*band)*scale,2*scale,2*scale,
+                 (i+band+chase)%3 == 0 ? SDL_Color{255,250,220,255} : SDL_Color{200,110,30,255});
+    }
     const std::string title = menu.title();
     const float title_x = px + std::max(10.0f * scale, (panel_w - title.size() * glyph_w) * 0.5f);
-    sdl_draw_text(renderer, title_x, py + 10.0f * scale, scale, title, {255, 224, 64, 255});
-
-    SDL_SetRenderDrawColor(renderer, 0, 220, 255, 160);
-    const SDL_FRect sep{px + 10.0f * scale, py + header_h - 4.0f * scale, panel_w - 20.0f * scale, std::max(1.0f, scale)};
-    SDL_RenderFillRect(renderer, &sep);
+    sdl_draw_text(renderer, title_x, py + 10.0f * scale, scale, title, gold);
 
     // Menu rows.
     const float row_x = px + 14.0f * scale;
@@ -1207,21 +1210,23 @@ inline void sdl_render_menu(SDL_Renderer* renderer, int out_w, int out_h,
     for (int i = 0; i < visible; ++i) {
         const auto& row = all_rows[std::size_t(start + i)];
         const float ry = py + header_h + 4.0f * scale + i * line_h;
+        const float left = px+8*scale, width = panel_w-16*scale;
+        fill(left,ry-2*scale,width,line_h-2*scale,row.selected ? red : SDL_Color{18,34,46,255});
         if (row.selected) {
-            SDL_SetRenderDrawColor(renderer, row.capturing ? 170 : 28, row.capturing ? 40 : 72, row.capturing ? 90 : 120, 235);
-            const SDL_FRect hi{px + 8.0f * scale, ry - 2.0f * scale, panel_w - 16.0f * scale, line_h - 2.0f * scale};
-            SDL_RenderFillRect(renderer, &hi);
+            fill(left,ry-2*scale,3*scale,line_h-2*scale,gold);
+            fill(left,ry-2*scale,width,scale,gold);
+            fill(left,ry+9*scale,width,scale,gold);
         }
-        const SDL_Color label_col = row.selected ? SDL_Color{255, 255, 255, 255} : SDL_Color{190, 210, 230, 255};
-        const SDL_Color val_col = row.capturing ? SDL_Color{255, 224, 64, 255}
-                                : row.selected  ? SDL_Color{0, 235, 255, 255}
-                                                : SDL_Color{140, 175, 200, 255};
+        const SDL_Color label_col = row.selected ? gold : white;
+        const SDL_Color val_col = row.capturing ? gold : row.selected ? white : SDL_Color{106,204,221,255};
         const std::string prefix = row.selected ? "> " : "  ";
-        sdl_draw_text(renderer, row_x, ry, scale, prefix + row.label, label_col);
-        if (!row.value.empty()) {
-            const float vx = std::max(row_x + 22.0f * glyph_w, val_right - row.value.size() * glyph_w);
-            sdl_draw_text(renderer, vx, ry, scale, row.value, val_col);
-        }
+        const auto label = prefix + row.label;
+        const float chars = float(label.size() + (row.value.empty() ? 0 : 2 + row.value.size()));
+        const float size = std::min(scale, (val_right-row_x)/(8*chars));
+        const float baseline = ry + 4*(scale-size);
+        sdl_draw_text(renderer, row_x, baseline, size, label, label_col);
+        if (!row.value.empty())
+            sdl_draw_text(renderer, val_right - row.value.size()*8*size, baseline, size, row.value, val_col);
     }
 
     // Scroll indicator when list exceeds visible rows.
@@ -1230,13 +1235,15 @@ inline void sdl_render_menu(SDL_Renderer* renderer, int out_w, int out_h,
         if (start > 0) scroll_hint += "^ ";
         scroll_hint += std::to_string(start + 1) + "-" + std::to_string(start + visible) + "/" + std::to_string(total);
         if (start + visible < total) scroll_hint += " V";
-        const float sx = val_right - scroll_hint.size() * glyph_w;
-        sdl_draw_text(renderer, sx, py + header_h - 14.0f * scale, scale * 0.75f, scroll_hint, {150, 190, 210, 255});
+        const float sx = val_right - scroll_hint.size() * glyph_w * 0.75f;
+        sdl_draw_text(renderer, sx, py + 11.0f * scale, scale * 0.75f, scroll_hint, {150, 190, 210, 255});
     }
 
     // Status line + controls hint at bottom of panel.
     const float footer_y = py + panel_h - footer_h + 4.0f * scale;
-    const float small = std::max(1.0f, scale * 0.75f);
+    fill(px+scale,footer_y-6*scale,panel_w-2*scale,footer_h,ink);
+    fill(px+scale,footer_y-6*scale,panel_w-2*scale,scale,gold);
+    const float small = scale * 0.75f;
     std::string status = menu.status();
     if (status.empty()) {
         status = (menu.steam_deck() ? "STEAM DECK | " : "") + std::string("CONFIG: ") + (data_dir / "keys.cfg").string();
@@ -1245,7 +1252,7 @@ inline void sdl_render_menu(SDL_Renderer* renderer, int out_w, int out_h,
     if (status.size() > max_chars) {
         status = "..." + status.substr(status.size() - (max_chars - 3));
     }
-    sdl_draw_text(renderer, row_x, footer_y, small, status, {120, 240, 180, 255});
+    sdl_draw_text(renderer, row_x, footer_y, small, status, {106,204,221,255});
 
     const char* hint = menu.capturing_key()
         ? "PRESS ANY KEY TO BIND   ESC: CANCEL"
@@ -1254,7 +1261,8 @@ inline void sdl_render_menu(SDL_Renderer* renderer, int out_w, int out_h,
         : menu.steam_deck()
         ? "DPAD/LS: MOVE  L/R: CHANGE  A: SELECT  B: BACK"
         : "UP/DN: MOVE  LT/RT: CHANGE  ENTER/A: OK  ESC/B: BACK";
-    sdl_draw_text(renderer, row_x, footer_y + 14.0f * scale, small, hint, {180, 195, 220, 255});
+    const float hint_scale = std::min(small, (val_right-row_x)/(8.0f*std::string_view(hint).size()));
+    sdl_draw_text(renderer, row_x, footer_y + 14.0f * scale, hint_scale, hint, white);
 }
 #endif
 

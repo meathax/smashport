@@ -94,7 +94,7 @@ float3 hdrSpriteTap(int2 p,uint tag,int2 fallback){
 }
 float3 sampleSpriteLayer(float2 uv,uint tag,int2 fallback){
  if(mode==0||mode==4||mode>=5){
-  if(panActive>.5 && (dw>sw || dh>sh)){int2 a,b;float2 f=sharpFilter(uv,a,b);
+  if((panActive>.5 || any(abs(motionVector[tag*2].xy)>0)) && (dw>sw || dh>sh)){int2 a,b;float2 f=sharpFilter(uv,a,b);
    return lerp(lerp(spriteTap(a,tag,fallback),spriteTap(int2(b.x,a.y),tag,fallback),f.x),
                lerp(spriteTap(int2(a.x,b.y),tag,fallback),spriteTap(b,tag,fallback),f.x),f.y);}
   return pixelOf(image,fallback);
@@ -108,7 +108,7 @@ float3 sampleSpriteLayer(float2 uv,uint tag,int2 fallback){
 }
 float3 sampleHdrSpriteLayer(float2 uv,uint tag,int2 fallback){
  if(mode==0||mode==4||mode>=5){
-  if(panActive>.5 && (dw>sw || dh>sh)){int2 a,b;float2 f=sharpFilter(uv,a,b);
+  if((panActive>.5 || any(abs(motionVector[tag*2].xy)>0)) && (dw>sw || dh>sh)){int2 a,b;float2 f=sharpFilter(uv,a,b);
    return lerp(lerp(hdrSpriteTap(a,tag,fallback),hdrSpriteTap(int2(b.x,a.y),tag,fallback),f.x),
                lerp(hdrSpriteTap(int2(a.x,b.y),tag,fallback),hdrSpriteTap(b,tag,fallback),f.x),f.y);}
   return hdrPixelOf(hdrImage,fallback);
@@ -209,7 +209,7 @@ float dNoise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
 float dFbm(float2 p){float a=.5,s=0;[unroll]for(int i=0;i<4;i++){s+=a*dNoise(p);p=p*2.07+float2(17.1,9.3);a*=.48;}return s/.92;}
 float3 hiresFire(float3 rgb,float2 uv,bool sprite,bool linearHdr){
  float2 xy=uv*float2(sw,sh);int2 c=int2(floor(xy));
- float H=0,wsum=0;float3 col=0;bool own=false;
+ float H=0,wsum=0;float3 col=0;float2 heatSlope=0;bool own=false;
  [unroll]for(int j=-1;j<=1;j++)[unroll]for(int i=-1;i<=1;i++){
   int2 q=clamp(c+int2(i,j),int2(0,0),int2(sw-1,sh-1));
   float h;float3 tapCol;
@@ -223,22 +223,27 @@ float3 hiresFire(float3 rgb,float2 uv,bool sprite,bool linearHdr){
   if(h<=0.004)continue;
   own=own||(i==0&&j==0);
   float w=saturate(1-length(xy-(float2(q)+.5))/1.75);w=w*w*(3-2*w);
-  H=max(H,h*w);col+=tapCol*h*w;wsum+=h*w;
+  H=max(H,h*w);col+=tapCol*h*w;wsum+=h*w;heatSlope+=float2(i,j)*h*w;
  }
  if(wsum<=0)return rgb;
- if(sprite && !own)return rgb;
+ if(sprite || !own)return rgb;
  col/=wsum;
  float time=padding2;
+ // Follow the temperature gradient of the simulation instead of
+ // scrolling a uniform detail texture up the screen.
  float2 q=xy*.75;
+ float2 drift=float2(dFbm(xy*.19+float2(0,time*.035)),dFbm(xy*.19+float2(7,time*.047)))-.5;
+ q+=drift*(.5+.8*H)+heatSlope/max(.25,wsum)*.62;
  float2 warp=float2(dFbm(q*.45+float2(0,time*.04)),dFbm(q*.45+float2(5.2,1.3+time*.035)))-.5;
  float n=smoothstep(.2,.85,dFbm(q+warp*1.8+float2(0,time*.12)));
  float ridge=1-abs(2*dFbm(q*1.7+warp*2.5+float2(0,time*.21))-1);ridge*=ridge;ridge*=ridge;
- float alpha=smoothstep(.08,.42,H+(n-.5)*.34);
+ float alpha=smoothstep(.08,.42,H+(n-.5)*.34)*smoothstep(.02,.20,H);
  float lum=dot(col,float3(.299,.587,.114));
  if(linearHdr){
   // Preserve rich saturated orange-gold HDR chroma while sculpting crisp 4K flame tongues & incandescent cores.
   float hot=saturate(lum*1.15-.60);
-  float3 fire=col*(1.+(n-.46)*lerp(.52,.88,saturate(lum*1.2))*(1.-hot*.52));
+  float3 fire=col*(1.+(n-.50)*lerp(.62,1.08,saturate(lum*1.2))*(1.-hot*.36));
+  fire*=lerp(float3(.76,.56,.42),float3(1,1,1),smoothstep(.21,.57,n));
   fire=lerp(fire,col*float3(1.04,.52,.16),saturate(.54-n)*hot*.78);
   fire+=col*float3(1.08,1.22,.82)*ridge*H*.38*saturate(lum*1.7-.25);
   float3 goldCore=lerp(col,float3(1.,.90,.58)*max(lum,1.25),.52);

@@ -157,6 +157,25 @@ inline ArcadeTitleLayout arcade_title_layout(int client_width, int client_height
 }
 
 // Main-menu entries: label, icon and the one-line pitch shown for the selected entry.
+// Shared by the title, Options, setup and secondary boards. Keep the centre clear for text.
+template<class Fill>
+inline void board_marquee(Fill& fill, int x, int y, int w, int head, int u, unsigned long long ms) {
+    fill(x + u, y + u, x + w - u, y + head, RGB(127, 26, 28));
+    fill(x + u, y + head, x + w - u, y + head + u, RGB(255, 212, 78));
+    const int bulb = std::max(1, head / 11);
+    const int count = std::max(1, (w - 4 * u) / (3 * bulb));
+    const int start = x + (w - (3 * count - 2) * bulb) / 2;
+    for (int i = 0; i < count; ++i) {
+        const int bx = start + 3 * bulb * i;
+        auto lamp = [&](int top, int phase) {
+            fill(bx, top, bx + bulb, top + bulb, (i + phase + ms / 110) % 3 == 0
+                 ? RGB(255, 250, 220) : RGB(200, 110, 30));
+        };
+        lamp(y + u + bulb / 2, 0);
+        lamp(y + head - bulb - bulb / 2, 1);
+    }
+}
+
 struct MainMenuEntry { const char* label; BoardIcon icon; const char* pitch; };
 // Selection 0 is the game-mode card; rows 1..kMainMenuRows are the entries below.
 // QUICK JOIN is greyed and skipped while no joinable public game is detected.
@@ -185,7 +204,6 @@ inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int
     };
     const COLORREF steel = RGB(84, 159, 158), red = RGB(127, 26, 28), hot = RGB(170, 36, 34), gold = RGB(255, 212, 78);
     const COLORREF white = RGB(221, 235, 233), ink = RGB(4, 8, 12), cyan = RGB(106, 204, 221);
-    const COLORREF bulb_on = RGB(255, 250, 220), bulb_off = RGB(200, 110, 30);
     const int unit = std::max(1, h / 200);
     fill(x, y, x + w, y + h, paper);
     fill(x, y, x + w, y + unit, steel); fill(x, y + h - unit, x + w, y + h, steel);
@@ -195,13 +213,7 @@ inline void main_menu_body(HDC dc, const ArcadeMenuFont& font, int x, int y, int
     const bool marquee = title && *title;
     const int pad = w / 16, head = marquee ? h * 13 / 100 : 0;
     if (marquee) {
-        fill(x + unit, y + unit, x + w - unit, y + head, red);
-        fill(x + unit, y + head, x + w - unit, y + head + unit, gold);
-        const int bulb = std::max(2, head / 11), step = bulb * 3, chase = int(ms / 110);
-        for (int i = 0, bx = x + 2 * unit + bulb; bx < x + w - 2 * unit - bulb; ++i, bx += step) {
-            fill(bx, y + unit + bulb / 2, bx + bulb, y + unit + bulb / 2 + bulb, (i + chase) % 3 == 0 ? bulb_on : bulb_off);
-            fill(bx, y + head - bulb - bulb / 2, bx + bulb, y + head - bulb / 2, (i + chase + 1) % 3 == 0 ? bulb_on : bulb_off);
-        }
+        board_marquee(fill, x, y, w, head, unit, ms);
         font.draw(dc, {x + pad, y + head * 3 / 10, x + w - pad, y + head * 7 / 10}, title, true, gold, red, DT_CENTER);
     }
     const bool blink = (ms / 450) & 1;
@@ -429,12 +441,11 @@ inline void arcade_online_badge(HDC dc,int cw,int ch,const ArcadeMenuFont& font,
 // selection.
 struct SetupChoice { const char* label; const char* detail; COLORREF colour; };
 inline void arcade_setup_panel(HDC dc, int cw, int ch, const ArcadeMenuFont& font, const char* title, const char* caption,
-                               const SetupChoice* choices, int count, int selected) {
+                               const SetupChoice* choices, int count, int selected, unsigned long long ms = 0) {
     auto fill = [&](int l, int t, int r, int b, COLORREF c) {
         if (r <= l || b <= t) return;
         RECT box{l, t, r, b}; SetDCBrushColor(dc, c); FillRect(dc, &box, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     };
-    auto shade = [](COLORREF c, int pct) { return RGB(GetRValue(c) * pct / 100, GetGValue(c) * pct / 100, GetBValue(c) * pct / 100); };
     const COLORREF steel = RGB(84, 159, 158), red = RGB(127, 26, 28), gold = RGB(255, 212, 78);
     const COLORREF white = RGB(221, 235, 233), ink = RGB(4, 8, 12), cyan = RGB(106, 204, 221), paper = RGB(9, 21, 30);
     count = std::clamp(count, 1, 4);
@@ -448,15 +459,14 @@ inline void arcade_setup_panel(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
     fill(x + 4 * unit, y + 4 * unit, x + w + 4 * unit, y + h + 4 * unit, RGB(2, 4, 6));
     fill(x, y, x + w, y + h, steel);
     fill(x + unit, y + unit, x + w - unit, y + h - unit, paper);
-    fill(x + unit, y + unit, x + w - unit, y + head, red);
-    fill(x + unit, y + head, x + w - unit, y + head + unit, gold);
+    board_marquee(fill, x, y, w, head, unit, ms);
     font.draw(dc, {x + pad, y + head * 26 / 100, x + w - pad, y + head * 78 / 100}, title, true, gold, red, DT_CENTER);
     if (cap) font.draw(dc, {x + pad, y + head + cap * 30 / 100, x + w - pad, y + head + cap}, caption, false, cyan, paper, DT_CENTER);
     int t = y + head + cap + gap;
     for (int i = 0; i < count; ++i, t += plate_h + gap) {
         const bool on = i == selected;
         const COLORREF colour = choices[i].colour;
-        const COLORREF face = on ? shade(colour, 46) : RGB(13, 28, 38);
+        const COLORREF face = on ? red : RGB(13, 28, 38);
         const int l = x + pad, r = x + w - pad;
         fill(l, t, r, t + plate_h, on ? gold : RGB(40, 74, 78));
         fill(l + unit, t + unit, r - unit, t + plate_h - unit, face);
@@ -478,9 +488,9 @@ inline void arcade_setup_panel(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
 // The three Widescreen difficulties as the PLAY setup shows them (numbers: stv/gsp/difficulty.hpp).
 inline constexpr SetupChoice kDifficultyChoices[3] = {
     {"NORMAL", "THE WIDESCREEN GAME - ALREADY A HARD FIGHT", RGB(34, 150, 72)},
-    {"HARD", "ENEMIES X1.5, FASTER AND TOUGHER - LIVES ARE RARE - BONUSES X1.5", RGB(236, 150, 24)},
+    {"HARD", "1.5X ENEMIES AND BONUSES - FASTER, TOUGHER FOES - RARE LIVES", RGB(236, 150, 24)},
     {"INSANE", "ENEMIES X2, RAZOR STORMS, DOUBLE BOSS ARMOUR - BONUSES X2.5", RGB(206, 22, 40)}};
 inline constexpr SetupChoice kCompanionChoices[2] = {
     {"GO IN ALONE", "NO AI COMPANIONS", RGB(84, 159, 158)},
-    {"BRING COMPANIONS", "UP TO 4 AI BODYGUARDS - MORE ENEMIES, A SMALLER SHARE OF THE SCORE", RGB(56, 224, 255)}};
+    {"BRING COMPANIONS", "UP TO 4 GUARDS - MORE ENEMIES, SMALLER SCORE SHARE", RGB(56, 224, 255)}};
 }

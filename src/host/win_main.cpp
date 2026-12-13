@@ -2471,7 +2471,11 @@ bool claim_presentation_slot() {
     // this thread woke: wake-up and a preceding game tick move the latter.
     const double frequency = double(g_sim_clock->frequency());
     const double nominal = frequency / display_refresh_hz(g_wnd);
-    if (g_present_raw) {
+    // DXGI tearing has no fixed refresh slots. Guessing a refresh here can
+    // repeat a phase or run a game tick early when the GPU outruns the panel.
+    if (g_present_raw || (g_resident_ready && g_resident_effects.present_tearing())) {
+        g_present_clock.reset();
+        g_slot_pending = false;
         g_slot_time = now;
     } else if (!g_slot_pending || now - g_slot_sampled > u64(nominal * 4.0)) {
         g_slot_time = g_present_clock.sample(now, nominal);
@@ -4148,11 +4152,11 @@ void leaderboard_after_frame() {
     for (const auto& score : fresh) {
         // The entry's player is the one whose last score it is; that player's kills, deaths and character.
         const auto stats = g_run_kills.stats_for_score(score.score);
-        const int player = stats ? stats->player : 0;
-        const int kills = int(std::min<std::uint32_t>(stats ? stats->kills : g_run_kills.kills(0), 9'999'999u));
-        int deaths = int(std::min<std::uint32_t>(stats ? stats->deaths : g_run_kills.deaths(0), 99'999u));
-        if (g_enhanced) deaths = stv::host::leaderboard_pack_deaths(deaths, g_companion_run.difficulty, g_companion_run.count);
-        g_lb_client.submit(stv::host::kLeaderboardBoards[board], score.name, score.score, proof, kills, player_character(player),
+        const int character = stats ? player_character(stats->player) : -1;
+        const int kills = stats ? int(std::min<std::uint32_t>(stats->kills, 9'999'999u)) : -1;
+        int deaths = stats ? int(std::min<std::uint32_t>(stats->deaths, 99'999u)) : -1;
+        if (stats && g_enhanced) deaths = stv::host::leaderboard_pack_deaths(deaths, g_companion_run.difficulty, g_companion_run.count);
+        g_lb_client.submit(stv::host::kLeaderboardBoards[board], score.name, score.score, proof, kills, character,
                            stv::host::adjustment_text(g_m.cmos), deaths);
     }
 }
@@ -4211,7 +4215,7 @@ void request_leaderboard_replay(const rl::lb::Row& row) {
     if (g_lbr.active() || g_lbr_wanted) return;
     if (!row.replay_id) {
         if (g_global_lb.archived_replay(row.rank)) {
-            replay_note("REPLAY NEEDS OLDER RULESET");
+            replay_note("NEEDS " + stv::host::leaderboard_version_text(row.version));
             return;
         }
         replay_note(row.character < 0 ? "NO REPLAY - RUN FROM AN EARLIER VERSION" : "NO REPLAY STORED FOR THIS RUN");
@@ -4442,7 +4446,7 @@ void begin_leaderboard_replay(const std::vector<std::uint8_t>& bytes) {
         replay_note("REPLAY DAMAGED - CANNOT PLAY");
         return;
     }
-    if (d.version < 2 || d.wide != h::leaderboard_board_wide(g_lbr_board) || (d.wide && d.ruleset != h::kWidescreenRuleset) ||
+    if (!h::can_watch_replay(d, h::leaderboard_board_wide(g_lbr_board)) ||
         d.boot_cmos.size() != g_m.cmos.size()) {
         replay_note("REPLAY FROM ANOTHER VERSION - CANNOT PLAY");
         return;
@@ -5979,7 +5983,7 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::Announcer: return "ULTRA KILL! HE'S ON FIRE! / HOW OFTEN THE SHOW SHOUTS";
     case I::RoomClearShow: return "MARQUEE BANNER, ROOM STATS AND CONFETTI CANNONS";
     case I::ItemNames: return "NAMES EVERY WEAPON, POWER-UP AND PRIZE YOU PICK UP";
-    case I::VisualPreset: return "{LR} LOW, MEDIUM, HIGH OR ULTRA (EVERYTHING ON, MAXED)";
+    case I::VisualPreset: return "{LR} LOW / MEDIUM / HIGH / ULTRA / ULTRA+ STUDIO LIGHTING";
     case I::OutfitP1: case I::OutfitP2: return "{LR} CHANGE SUIT";
     case I::Character: return "PICK EACH PLAYER'S CONTESTANT AND STYLE";
     case I::PrizeBursts: return "CASH AND SPARKLES BURST FROM COLLECTED PRIZES";
@@ -6092,7 +6096,7 @@ bool build_board_view(stv::host::BoardView& v) {
     const P page = g_pc_menu.page();
     v = {};
     v.title = g_pc_menu.title();
-    v.crumb = page == P::Main ? "" : page == P::Options ? (g_pc_menu.in_game() ? "PAUSE" : "MAIN MENU") : "OPTIONS";
+    v.crumb = page == P::Main ? "" : (page == P::Options || page == P::Multiplayer) ? (g_pc_menu.in_game() ? "PAUSE" : "MAIN MENU") : "OPTIONS";
     static constexpr stv::host::BoardIcon kPageIcon[] = {
         stv::host::BoardIcon::Play, stv::host::BoardIcon::Monitor, stv::host::BoardIcon::Speaker, stv::host::BoardIcon::Pad,
         stv::host::BoardIcon::People, stv::host::BoardIcon::Spark, stv::host::BoardIcon::Gear, stv::host::BoardIcon::Antenna,
@@ -6489,9 +6493,15 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         bool browser_lines = false;
         static stv::host::BoardView board_view;   // the options pages as a game-show board
         bool board_ready = false;
+        stv::host::MenuDialog dialog;
+        using D = stv::host::MenuDialog::Kind;
+        const auto board_ms = g_settings.reduce_flashing ? 0ull : GetTickCount64();
         int footer_lines = 0;
         if (g_connecting) {
             lines={"SMASH T.V.", "[ CONNECTING CONTESTANTS ]", g_status, "{B} CANCEL"};
+            dialog.title = "CONNECTING CONTESTANTS";
+            dialog.add(D::Note, g_status.empty() ? "WAITING FOR THE OTHER PLAYER..." : g_status);
+            dialog.footer = lines.back();
         } else if (g_confirm == ConfirmAction::Unranked) {   // START with non-factory Service settings
             const auto changed = stv::host::non_default_adjustments(g_m.cmos);
             lines.push_back("! UNRANKED GAME !");
@@ -6536,15 +6546,19 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             lines.push_back("{UD} MOVE   {A} SELECT");
         } else if (g_room_scores_open) {
             lines.push_back(g_enhanced ? "ROOM HIGH SCORES  /  WIDESCREEN" : "ROOM HIGH SCORES  /  ARCADE");
+            dialog.title = lines.front();
             for (const auto& row : room_scores()) {
                 char text[64]{};
                 std::snprintf(text,sizeof text,"%02X%02X%02X%02X     %c%c%c",row[0],row[1],row[2],row[3],
                     row[4]>=32 && row[4]<127 ? row[4] : ' ', row[5]>=32 && row[5]<127 ? row[5] : ' ',
                     row[6]>=32 && row[6]<127 ? row[6] : ' ');
                 lines.push_back(text);
+                dialog.add(D::Score, lines.back().substr(lines.back().size() - 3), lines.back().substr(0, 8));
             }
             if (lines.size()==1) lines.push_back("No shared scores recorded yet.");
+            if (dialog.rows.empty()) dialog.add(D::Note, lines.back());
             lines.push_back("{B} BACK");
+            dialog.footer = lines.back();
         } else if (g_pad_controls) {
             lines.push_back("PAD CONTROLS - PLAYER " + std::to_string(g_pad_player + 1));
             lines.push_back(g_pad_capture ? "PRESS THIS PLAYER'S BUTTON   {RB} CLEAR   {START:ESC} CANCEL"
@@ -6552,8 +6566,21 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             lines.push_back("Left stick moves, right stick fires; binding a stick direction replaces");
             lines.push_back("that stick's analog role. A duplicate binding swaps actions.");
             lines.push_back("");
+            board_view = {};
+            board_view.title = lines.front();
+            board_view.crumb = "CONTROLS";
+            board_view.icon = stv::host::BoardIcon::Pad;
+            board_view.help = g_pad_capture ? "PRESS A BUTTON ON THIS PLAYER'S PAD" :
+                "LEFT STICK MOVES. RIGHT STICK FIRES. BINDING A DIRECTION REPLACES THAT STICK'S ANALOG ROLE. DUPLICATES SWAP.";
+            board_view.footer = lines[1];
+            board_ready = true;
             for (int i = 0; i < 10; ++i) {
                 const int action = pad_action_for(g_pad_player, i);
+                stv::host::BoardRow binding;
+                binding.label = kActionNames[action];
+                binding.selected = i == g_pad_selection;
+                binding.value = binding.selected && g_pad_capture ? "PRESS BUTTON" : pad_button_name(g_pad_bindings.buttons[action]);
+                board_view.rows.push_back(std::move(binding));
                 lines.push_back(std::string(i == g_pad_selection ? "> " : "  ") + kActionNames[action] + ": " +
                                 pad_button_name(g_pad_bindings.buttons[action]));
             }
@@ -6561,9 +6588,22 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         } else if (g_remap >= 0) {
             lines.push_back("CONTROLS  (Esc keeps the current key, Backspace restores defaults)");
             lines.push_back("");
-            for (int i = 0; i < ACTION_COUNT; ++i)
+            board_view = {};
+            board_view.title = "KEYBOARD CONTROLS";
+            board_view.crumb = "CONTROLS";
+            board_view.icon = stv::host::BoardIcon::Joystick;
+            board_view.help = "PRESS A KEY FOR THIS ACTION.  " + std::to_string(g_remap + 1) + " OF " + std::to_string(ACTION_COUNT);
+            board_view.footer = "ESC  KEEP CURRENT KEY     BACKSPACE  RESTORE DEFAULTS";
+            board_ready = true;
+            for (int i = 0; i < ACTION_COUNT; ++i) {
+                stv::host::BoardRow binding;
+                binding.label = kActionNames[i];
+                binding.value = key_name(g_keys[i]);
+                binding.selected = i == g_remap;
+                board_view.rows.push_back(std::move(binding));
                 lines.push_back(std::string(i == g_remap ? "> " : "  ") + kActionNames[i] + ":  " + key_name(g_keys[i]) +
                                 (i == g_remap ? "   <- press a key" : ""));
+            }
         } else if (g_name_edit) {
             lines.push_back("PLAYER NAME");
             lines.push_back(g_name_draft + (g_name_draft.size() < 10 ? "_" : ""));
@@ -6571,6 +6611,12 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             lines.push_back("Type a name, or use the controller:");
             lines.push_back("{LR} POSITION   {UD} CHANGE LETTER");
             lines.push_back("{A} SAVE   {B} CANCEL   {X:BKSP} DELETE");
+            dialog.title = lines.front();
+            auto name = lines[1];
+            if (g_name_cursor < name.size()) name.replace(g_name_cursor, 1, "[" + name.substr(g_name_cursor, 1) + "]");
+            dialog.add(D::Field, name);
+            dialog.add(D::Note, "TYPE OR USE  {LR} POSITION   {UD} LETTER");
+            dialog.footer = lines.back();
         } else if (g_password_prompt != PasswordPrompt::None) {
             lines.push_back(g_password_prompt==PasswordPrompt::Host ? "HOST PUBLIC GAME" : "LOCKED GAME");
             lines.push_back(g_password_prompt==PasswordPrompt::Host ? "Optional password (leave blank for open play)" : "Enter the room password");
@@ -6580,6 +6626,11 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             lines.push_back("> " + masked);
             lines.push_back("TYPE, OR {UD} LETTER   {LR} POSITION");
             lines.push_back("{A} CONTINUE   {B} BACK");
+            dialog.title = lines.front();
+            dialog.add(D::Note, lines[1]);
+            dialog.add(D::Field, masked);
+            dialog.add(D::Note, lines[3]);
+            dialog.footer = lines.back();
         } else if (g_join_edit) {
             lines.push_back("JOIN BY ADDRESS");
             std::string address;
@@ -6587,6 +6638,11 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             lines.push_back(address + "_");
             lines.push_back("Type host[:port] or paste with Ctrl+V. Enter joins.");
             lines.push_back("Same network? Use Join LAN game.");
+            dialog.title = lines.front();
+            dialog.add(D::Note, "HOSTNAME OR IP ADDRESS WITH OPTIONAL PORT");
+            dialog.add(D::Field, address.size() > 36 ? "..." + address.substr(address.size() - 33) + "_" : lines[1]);
+            dialog.add(D::Note, lines.back());
+            dialog.footer = "CTRL+V  PASTE    ENTER  JOIN    ESC  BACK";
         } else if (!(browser_lines = lobby_menu_lines(lines))) {
             lines.push_back("SMASH T.V.");
             lines.push_back(std::string("[ ") + g_pc_menu.title() + " ]");
@@ -6609,9 +6665,30 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             if (g_pc_menu.selected_item() == stv::host::PcMenuItem::OutfitP2) g_outfit_preview = 1;
             lines.push_back(menu_help(g_pc_menu.selected_item()));
             lines.push_back("{UD} MOVE   {LR} CHANGE   {A} SELECT");
+            if (dialog.rows.empty()) dialog.add(D::Note, lines.back());
             lines.push_back("{B} BACK");
+            dialog.footer = lines.back();
             footer_lines = 3;
             board_ready = build_board_view(board_view);
+        }
+        if (g_confirm != ConfirmAction::None && !g_connecting) {
+            dialog.title = lines.front();
+            for (size_t i = 1; i + 3 < lines.size(); ++i)
+                for (auto& part : stv::host::board_wrap(lines[i], 48)) dialog.add(D::Note, std::move(part));
+            for (size_t i = lines.size() - 3; i + 1 < lines.size(); ++i)
+                dialog.add(lines[i][0] == '>' ? D::Selected : D::Action, lines[i].substr(2));
+            dialog.footer = lines.back();
+        } else if (browser_lines && !g_room_browser) {
+            dialog.title = lines.front();
+            for (size_t i = 1; i < lines.size(); ++i) {
+                const auto& line = lines[i];
+                if (line.empty()) continue;
+                if (line == "{B} LEAVE ROOM") dialog.footer = line;
+                else if (line.starts_with("> ")) dialog.add(D::Selected, line.substr(2));
+                else if (line.starts_with("P1  ") || line.starts_with("P2  "))
+                    dialog.add(D::Member, line.substr(0,2), line.substr(4));
+                else dialog.add(D::Note, line);
+            }
         }
         if (!g_menu_status.empty()) {
             lines.push_back("");
@@ -6621,10 +6698,10 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         if (g_setup == SetupStep::Difficulty && g_confirm == ConfirmAction::None && g_menu_font_ready) {
             stv::host::arcade_setup_panel(dc, cw, ch, g_menu_font, "CHOOSE YOUR DIFFICULTY",
                                           "YOUR LEADERBOARD SCORE SHOWS THE DIFFICULTY YOU PLAYED",
-                                          stv::host::kDifficultyChoices, 3, g_setup_choice);
+                                          stv::host::kDifficultyChoices, 3, g_setup_choice, board_ms);
         } else if (g_setup == SetupStep::AskCompanions && g_confirm == ConfirmAction::None && g_menu_font_ready) {
             stv::host::arcade_setup_panel(dc, cw, ch, g_menu_font, "BRING AI COMPANIONS?", "PLAYER 1 PICKS THE BODYGUARDS",
-                                          stv::host::kCompanionChoices, 2, g_setup_choice);
+                                          stv::host::kCompanionChoices, 2, g_setup_choice, board_ms);
         } else if (g_char_select.is_open() && g_confirm == ConfirmAction::None) {
             g_char_select.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_net.on && g_net.mr ? *g_net.mr : g_m,
                                g_settings.character, g_settings.outfit, GetTickCount64(), &g_settings.character_kills);
@@ -6640,7 +6717,7 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             g_ency.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_net.on && g_net.mr ? *g_net.mr : g_m, GetTickCount64());
         } else if (g_global_lb.is_open() && g_confirm == ConfirmAction::None) {
             g_global_lb.draw(dc, cw, ch, g_menu_font_ready ? &g_menu_font : nullptr, g_lb_client, lb_now());
-        } else if(g_mode_menu && g_confirm == ConfirmAction::None && g_menu_status.empty()) {
+        } else if(g_mode_menu && g_confirm == ConfirmAction::None && !g_connecting) {
             const auto layout=stv::host::arcade_title_layout(cw,ch);
             if(g_menu_font_ready&&live_scene)
             {
@@ -6651,9 +6728,8 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
                 stv::host::arcade_title_controls(dc,cw,ch,g_menu_font,g_mode_selection,g_enhanced,GetTickCount64(),quick_join_ready());
             else
                 stv::host::draw_pc_menu(dc,cw,ch,std::move(lines),nullptr,&layout.controls);
-            if(g_menu_font_ready&&g_settings.update_check&&g_update_check.available()) {
-                // Banner sitting directly above the main menu card, same width,
-                // shown only after a newer release was found.
+            if(g_menu_font_ready&&(!g_menu_status.empty() || (g_settings.update_check&&g_update_check.available()))) {
+                // Keep status and update notices above the main menu card.
                 const RECT menu=live_scene?stv::host::arcade_scene_panel(cw,ch):layout.controls;
                 // Scaled from the client height and kept inside the space above the
                 // (now taller) card so it never clips off the top of the window.
@@ -6669,15 +6745,19 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
                 fill(menu.left,top,menu.right,top+unit,gold);
                 fill(menu.left,top+bh-unit,menu.right,top+bh,gold);
                 RECT box{menu.left+bh/4,top+bh/5,menu.right-bh/4,top+bh-bh/5};
-                g_menu_font.draw(dc,box,"UPDATE AVAILABLE",true,gold,paper,DT_CENTER);
+                g_menu_font.draw(dc,box,g_menu_status.empty() ? "UPDATE AVAILABLE" : g_menu_status,true,gold,paper,DT_CENTER);
             }
         } else {
             stv::host::RoomBoard board;
-            if (browser_lines && g_menu_font_ready && g_confirm == ConfirmAction::None && room_board(board))
-                stv::host::draw_room_board(dc,cw,ch,g_menu_font,board,GetTickCount64());
+            if (!dialog.title.empty() && g_menu_font_ready) {
+                dialog.status = g_menu_status;
+                stv::host::draw_menu_dialog(dc,cw,ch,g_menu_font,dialog,board_ms);
+            } else if (browser_lines && g_menu_font_ready && g_confirm == ConfirmAction::None && room_board(board))
+                stv::host::draw_room_board(dc,cw,ch,g_menu_font,board,board_ms);
             else if (board_ready && g_menu_font_ready && g_confirm == ConfirmAction::None) {
-                board_view.status = g_menu_status;
-                stv::host::draw_options_board(dc,cw,ch,g_menu_font,board_view,GetTickCount64(),draw_crosshair_preview);
+                board_view.status = g_pad_controls && !g_toast.empty() && GetTickCount64() < g_toast_until
+                                  ? g_toast : g_menu_status;
+                stv::host::draw_options_board(dc,cw,ch,g_menu_font,board_view,board_ms,draw_crosshair_preview);
             }
             else stv::host::draw_pc_menu(dc,cw,ch,std::move(lines),g_menu_font_ready?&g_menu_font:nullptr,
                                          nullptr,footer_lines,draw_crosshair_preview);
@@ -7316,7 +7396,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::Sharpen: g_settings.sharpen = (g_settings.sharpen + event.delta + 4) % 4; break;
             case I::VisualPreset: {
                 const int cur = stv::host::detect_visual_preset(g_settings), d = event.delta ? event.delta : 1;
-                stv::host::apply_visual_preset(g_settings, cur < 0 ? (d < 0 ? 3 : 0) : (cur + d + 4) % 4);
+                stv::host::apply_visual_preset(g_settings, cur < 0 ? (d < 0 ? 4 : 0) : (cur + d + 5) % 5);
                 if (g_settings.hardware_rt && !g_resident_effects.prepare_dxr()) {
                     g_settings.hardware_rt = false;
                     g_menu_status = "Hardware ray tracing: " + g_resident_effects.dxr_error();
@@ -7428,7 +7508,7 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
 #endif
             default: break;
             }
-            if (((event.item >= I::EnhanceAll && event.item <= I::ExplosiveDebris) ||
+            if (((event.item >= I::VisualPreset && event.item <= I::ExplosiveDebris) ||
                  event.item==I::RoomCinema || event.item==I::HardwareRT || event.item==I::RtBounce || event.item==I::VolumetricLight ||
                  (event.item >= I::Atmosphere && event.item <= I::CinematicGrade) ||
                  (event.item >= I::PostPrismaticWaves && event.item <= I::PostRoomGrade) ||

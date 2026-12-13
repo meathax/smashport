@@ -26,8 +26,9 @@ struct CameraMotion {
         return (dx != 0.0f || dy != 0.0f) && age <= std::max(frames, 1);
     }
     void observe(const EffectScene& scene) {
-        // Under load the loop can run up to four owed frames before one
-        // present. Keep interpolating that combined scroll instead of snapping.
+        // Repainting the same page must not cancel its in-flight glide.
+        if (active && scene.in_arena && width == scene.width && scene.frame == frame &&
+            scene.camera_x == x && scene.camera_y == y) return;
         const uint64_t gap = scene.frame - frame;
         const int reach = 16 * int(gap <= 4 ? gap : 0);
         const bool moved = active && scene.in_arena && width == scene.width && scene.frame > frame && gap <= 4 &&
@@ -37,12 +38,15 @@ struct CameraMotion {
             // Preserve position continuity across cadence changes (e.g. 2-frame
             // slowdown returning to 1-frame scroll) by carrying any un-glided
             // remainder from the previous step into the new glide.
+            // Catch-up ticks have already elapsed. Interpolate only the last
+            // interval of a combined scroll, just like the newest sprite page.
+            age += int(gap - 1);
             const float rem_x = -offset(dx, 1.0f);
             const float rem_y = -offset(dy, 1.0f);
-            dx = float(scene.camera_x - x) + rem_x;
-            dy = float(scene.camera_y - y) + rem_y;
+            dx = float(scene.camera_x - x) / float(gap) + rem_x;
+            dy = float(scene.camera_y - y) / float(gap) + rem_y;
             const uint64_t since = scene.frame - changed;
-            frames = since >= 1 && since <= 3 ? int(since) : int(gap);
+            frames = gap == 1 && since >= 1 && since <= 3 ? int(since) : 1;
             changed = scene.frame;
             age = 0;
         } else if (active && scene.in_arena && width == scene.width && scene.frame > frame && gap <= 4 &&

@@ -34,6 +34,8 @@ struct PcSettings {
     int post_broadcast_glitch = 1, post_halation_grain = 2, post_room_grade = 2;
     // Native-grid pixel-art graphics mode (default on; retired Options toggle).
     bool test_graphics = true;
+    bool ultra_plus = false;
+    bool native_grid() const { return test_graphics && !(enhance && ultra_plus); }
     // Cosmetic combat feedback. Levels are 0 = off, 1 = low, 2 = medium, 3 = high.
     int combat_feedback = 1;
     int camera_shake = 1, zoom_punch = 1, hit_flash = 0, edge_effects = 0;
@@ -150,13 +152,14 @@ inline void enable_all_visual_effects(PcSettings& settings) {
 }
 
 // Enhancement presets (Options > Enhance > PRESETS): 0 LOW, 1 MEDIUM, 2 HIGH,
-// 3 ULTRA (everything on at its highest level; also the first-run default).
+// 3 ULTRA (first-run default), 4 ULTRA+ (material and studio lighting).
 // Graphics only: GAME-page toggles, video-page picture settings, accessibility,
 // audio and outfits are untouched.
-inline constexpr const char* kVisualPresetNames[4] = {"LOW", "MEDIUM", "HIGH", "ULTRA"};
+inline constexpr const char* kVisualPresetNames[] = {"LOW", "MEDIUM", "HIGH", "ULTRA", "ULTRA+"};
 inline void apply_visual_preset(PcSettings& s, int preset) {
-    preset = preset < 0 ? 0 : preset > 3 ? 3 : preset;
-    if (preset == 3) {
+    preset = preset < 0 ? 0 : preset > 4 ? 4 : preset;
+    s.ultra_plus = preset == 4;
+    if (preset >= 3) {
         enable_all_visual_effects(s);
         s.hardware_rt = true; s.rt_bounce = s.vol_light = 3;
         return;
@@ -179,7 +182,7 @@ inline void apply_visual_preset(PcSettings& s, int preset) {
 }
 // The preset the settings match (hardware RT ignored: it may be unavailable), or -1 = custom.
 inline int detect_visual_preset(const PcSettings& s) {
-    for (int p = 3; p >= 0; --p) {
+    for (int p = 4; p >= 0; --p) {
         PcSettings c = s;
         apply_visual_preset(c, p);
         c.hardware_rt = s.hardware_rt;

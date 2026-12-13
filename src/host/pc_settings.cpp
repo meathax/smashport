@@ -182,7 +182,8 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "post_broadcast_glitch") candidate.post_broadcast_glitch = n;
         else if (key == "post_halation_grain") candidate.post_halation_grain = n;
         else if (key == "post_room_grade") candidate.post_room_grade = n;
-        else if (key == "test_graphics") { if (n != 0 && n != 1) return invalid(); } // retired: native-grid pixel-art mode is now always on
+        else if (key == "ultra_plus") { if (n != 0 && n != 1) return invalid(); candidate.ultra_plus = n != 0; }
+        else if (key == "test_graphics") { if (n != 0 && n != 1) return invalid(); } // retired: native grid is the default outside Ultra+
         else if (key == "temporal_trails") { if (n < 0 || n > 3) return invalid(); } // retired preference
         else if (key == "reverb") candidate.reverb = n;
         else if (key == "weapon_variants") { if (n < 0 || n > 2) return invalid(); candidate.weapon_variants = n != 0; }
@@ -309,6 +310,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\npost_radial_blur=" << settings.post_radial_blur
            << "\npost_broadcast_glitch=" << settings.post_broadcast_glitch
            << "\npost_halation_grain=" << settings.post_halation_grain
+           << "\nultra_plus=" << settings.ultra_plus
            << "\npost_room_grade=" << settings.post_room_grade
            << "\nreduce_shake=" << int(settings.reduce_shake)
            << "\nreduce_flashing=" << int(settings.reduce_flashing)

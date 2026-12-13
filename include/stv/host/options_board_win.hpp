@@ -61,7 +61,7 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
     };
     const COLORREF steel = RGB(84, 159, 158), dark = RGB(9, 21, 30), red = RGB(127, 26, 28), hot = RGB(170, 36, 34);
     const COLORREF gold = RGB(255, 212, 78), white = RGB(236, 240, 232), ink = RGB(4, 8, 12), slate = RGB(18, 34, 46);
-    const COLORREF dim = RGB(96, 112, 120), cyan = RGB(106, 204, 221), bulb_on = RGB(255, 250, 220), bulb_off = RGB(200, 110, 30);
+    const COLORREF dim = RGB(96, 112, 120), cyan = RGB(106, 204, 221);
     const COLORREF purple = RGB(36, 14, 52);
 
     // Board frame: centred, a shadow, steel rim, dark face.
@@ -74,15 +74,9 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
 
     // Marquee header with chasing bulbs, title and breadcrumb.
     const int head = std::max(40, bh / 9);
-    fill(x0 + u, y0 + u, x1 - u, y0 + head, red);
-    fill(x0 + u, y0 + head, x1 - u, y0 + head + u, gold);
-    const int bulb = std::max(3, head / 11), step = bulb * 3, chase = int(ms / 110);
-    for (int i = 0, bx = x0 + 2 * u + bulb; bx < x1 - 2 * u - bulb; ++i, bx += step) {
-        fill(bx, y0 + u + bulb / 2, bx + bulb, y0 + u + bulb / 2 + bulb, (i + chase) % 3 == 0 ? bulb_on : bulb_off);
-        fill(bx, y0 + head - bulb - bulb / 2, bx + bulb, y0 + head - bulb / 2, (i + chase + 1) % 3 == 0 ? bulb_on : bulb_off);
-    }
+    board_marquee(fill, x0, y0, bw, head, u, ms);
     text({x0 + bw / 5, y0 + head / 4, x1 - bw / 5, y0 + head * 3 / 4}, v.title, true, gold, red, DT_CENTER);
-    if (!v.crumb.empty()) text({x0 + 4 * bulb, y0 + head * 3 / 8, x0 + bw / 5 - u, y0 + head * 5 / 8}, v.crumb, false, RGB(255, 190, 170), red);
+    if (!v.crumb.empty()) text({x0 + 4 * std::max(1, head / 11), y0 + head * 3 / 8, x0 + bw / 5 - u, y0 + head * 5 / 8}, v.crumb, false, RGB(255, 190, 170), red);
 
     // Layout: list on the left, detail card on the right, prompt footer.
     const int m = std::max(10, bw / 60);
@@ -154,7 +148,7 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
         }
         const COLORREF label_ink = !r.enabled ? dim : on ? gold : white;
         const int value_w = (rr - l) * 42 / 100;
-        const int label_r = (r.kind == BoardRow::Kind::Adjust || !r.enabled) ? rr - value_w - m : rr - m * 3;
+        const int label_r = (r.kind == BoardRow::Kind::Adjust || !r.enabled || !r.value.empty()) ? rr - value_w - m : rr - m * 3;
         text({tx, t + row_h / 5, label_r, b - row_h / 5}, r.label, false, label_ink, plate);
         if (!r.enabled) {
             text({rr - value_w, t + row_h * 3 / 10, rr - m, b - row_h * 3 / 10}, r.reason, false, dim, plate, DT_RIGHT);
@@ -208,8 +202,9 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
         }
     }
     const std::string help = v.status.empty() ? v.help : v.status;
-    const int hl = std::max(12, row_h * 3 / 4);
-    for (const auto& line : board_wrap(help, 26)) {
+    const auto help_lines = board_wrap(help, 26);
+    const int hl = std::min(row_h * 3 / 4, std::max(8, (body_b - cy - m) / std::max(1, int(help_lines.size())) - u));
+    for (const auto& line : help_lines) {
         if (cy + hl > body_b - m) break;
         text({card_l + m, cy, card_r - m, cy + hl}, line, false, v.status.empty() ? RGB(200, 216, 214) : gold, purple, DT_CENTER);
         cy += hl + u;

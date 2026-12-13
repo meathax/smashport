@@ -40,7 +40,7 @@ struct Params{uint32_t width,height,casterCount,fixtureCount,tracing,tileWidth,s
  int floorX,floorY,panX,panY;float brassDt;unsigned clearBrass,foregroundCount,hudCount;
  F4 foreground[96]; F4 fixtures[12]; ShadowCaster casters[420];HudRect hud[420];F4 bounds,gates;HudRect solids[420];unsigned tick,flowCount,visualLevels,roomMood;F4 vent,flowEvents[64];HudRect floorRect;int hudBanks[420];
  CinemaParams cinema,previousCinema;unsigned floorPan;float particleLag;unsigned padding[2];HudRect recesses[32];unsigned recessCount,recessPad[3];F4 casterLag[420];
- F4 fixtureDir[6]; float fixtureInner[8];};
+ F4 fixtureDir[6]; float fixtureInner[8]; F4 studioAim;};
 struct Display{float sw,sh,dw,dh;uint32_t mode;float glow,sharpen,curvature,dx,dy,pad[2];float hitFlash,vignette,chromatic,padding2;uint32_t sourceMode;float hdrOn,bloomStrength,hiResDxr;float zoom,volSmoothScale,padD1,padD2;F4 heroRect[2];F4 heroLight;};
 static_assert(sizeof(Display)==144);
 struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood;};
@@ -868,14 +868,19 @@ struct ResidentEffects::Impl {
   if(gpuTiming)gpuCompose.start(device.Get(),ctx.Get());passes.begin(device.Get(),ctx.Get());
   const int w=sw,h=sh;
   bool fresh=serial!=packet.serial;Params p{};p.width=w;p.height=h;p.sourceMode=sourceMode;p.pad=pixelCoverage;p.tileWidth=(w+15)/16;
-  const bool testGfx=s.test_graphics;
-  p.dt=fresh?packet.dt:0;p.reset=fresh&&packet.reset;p.mask=s.enhance?((s.particles?1:0)|(s.blood?2:0)|(s.debris?4:0)|(s.smoke?8:0)|(s.fire?16:0)|(s.voxels?32:0)|arena_effect_mask(s)|environment_effect_mask(s))&~(8u|65536u):0; // smoke particles and fluid smoke field removed
+  const bool testGfx=s.native_grid();
+  p.dt=fresh?packet.dt:0;p.reset=fresh&&packet.reset;p.mask=s.enhance?((s.particles?1:0)|(s.blood?2:0)|(s.debris?4:0)|(s.smoke?8:0)|(s.fire?16:0)|(s.voxels?32:0)|arena_effect_mask(s)|environment_effect_mask(s))&~(s.ultra_plus?0u:(8u|65536u)):0;
   p.visualLevels=s.enhance?environment_levels(s):0;
+  if(s.enhance && s.ultra_plus && packet.in_arena) p.visualLevels|=1u<<14;
   if(testGfx){
    p.mask=(p.mask&~(HardwareRayTracingEffectMask|RoomCinemaEffectMask))|TestGraphicsEffectMask;
   }
   p.roomMood=unsigned(room_theme(packet.room))|((packet.room&0xffffu)<<8);
   const int lightOffset=sourceMode==2?68:0;
+  if(s.ultra_plus && s.enhance && packet.in_arena){
+   p.studioAim={packet.studio.aimX+lightOffset,packet.studio.aimY,
+                packet.studio.exit?1.f:0.f,float((s.reduce_motion?1:0)|(s.reduce_flashing?2:0))};
+  }
   LightingFrame lighting;
   if(packet.in_arena && packet.geometry.floor.w>0 && packet.geometry.floor.h>0) {
    lighting=roomLighting.build(packet,w,lightOffset);
@@ -920,11 +925,11 @@ struct ResidentEffects::Impl {
                           coverageValid?std::span<const uint32_t>(coverageBits):std::span<const uint32_t>());
       if(dxr)p.mask|=HardwareRayTracingEffectMask;
   }
-  if(!testGfx && s.hardware_rt){
+  if(!testGfx && s.hardware_rt && (dxr || !s.ultra_plus)){
    p.mask&=~(1u<<24);
    p.visualLevels&=~(3u<<4);
   }
-  usesShadowlessFrame=s.hardware_rt && hasShadowlessFrame;
+  usesShadowlessFrame=s.hardware_rt && hasShadowlessFrame && (!s.ultra_plus || dxr);
   auto* arcadeIndices=usesShadowlessFrame?shadowlessSRV.Get():indicesSRV.Get();
   p.spawns=fresh&&s.enhance?unsigned(std::min(packet.spawns.size(),stv::host::kEffectSpawnCapacity)):0;
   std::copy_n(packet.spawns.begin(),p.spawns,p.commands);
@@ -1001,7 +1006,7 @@ struct ResidentEffects::Impl {
     }
    }
   }
-  if(p.mask&1024u){
+  if(p.mask&(1024u|65536u)){
    const float flowShift=sourceMode==2?68.f:0.f;
    auto pushFlow=[&](const EffectSpawn& c,unsigned kind){
     if(p.flowCount>=32)return;
@@ -1011,7 +1016,8 @@ struct ResidentEffects::Impl {
    // Prioritize muzzle jets and blast pressure waves over actor wakes.
    for(unsigned i=0;i<p.spawns && p.flowCount<32;i++){
     const auto& c=p.commands[i];const unsigned kind=unsigned(c.kind);
-    if(kind==10 || kind==7 || (kind==15 && c.pad0==2.f))pushFlow(c,kind);
+    if(kind==10 || kind==7 || (kind==15 && c.pad0==2.f) ||
+       ((p.mask&65536u) && kind==4 && c.pad1>0))pushFlow(c,kind);
    }
    for(unsigned i=0;i<p.spawns && p.flowCount<32;i++){
     const auto& c=p.commands[i];const unsigned kind=unsigned(c.kind);
@@ -1161,7 +1167,7 @@ struct ResidentEffects::Impl {
   }
   if(fresh)lastParticleMask=p.mask&((1u<<21)-1);passes.mark(ctx.Get(),4);
   unbind();
-  if((p.mask&1024u) && packet.in_arena){
+  if((p.mask&(1024u|65536u)) && packet.in_arena){
    const int flowW=(w+1)/2,flowH=(h+1)/2;
    if(!flowSRV[0])for(int i=0;i<2;i++){
     ComPtr<ID3D11Texture2D> tex;texture(flowW,flowH,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_UNORDERED_ACCESS|D3D11_BIND_SHADER_RESOURCE,tex);
@@ -1383,7 +1389,7 @@ struct ResidentEffects::Impl {
  }
  void quad(ID3D11RenderTargetView* rtv,int x,int y,int w,int h,const PcSettings& s,float dx=0,float dy=0,
            bool combatPresentation=true,bool allowMotion=true,float zoom=0.f,bool panActive=false){
-  const bool testGfx=s.test_graphics;
+  const bool testGfx=s.native_grid();
   const bool useHdr=!testGfx && composedHdr && s.filter<8;
   if(useHdr && bloomSerial!=hdrSerial){
    runBloom(s);

@@ -7,7 +7,7 @@
 #include "stv/host/arcade_menu_win.hpp"
 #include "stv/host/arcade_scores.hpp"
 #include "stv/host/pad.hpp"
-#include "stv/host/replay_proof.hpp"
+#include "stv/host/leaderboard_replay.hpp"
 #include "stv/host/update_check.hpp"
 
 #include <algorithm>
@@ -102,7 +102,7 @@ inline constexpr const char* kLeaderboardBoards[kLeaderboardBoardCount] = {"arca
 inline constexpr const char* kLeaderboardBoardLabels[kLeaderboardBoardCount] = {"ARCADE  4:3", "WIDESCREEN  16:9"};
 inline constexpr const char* kLeaderboardBoardTabs[kLeaderboardBoardCount] = {"ARCADE", "WIDESCREEN"};
 inline constexpr const char* kLeaderboardBoardNotes[kLeaderboardBoardCount] = {
-    "ORIGINAL 4:3", "16:9  NORMAL / HARD / INSANE"};
+    "ORIGINAL 4:3", "16:9  ALL VERSIONS"};
 inline constexpr const char* kLeaderboardBoardEntry[kLeaderboardBoardCount] = {
     "NO SCORE HERE YET  -  PLAY ARCADE 4:3 TO ENTER",
     "NO SCORE HERE YET  -  PLAY WIDESCREEN TO ENTER"};
@@ -124,7 +124,7 @@ constexpr LeaderboardRunTag leaderboard_run_tag(int packed_deaths, bool wide) {
     if (packed_deaths < 0) return {};
     if (!wide) return {0, 0, packed_deaths};
     const int tag = packed_deaths / 1000;
-    if (tag >= 15) return {0, 0, packed_deaths % 1000};   // not a tag this build knows
+    if (tag >= 15) return {};   // not a tag this build knows
     return {tag / 5, tag % 5, packed_deaths % 1000};
 }
 inline constexpr const char* kLeaderboardPeriods[3] = {"all", "week", "day"};
@@ -270,13 +270,14 @@ inline std::string leaderboard_age_text(std::int64_t then, std::int64_t now) {
 
 // Preserve release identity when the service shares an allowlist token.
 // Append one board per new release. Never relabel an existing board.
-inline constexpr const char* kWideReleases[] = {"1.0.24"}; // starting at wide24
+inline constexpr const char* kWideReleases[] = {"1.0.24", "1.0.25"}; // starting at wide24
 static_assert(kWidescreenRuleset == 23 + std::size(kWideReleases) &&
               std::string_view(kWideReleases[std::size(kWideReleases)-1]) == kPlayerVersion,
               "Add the new player version and advance the Widescreen board together");
 
 inline std::string wide_release(int rules, const std::string& recorded) {
     if (rules >= 24 && rules <= kWidescreenRuleset) return kWideReleases[rules - 24];
+    if (rules == 23) return "R23"; // development only
     if (rules == 22) return "1.0.23";
     if (rules == 21) return "1.0.21-22";
     if (rules == 20) return "1.0.15-20";
@@ -320,12 +321,15 @@ struct WideStandings {
                 fetched = std::max(fetched, when);
                 for (auto& row : page.rows) {
                     row.version = wide_release(rules, row.version);
-                    // The local simulation can only play its own ruleset.
-                    const bool archived = rules != kWidescreenRuleset && row.replay_id;
+                    // The full setup history is checked again after download.
+                    const bool compatible = compatible_solo_rules(rules) &&
+                        leaderboard_run_tag(row.deaths, true).companions == 0;
+                    const bool archived = row.replay_id && !compatible_full_rules(rules) && !compatible;
                     if (archived) row.replay_id = 0;
                     if (board == "insane20" && row.deaths >= 0)
                         row.deaths = leaderboard_pack_deaths(row.deaths, 2, 0);
-                    rows.push_back({std::move(row), archived, board == "comp20", rules == 20 && board != "insane20"});
+                    const bool untagged = board != "insane20" && (rules < 21 || row.deaths < 0 || row.deaths >= 15000);
+                    rows.push_back({std::move(row), archived, board == "comp20", untagged});
                 }
                 if (int(page.rows.size()) < size || page.total - offset <= size) break;
             }
@@ -425,11 +429,13 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     auto text = [&](RECT r, const std::string& s, bool large, COLORREF ink, COLORREF paper, UINT align = DT_LEFT) {
         if (s.empty() || r.right <= r.left || r.bottom <= r.top) return;
         if (font) { font->draw(dc, r, s, large, ink, paper, align); return; }
-        const int h = std::max(8, int(r.bottom - r.top));
+        // The bitmap Terminal font snaps to fixed sizes and clips long scores.
+        const int fit = int((r.right - r.left) * 17 / (10 * s.size()));
+        const int h = std::max(8, std::min(int(r.bottom - r.top), fit));
         if (!gdi || gdi_height != h) {
             if (gdi) DeleteObject(gdi);
             gdi = CreateFontW(-h, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                              CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Terminal");
+                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
             gdi_height = h;
         }
         const HGDIOBJ old = SelectObject(dc, gdi);
@@ -691,8 +697,9 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         }
         text({tx0, y + tab_h * 13 / 100, r - m / 2, y + tab_h * 56 / 100}, kLeaderboardBoardTabs[i], true,
              on ? gold : RGB(176, 172, 202), plate, DT_CENTER);
-        text({tx0, y + tab_h * 60 / 100, r - m / 2, y + tab_h * 87 / 100}, kLeaderboardBoardNotes[i], false,
-             on ? white : dim, plate, DT_CENTER);
+        text({tx0, y + tab_h * 60 / 100, r - m / 2, y + tab_h * 87 / 100}, i == board
+                 ? "YOUR GAME  " + leaderboard_version_text(kPlayerVersion) : std::string(kLeaderboardBoardNotes[i]), false,
+             on ? cyan : dim, plate, DT_CENTER);
     }
     y += tab_h + m * 3 / 4;
 
@@ -750,12 +757,12 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
     const int c_name_r = list_l + tw * (show_ver ? 26 : 37) / 100;
     const int c_mode_l = list_l + tw * 27 / 100, c_mode_r = list_l + tw * 38 / 100;
     const int c_ai_l = list_l + tw * 39 / 100, c_ai_r = list_l + tw * 43 / 100;
-    const int c_ver_l = list_l + tw * 43 / 100, c_ver_r = list_l + tw * 54 / 100;
+    const int c_ver_l = list_l + tw * 43 / 100, c_ver_r = list_l + tw * 53 / 100;
     const int c_kills_l = list_l + tw * (show_ver ? 54 : 38) / 100;
-    const int c_kills_r = list_l + tw * (show_ver ? 59 : 51) / 100;
-    const int c_deaths_l = list_l + tw * (show_ver ? 60 : 53) / 100;
-    const int c_deaths_r = list_l + tw * (show_ver ? 68 : 65) / 100;
-    const int c_score_l = list_l + tw * (show_ver ? 69 : 68) / 100;
+    const int c_kills_r = list_l + tw * (show_ver ? 63 : 51) / 100;
+    const int c_deaths_l = list_l + tw * (show_ver ? 64 : 53) / 100;
+    const int c_deaths_r = list_l + tw * (show_ver ? 72 : 65) / 100;
+    const int c_score_l = list_l + tw * (show_ver ? 73 : 68) / 100;
     const int c_score_r = list_l + tw * 93 / 100;
     const int c_play_l = list_l + tw * 94 / 100;
 
@@ -770,7 +777,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         text({c_ver_l, cap_t, c_ver_r, cap_t + cap_h}, "VER", false, hint, panel_tint, DT_CENTER);
     }
     text({c_kills_l, cap_t, c_kills_r, cap_t + cap_h}, "KILLS", false, hint, panel_tint, DT_RIGHT);
-    text({c_deaths_l, cap_t, c_deaths_r, cap_t + cap_h}, tw < 440 ? "DTH" : "DEATHS", false, hint, panel_tint, DT_CENTER);
+    text({c_deaths_l, cap_t, c_deaths_r, cap_t + cap_h}, tw < 700 ? "DTH" : "DEATHS", false, hint, panel_tint, DT_CENTER);
     text({c_score_l, cap_t, c_score_r, cap_t + cap_h}, "SCORE", false, hint, panel_tint, DT_RIGHT);
     const int rule_y = cap_t + cap_h + u;
     fill(list_l, rule_y, list_inner_r, rule_y + u, mix_cr(RGB(78, 64, 112), accent, 64));
@@ -845,10 +852,10 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 text({c_mode_l + u, tt + vpad, c_mode_r - u, tb - vpad}, entry && entry->untagged ? "-" : kLeaderboardDifficultyNames[tag.difficulty], true,
                      diff_ink[tag.difficulty], dp, DT_CENTER);
             }
-            text({c_ai_l, tt, c_ai_r, tb}, entry && entry->team_board ? "AI" : tag.companions ? "+" + std::to_string(tag.companions) : std::string("-"), true,
+            text({c_ai_l, tt, c_ai_r, tb}, entry && entry->team_board ? "YES" : entry && entry->untagged ? "-" : std::to_string(tag.companions), true,
                  tag.companions ? (on ? pale : green) : off_ink, plate, DT_CENTER);
             text({c_ver_l, tt + vpad, c_ver_r, tb - vpad}, leaderboard_version_text(r->version), false,
-                 r->version.empty() ? off_ink : on ? pale : hint, plate, DT_CENTER);
+                 r->version == kPlayerVersion ? cyan : on ? pale : hint, plate, DT_CENTER);
         }
         text({c_kills_l, tt, c_kills_r, tb}, leaderboard_kills_text(r->kills), true,
              r->kills < 0 ? off_ink : on ? pale : blood, plate, DT_RIGHT);
@@ -929,7 +936,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             c += hdr_h + pad / 3;
 
             // Spotlit turntable podium booth.
-            const int booth_h = std::max(38, ph * 22 / 100);
+            const int booth_h = std::max(38, ph * (show_ver ? 18 : 22) / 100);
             const int booth_w = cr - cl;
             const int bt0 = c, bb0 = c + booth_h;
             fill(cl, bt0, cr, bb0, dark);
@@ -992,24 +999,18 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             const LeaderboardRunTag stag = leaderboard_run_tag(s.deaths, show_ver);
             if (show_ver) {
                 const auto* entry = v.wide_row(s.rank);
-                facts.push_back({"DIFFICULTY", entry && entry->untagged ? "UNKNOWN" : kLeaderboardDifficultyNames[stag.difficulty],
-                                 stag.difficulty == 2 ? toxic : mix_cr(diff_plate[stag.difficulty], white, 96)});
-                facts.push_back({"AI COMPANIONS", entry && entry->team_board ? "YES" : stag.companions ? std::to_string(stag.companions) : std::string("NONE"),
-                                 stag.companions ? green : hint});
+                facts.push_back({"VERSION", leaderboard_version_text(s.version), s.version == kPlayerVersion ? cyan : white});
+                std::string mode = entry && entry->untagged ? "-" : kLeaderboardDifficultyNames[stag.difficulty];
+                if (entry && entry->team_board) mode = "WITH AI";
+                else if (stag.companions) mode += " +" + std::to_string(stag.companions) + " AI";
+                facts.push_back({"MODE", mode, white});
             }
-            // The Widescreen row already carries kills and deaths beside four more columns, so there
-            // they come last and are the first lines dropped when the card is short.
-            auto kills_deaths = [&] {
-                if (s.kills >= 0) facts.push_back({"KILLS", leaderboard_kills_text(s.kills), blood});
-                if (stag.deaths >= 0)
-                    facts.push_back({"DEATHS", stag.deaths == 0 ? "0  (FLAWLESS)" : leaderboard_deaths_text(stag.deaths),
-                                     deaths_ink(stag.deaths, false)});
-            };
-            if (!show_ver) kills_deaths();
-            facts.push_back({"REPLAY", s.verified ? "VERIFIED" : s.replay_id ? "NOT CHECKED YET" : "NONE",
-                             s.verified ? green : s.replay_id ? bronze : dim});
+            facts.push_back({"KILLS", leaderboard_kills_text(s.kills), blood});
+            facts.push_back({"DEATHS", leaderboard_deaths_text(stag.deaths), deaths_ink(stag.deaths, false)});
+            facts.push_back({"REPLAY", v.older_replay ? "ARCHIVED" : !s.replay_id ? "NONE" : s.verified ? "VERIFIED" : "UNCHECKED",
+                             v.older_replay ? bronze : !s.replay_id ? dim : s.verified ? green : bronze});
             if (s.ts > 0 && v.now > 0) facts.push_back({"PLAYED", leaderboard_age_text(s.ts, v.now), white});
-            if (v.selected > 0) {
+            if (!show_ver && v.selected > 0) {
                 const rl::lb::Row* above = v.row ? v.row(v.selected - 1) : nullptr;
                 if (above && above->score >= s.score)
                     facts.push_back({"TO #" + std::to_string(above->rank), "+" + leaderboard_score_text(above->score - s.score), gold});
@@ -1019,7 +1020,6 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 if (v.me.score >= s.score) facts.push_back({"YOU", "+" + leaderboard_score_text(v.me.score - s.score), green});
                 else facts.push_back({"YOU", "-" + leaderboard_score_text(s.score - v.me.score), bronze});
             }
-            if (show_ver) kills_deaths();
             const int card_b = btn_t - note_h - pad / 3;
             if (card_b - c >= small_h + 4 * u) {
                 fill(cl, c, cr, card_b, RGB(64, 54, 96));
@@ -1027,7 +1027,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 fill(cl + u, c + u, cr - u, c + 2 * u, mix_cr(dark, accent, 48));
                 int fc = c + pad / 3;
                 // Lines tighten a little to fit every fact; past that the last ones are dropped.
-                const int room = card_b - 2 * u - fc, want = std::max(8, ph * 34 / 1000);
+                const int room = card_b - 2 * u - fc, want = std::max(8, ph * 40 / 1000);
                 const int per = std::max(1, room / std::max<int>(1, int(facts.size())));
                 const int line_h = std::clamp(per * 4 / 5, std::max(8, want * 85 / 100), want);
                 const int line_gap = std::max(2, line_h / 4);
@@ -1057,7 +1057,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
                 fill(std::max(cl + u, cl + u + at), btn_t + u, std::min(cr - u, cl + u + at + span), btn_b - u, go_hot);
             }
             if (sel_cached) fill(cr - 3 * u, btn_t + u, cr - u, btn_b - u, cyan);
-            const std::string label = v.older_replay ? "OLDER RULESET" : !sel_can ? "NO REPLAY"
+            const std::string label = v.older_replay ? "NEEDS " + leaderboard_version_text(selected_row->version) : !sel_can ? "NO REPLAY"
                 : sel_busy ? (v.replay_progress >= 0.0 ? "CUEING " + std::to_string(int(v.replay_progress * 100.0 + 0.5)) + "%"
                                                        : "FETCHING ...")
                 : sel_cached ? "{A} REPLAY (SAVED)" : "{A} WATCH REPLAY";
@@ -1073,20 +1073,11 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
         std::string left, right;
         COLORREF right_ink = dim;
         if (selected_row) {
-            left = sel_who ? std::string(sel_who) : std::string("UNKNOWN CONTESTANT");
-            if (show_ver && !selected_row->version.empty())
-                left += " - " + leaderboard_version_text(selected_row->version);
-            const LeaderboardRunTag ltag = leaderboard_run_tag(selected_row->deaths, show_ver);
-            if (show_ver) {
-                const auto* entry = v.wide_row(selected_row->rank);
-                if (!entry || !entry->untagged) left += std::string(" - ") + kLeaderboardDifficultyNames[ltag.difficulty];
-                if (entry && entry->team_board) left += " + AI";
-                if (ltag.companions) left += " +" + std::to_string(ltag.companions) + " AI";
-            }
-            if (selected_row->kills >= 0) left += " - " + leaderboard_kills_text(selected_row->kills) + " KILLS";
-            if (ltag.deaths >= 0)
-                left += " - " + leaderboard_deaths_text(ltag.deaths) + (ltag.deaths == 1 ? " DEATH" : " DEATHS");
-            if (selected_row->ts > 0 && v.now > 0) left += " - " + leaderboard_age_text(selected_row->ts, v.now);
+            left = sel_who ? std::string(sel_who) : selected_row->name;
+            if (show_ver) left += "  " + leaderboard_version_text(selected_row->version);
+            const auto tag = leaderboard_run_tag(selected_row->deaths, show_ver);
+            left += "  " + leaderboard_kills_text(selected_row->kills) + " KILLS";
+            left += "  " + leaderboard_deaths_text(tag.deaths) + (tag.deaths == 1 ? " DEATH" : " DEATHS");
             if (!v.replay_note.empty()) { right = v.replay_note; right_ink = bronze; }
             else if (sel_busy)
                 right = v.replay_progress >= 0.0 ? "CUEING " + std::to_string(int(v.replay_progress * 100.0 + 0.5)) + "%"
@@ -1094,7 +1085,7 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             else if (sel_can) {
                 right = sel_cached ? "{A} REPLAY (SAVED)" : "{A} WATCH REPLAY";
                 right_ink = sel_cached ? cyan : green;
-            } else right = v.older_replay ? "REPLAY NEEDS OLDER RULESET" : "NO REPLAY";
+            } else right = v.older_replay ? "NEEDS " + leaderboard_version_text(selected_row->version) : "NO REPLAY";
         }
         text({x0 + m, tt, x0 + bw * 60 / 100, tb}, left, false, selected_row ? white : dim, dark);
         text({x0 + bw * 60 / 100, tt, x1 - m, tb}, right, false, right_ink, dark, DT_RIGHT);

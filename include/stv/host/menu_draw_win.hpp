@@ -8,6 +8,74 @@
 #include <vector>
 #include <utility>
 namespace stv::host {
+// Compact boards share the title marquee, action plates and pinned control strip.
+// Keep input and score columns separate from the text (the ROM font is proportional).
+struct MenuDialog {
+    std::string title, footer, status;
+    enum class Kind { Note, Action, Selected, Field, Score, Member };
+    struct Row { Kind kind; std::string text, value; };
+    std::vector<Row> rows;
+    void add(Kind kind, std::string text, std::string value = {}) {
+        rows.push_back({kind, std::move(text), std::move(value)});
+    }
+};
+
+inline void draw_menu_dialog(HDC dc, int cw, int ch, const ArcadeMenuFont& font,
+                             const MenuDialog& d, unsigned long long ms) {
+    if (cw < 96 || ch < 96) return;
+    using K = MenuDialog::Kind;
+    auto fill = [&](int l, int t, int r, int b, COLORREF c) {
+        RECT rect{l,t,r,b};
+        SetDCBrushColor(dc,c);
+        FillRect(dc,&rect,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    };
+    const COLORREF steel = RGB(84,159,158), red = RGB(127,26,28), gold = RGB(255,212,78);
+    const COLORREF white = RGB(236,240,232), ink = RGB(4,8,12), dark = RGB(9,21,30), cyan = RGB(106,204,221);
+    const int w = std::min(cw - 24, ch * 6 / 5), u = std::max(1, w / 310), pad = w / 24;
+    const int head = w / 12, foot = w / 15, gap = 2 * u;
+    const int n = std::max(1, int(d.rows.size()) + int(!d.status.empty()));
+    const int row = std::min(w / 12, (ch - 24 - head - foot - 2 * pad) / n);
+    const int h = head + foot + 2 * pad + n * row;
+    const int x = (cw - w) / 2, y = (ch - h) / 2, l = x + pad, r = x + w - pad;
+    fill(x + 3*u,y + 3*u,x + w + 3*u,y + h + 3*u,ink);
+    fill(x,y,x+w,y+h,steel);
+    fill(x+u,y+u,x+w-u,y+h-u,dark);
+    board_marquee(fill,x,y,w,head,u,ms);
+    font.draw(dc,{l,y+head/4,r,y+head*3/4},d.title,true,gold,red,DT_CENTER);
+    int t = y + head + pad;
+    for (const auto& item : d.rows) {
+        const int b = t + row - gap;
+        const bool selected = item.kind == K::Selected;
+        const bool field = item.kind == K::Field;
+        const bool note = item.kind == K::Note;
+        const COLORREF face = selected ? red : field ? RGB(36,14,52) : note ? dark : RGB(18,34,46);
+        if (!note) {
+            fill(l,t,r,b,face);
+            if (selected || field) {
+                fill(l,t,r,t+u,gold);
+                fill(l,b-u,r,b,gold);
+                fill(l,t,l+3*u,b,gold);
+            }
+        }
+        const int inset = note ? (b-t)*31/100 : (b-t)/5;
+        const int top = t + inset, bottom = b - inset;
+        if (item.kind == K::Score || item.kind == K::Member) {
+            const int mid = l + (r-l)/3;
+            font.draw(dc,{l+pad,top,mid, bottom},item.text,false,cyan,face);
+            font.draw(dc,{mid,top,r-pad,bottom},item.value,false,gold,face,DT_RIGHT);
+        } else {
+            font.draw(dc,{l+u*4,top,r-u*4,bottom},item.text,!note,
+                      selected || field ? gold : note ? cyan : white,face,DT_CENTER);
+        }
+        t += row;
+    }
+    if (!d.status.empty()) font.draw(dc,{l,t+row/5,r,t+row*4/5},d.status,false,gold,dark,DT_CENTER);
+    const int ft = y + h - foot;
+    fill(x+u,ft,x+w-u,y+h-u,ink);
+    fill(x+u,ft,x+w-u,ft+u,gold);
+    font.draw(dc,{l,ft+foot/4,r,ft+foot*3/4},d.footer,false,white,ink,DT_CENTER);
+}
+
 struct MenuRenderAudit {
     RECT panel{};
     int total_lines=0,visible_lines=0,visible_footer_lines=0;
