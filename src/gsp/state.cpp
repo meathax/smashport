@@ -25,6 +25,23 @@ constexpr char kCompanionTag[4] = {'C', 'M', 'P', '1'};
 constexpr char kCombatWaveTag[4] = {'C', 'W', 'V', '1'};
 // Widescreen difficulty above NORMAL (one byte). NORMAL writes nothing: its snapshots keep the previous layout.
 constexpr char kDifficultyTag[4] = {'D', 'I', 'F', '1'};
+// Crowd timing has hysteresis. Death facing changes the display queue in RAM.
+// Neither latch can be reconstructed from the current enemy/player positions.
+constexpr char kLatchTag[4] = {'L', 'T', 'C', '1'};
+template<class Writer> void write_latches(Writer& w, const Machine& m) {
+    if (!m.crowd && !m.death_mirror[0] && !m.death_mirror[1]) return;
+    w.raw(kLatchTag, sizeof kLatchTag);
+    w.pod(m.crowd);
+    w.pod(m.death_mirror);
+}
+template<class Reader> void read_latches(Reader& r, bool& crowd, std::array<u8,2>& facing) {
+    if (!r.ok || r.b.size() - r.at < sizeof kLatchTag ||
+        std::memcmp(r.b.data() + r.at, kLatchTag, sizeof kLatchTag)) return;
+    r.at += sizeof kLatchTag;
+    r.pod(crowd);
+    r.pod(facing);
+    if (facing[0] > 2 || facing[1] > 2) r.ok = false;
+}
 static_assert(std::is_trivially_copyable_v<VariantState>);
 static_assert(std::is_trivially_copyable_v<TurretState>);
 static_assert(std::is_trivially_copyable_v<CompanionState>);
@@ -143,6 +160,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         if (!companions.empty()) { sz.raw(kCompanionTag, sizeof kCompanionTag); sz.pod(companions); }
         if (!combat_wave.empty()) { sz.raw(kCombatWaveTag, sizeof kCombatWaveTag); sz.pod(combat_wave); }
         if (difficulty) { sz.raw(kDifficultyTag, sizeof kDifficultyTag); sz.pod(difficulty); }
+        write_latches(sz, *this);
     }
     out.reserve(sz.n);
     Out o{out};
@@ -159,6 +177,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         if (!companions.empty()) { o.raw(kCompanionTag, sizeof kCompanionTag); o.pod(companions); }
         if (!combat_wave.empty()) { o.raw(kCombatWaveTag, sizeof kCombatWaveTag); o.pod(combat_wave); }
         if (difficulty) { o.raw(kDifficultyTag, sizeof kDifficultyTag); o.pod(difficulty); }
+        write_latches(o, *this);
     }
 }
 
@@ -203,6 +222,8 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             vw != vram_w || ve != vis_extra || enh != enhanced ||
             cp > 0x3000 || (cp & 0xfff) || ps < 0 || ps > 4)
             return false;
+        bool saved_crowd = false;
+        std::array<u8,2> saved_facing{};
         if (enh && chk.at < in.size()) {
             chk.skip(sizeof(aim_inputs) + sizeof(shot_aim));
             if (chk.ok && chk.at < in.size()) chk.skip(sizeof(shot_muzzles));
@@ -244,6 +265,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 chk.pod(level);
                 if (level == 0 || level >= kDifficultyCount) return false;
             }
+            read_latches(chk, saved_crowd, saved_facing);
             if (chk.ok && in.size() - chk.at == 24) chk.at += 24;
         }
         if (!chk.ok || chk.at != in.size()) return false;
@@ -298,6 +320,8 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.pod(difficulty);
             }
         }
+        crowd = saved_crowd;
+        death_mirror = saved_facing;
         ++palette_epoch;
         if (!sprite_coverage.empty()) {
             enable_sprite_coverage();
@@ -353,6 +377,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.pod(staged.difficulty);
                 if (i.ok && (staged.difficulty == 0 || staged.difficulty >= kDifficultyCount)) return false;
             }
+            read_latches(i, staged.crowd, staged.death_mirror);
             // Older widescreen snapshots appended two 12-byte movement records.
             if (i.ok && in.size() - i.at == 24) i.at += 24;
         }
@@ -405,7 +430,8 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         clear_motion_layer();
         pc = next_pc;
         run_until_cycle = ~0ull;
-        update_crowd();
+        crowd = staged.crowd;
+        death_mirror = staged.death_mirror;
         return true;
     } catch (const std::bad_alloc&) {
         return false;

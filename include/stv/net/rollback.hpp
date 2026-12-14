@@ -10,6 +10,7 @@
 // players' inputs of frame f at vblank f, so their machines stay identical.
 #include "stv/gsp/machine.hpp"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -141,7 +142,8 @@ private:
     bool resimulate_from(u32 f);
     bool advance_frame(PlayerInput local, bool publish_input);
     void send_state(u32 input_end);
-    void receive_state();
+    void receive_inputs();
+    void finish_pump();
     void desync_seen(u32 f, u32 remote_hash);
     void host_resync_step();
     void client_apply_resync();
@@ -151,12 +153,14 @@ private:
     int local_;
     std::vector<PlayerInput> local_in_, remote_in_, used_remote_;
     std::vector<u8> remote_known_;
-    std::vector<std::vector<u8>> states_;   // states_[f]: snapshot before frame f (ring of kWindow+2)
+    std::vector<std::vector<u8>> states_;   // snapshot before a predicted frame, indexed modulo kRing
+    std::vector<u8> input_packet_;
     std::vector<u32> hashes_;               // RAM hash after frame f, for confirmed frames
     std::vector<std::pair<u32, u32>> remote_hashes_;
     std::vector<u8> checked_;               // confirmed frames whose hash was compared
     u32 confirmed_ = 0, remote_ack_ = 0;
     u64 pumps_ = 0, last_rx_ = 0;
+    u64 peer_sequence_ = 0;
     bool paused_local_ = false, paused_remote_ = false;
     // checkpoint resync; each resync has an epoch number chosen by the host
     static constexpr u32 kNone = ~0u;
@@ -164,10 +168,14 @@ private:
     bool resync_wait_ = false;               // client: holding until the host's state is loaded
     bool tx_pending_ = false, tx_active_ = false;   // host: resync wanted / snapshot being sent
     u32 epoch_ = 0;                          // host: current epoch; client: last epoch loaded
-    u32 tx_base_ = kNone, tx_cursor_ = 0, peer_have_ = 0;
+    u32 tx_base_ = kNone;
     std::vector<u8> tx_blob_;
+    std::vector<u64> tx_retry_at_;
+    static constexpr u32 kAckBytes = 128; // 1024 chunks following the contiguous prefix
+    std::array<u8, kAckBytes> peer_chunks_{};
     bool peer_holding_ = false, peer_lead_known_ = false;
     int peer_lead_ = 0;
+    double smoothed_lead_gap_ = 0;
     u64 last_sync_wait_ = 0;
     u32 peer_frame_ = 0, peer_epoch_ = 0, peer_rx_epoch_ = 0, peer_rx_have_ = 0;
     u32 rx_epoch_ = 0, rx_base_ = kNone, rx_have_ = 0;

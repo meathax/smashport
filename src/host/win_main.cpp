@@ -837,7 +837,7 @@ void build_software_frame(const Machine& m) {
     const auto start=std::size_t(VIS_MINY)*m.vram_w+VIS_MINX;
     const auto* coverage=m.presentation_frame.empty()?nullptr:m.presentation_frame.data()+start;
     stv::host::markers::draw_software(g_pixels.data(),g_frame_width,VIS_H,coverage,int(m.vram_w),
-                                      g_enhance_effects.packet().playerFeet,g_settings.player_marker);
+                                      g_enhance_effects.packet().playerFeet,g_settings.player_marker,g_settings.pixel_rim_intensity);
     stv::host::extend_title(g_pixels,g_frame_width,m.enhanced,
                            game_scene_state(m)==0x30 && scene_background(m)==0xffea56d0u);
 }
@@ -1327,7 +1327,7 @@ static stv::host::markers::Feet player_feet(const Machine& m, const stv::host::E
             x-=scene.camera_x;
             y+=markerY-scene.camera_y;
         }
-        if (x>=0 && x<scene.width && y>=24 && y<VIS_H) feet[p]={x,y,tag,true};
+        if (x>=0 && x<scene.width && y>=24 && y<VIS_H) feet[p]={x,y,tag,true,stv::host::outfit::player_bank(m.ram,p)};
     }
     return feet;
 }
@@ -3852,6 +3852,7 @@ stv::host::PcMenuContext menu_context() {
                       stv::host::PcMenuItem::PlayerMarker, stv::host::PcMenuItem::RoomClearShow,
                       stv::host::PcMenuItem::PrizeBursts, stv::host::PcMenuItem::InstantReplay})
         context.set_available(item, g_enhanced);   // the game show is Widescreen only
+    context.set_available(stv::host::PcMenuItem::PixelRimIntensity, g_enhanced && g_settings.player_marker == 4);
     context.set_available(stv::host::PcMenuItem::HostMode, !in_room && !g_net.on);
     context.set_available(stv::host::PcMenuItem::PlayerName, !in_room && !g_net.on);
     return context;
@@ -6025,9 +6026,10 @@ std::string menu_value(stv::host::PcMenuItem item) {
         return names[std::clamp(g_settings.announcer, 0, 3)];
     }
     case I::RoomClearShow: return g_settings.room_clear_show ? "on" : "off";
+    case I::PixelRimIntensity: return std::to_string(g_settings.pixel_rim_intensity) + "%";
     case I::PlayerMarker: {
-        static constexpr const char* names[] = {"off", "split ring", "chevron", "P1 / P2"};
-        return names[std::clamp(g_settings.player_marker, 0, 3)];
+        static constexpr const char* names[] = {"off", "split ring", "chevron", "P1 / P2", "pixel rim"};
+        return names[std::clamp(g_settings.player_marker, 0, 4)];
     }
     case I::ItemNames: return g_settings.item_names ? "on" : "off";
     case I::OutfitP1: case I::OutfitP2: {
@@ -6132,7 +6134,8 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::ScorePopups: return "KILL STREAK METER";
     case I::Announcer: return "ULTRA KILL! HE'S ON FIRE! / HOW OFTEN THE SHOW SHOUTS";
     case I::RoomClearShow: return "MARQUEE BANNER, ROOM STATS AND CONFETTI CANNONS";
-    case I::PlayerMarker: return "MARK THE FEET OF P1 AND P2 ONLY";
+    case I::PixelRimIntensity: return "ADJUST THE BRIGHTNESS OF BOTH PLAYER OUTLINES. DEFAULT 70%";
+    case I::PlayerMarker: return "SHOW FOOT MARKERS OR A BRIGHT PIXEL RIM";
     case I::ItemNames: return "NAMES EVERY WEAPON, POWER-UP AND PRIZE YOU PICK UP";
     case I::VisualPreset: return "{LR} LOW / MEDIUM / HIGH / ULTRA / ULTRA+ STUDIO LIGHTING";
     case I::OutfitP1: case I::OutfitP2: return "{LR} CHANGE SUIT";
@@ -6282,6 +6285,7 @@ bool build_board_view(stv::host::BoardView& v) {
         r.kind = row.kind == stv::host::PcMenuRowKind::Submenu ? K::Submenu : row.kind == stv::host::PcMenuRowKind::Adjustment ? K::Adjust
                : row.kind == stv::host::PcMenuRowKind::Back ? K::Back : K::Command;
         r.value = menu_value(row.item);
+        if (row.item == I::PixelRimIntensity) r.slider_percent = g_settings.pixel_rim_intensity;
         r.icon = menu_icon(row.item);
         if (row.item == I::ServiceFactoryReset) { r.hero = true; r.good = r.value == "RANKED"; }
         r.tag = r.label;
@@ -7618,7 +7622,11 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::Announcer: g_settings.announcer = (g_settings.announcer + (event.delta ? event.delta : 1) + 4) % 4; break;
             case I::RoomClearShow: g_settings.room_clear_show = !g_settings.room_clear_show; break;
             case I::PlayerMarker:
-                g_settings.player_marker = (g_settings.player_marker + (event.delta ? event.delta : 1) + 4) % 4;
+            case I::PixelRimIntensity:
+                if (event.item == I::PixelRimIntensity)
+                    g_settings.pixel_rim_intensity = std::clamp(g_settings.pixel_rim_intensity + event.delta * 5, 0, 100);
+                else
+                    g_settings.player_marker = (g_settings.player_marker + (event.delta ? event.delta : 1) + 5) % 5;
                 ++g_pixel_revision;
                 if (!g_resident_ready && g_frame_ready) build_software_frame(g_net.on && g_net.mr ? *g_net.mr : g_m);
                 break;

@@ -44,8 +44,8 @@ struct Params{uint32_t width,height,casterCount,fixtureCount,tracing,tileWidth,s
  F4 fixtureDir[6]; float fixtureInner[8]; F4 studioAim;};
 struct Display{float sw,sh,dw,dh;uint32_t mode;float glow,sharpen,curvature,dx,dy,pad[2];float hitFlash,vignette,chromatic,padding2;uint32_t sourceMode;float hdrOn,bloomStrength,hiResDxr;float zoom,volSmoothScale,padD1,padD2;F4 heroRect[2];F4 heroLight;};
 static_assert(sizeof(Display)==144);
-struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood,footMarker[2];};
-static_assert(sizeof(DisplayFxGpu)==16+8*16+16*16+16*16+6*16);
+struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood,footMarker[2],rimShift[2];};
+static_assert(sizeof(DisplayFxGpu)==16+8*16+16*16+16*16+8*16);
 struct ActiveWave{float x,y,age,maxAge,yield;};
 struct ShowOverlayGpu{F4 showRect;F4 crossRect[2];float showPan[2],showSourceSize[2];float showZoom,showPad[3];};
 static_assert(sizeof(ShowOverlayGpu)==80);
@@ -260,7 +260,7 @@ struct ResidentEffects::Impl {
   inExclusive=want;cw=ch=0;resizeTarget(hwnd,w,h); // DXGI asks for ResizeBuffers after every transition
  }
  PassProbe passes;GpuInterval gpuCompose,gpuDisplay;bool gpuTiming=GetEnvironmentVariableW(L"STV_HOST_FRAMES",nullptr,0)>0;
- uint64_t postFrame=~uint64_t(0);int postGlow=-1,postSharpen=-1,postMarker=-1;float postLag=-1.f;
+ uint64_t postFrame=~uint64_t(0);int postGlow=-1,postSharpen=-1,postMarker=-1,postRim=-1;float postLag=-1.f;
  // The CRT chain input (postSRV) changes only with the source frame (or with
  // sub-frame motion when uncapped FPS is active).
  uint64_t chainPost=~uint64_t(0),postSerial=0;int chainMode=-1;void* chainHandle=nullptr;
@@ -1443,7 +1443,7 @@ struct ResidentEffects::Impl {
   d.pad[0]=moving?motionLag:0.f;d.pad[1]=moving?1.f:0.f;
   ctx->UpdateSubresource(displayConstants.Get(),0,nullptr,&d,0,0);auto cb=displayConstants.Get();ctx->PSSetConstantBuffers(1,1,&cb);
   DisplayFxGpu fx{};
-  if(s.player_marker>0 && s.player_marker<=3 && s.filter<8){
+  if(s.player_marker>0 && s.player_marker<=4 && s.filter<8){
    for(int p=0;p<2;++p){
     const auto& foot=playerFeet[p];
     if(!foot.visible)continue;
@@ -1455,7 +1455,12 @@ struct ResidentEffects::Impl {
      float rem=std::clamp(1.f-(m[3]+1.f-motionLag)/std::max(1.f,m[2]),0.f,1.f);
      mx+=m[4]-m[0]*rem;my+=m[5]-m[1]*rem;
     }
-    fx.footMarker[p]={mx,my,float(s.player_marker),1.f};
+    if(s.player_marker==4){
+     if(foot.bank<0 || !s.pixel_rim_intensity)continue;
+     const float x=float(foot.x+(sourceMode==2?68:0)),y=float(foot.y);
+     fx.footMarker[p]={x,y,4.f,float(foot.bank)};
+     fx.rimShift[p]={mx+markers::originX-x,my+markers::originY-y,markers::rim_alpha(s.pixel_rim_intensity)/255.f,0.f};
+    }else fx.footMarker[p]={mx,my,float(s.player_marker),1.f};
    }
    auto* atlas=markerSRV.Get();
    ctx->PSSetShaderResources(23,1,&atlas);
@@ -1640,10 +1645,10 @@ struct ResidentEffects::Impl {
   shownFilter=s.filter;shownPath=crtActive?1:s.filter>=4?2:0;
   const bool needPost=crtActive || (s.filter>=4 && !composedHdr && motionLag<0);
   const bool motionChanged=motionLag>=0 && (motionValid || composed.binGroups) && std::abs(motionLag-postLag)>=.004f;
-  if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||postMarker!=s.player_marker||motionChanged)){
+  if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||postMarker!=s.player_marker||postRim!=s.pixel_rim_intensity||motionChanged)){
    PcSettings pre=s;pre.filter=4;
    quad(postRTV.Get(),0,0,sw,sh,pre,0,0,false,motionLag>=0,0.f);
-   postFrame=frame;postGlow=s.glow;postSharpen=s.sharpen;postMarker=s.player_marker;postLag=motionLag;++postSerial;
+   postFrame=frame;postGlow=s.glow;postSharpen=s.sharpen;postMarker=s.player_marker;postRim=s.pixel_rim_intensity;postLag=motionLag;++postSerial;
   }
   if(crtActive){
    // Zoom punch scales the final quad only. Keep the CRT chain at the

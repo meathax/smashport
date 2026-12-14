@@ -232,7 +232,7 @@ struct Machine {
     void bind_shot_compass();
     void queue_aimed_sprite();
     // Per-death mirror of the player death animation and body: 0 alive, 1 retail
-    // facing, 2 mirrored. Presentation only, never saved.
+    // facing, 2 mirrored. Saved because draw commands enter hashed RAM.
     std::array<u8,2> death_mirror{};
     void mirror_player_death(u32 obj);
     static constexpr u32 aim_graphics_base = 0x02000000; // byte offset in virtual DMA graphics
@@ -278,8 +278,7 @@ struct Machine {
     // forced when !enhanced. on_variant_pickup is presentation only (pickup
     // notification): player 0/1, Variant id. It must not alter machine state.
     std::uint8_t variant_mode{};
-    // 1 while 44 or more retail enemy objects are alive (Widescreen only). A pure function of RAM at
-    // the last frame boundary, recomputed after a state load, so it is never serialized.
+    // Widescreen timing latch enters at 44 enemies and exits below 28. Saved across rollback.
     bool crowd{};
     void update_crowd();
     // Development/test only (never persisted, never set by the player build): every rolled

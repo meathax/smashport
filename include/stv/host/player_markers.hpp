@@ -13,6 +13,7 @@ struct Foot {
     int x{}, y{};
     unsigned tag{};
     bool visible{};
+    int bank{-1};  // Live contestant palette, in pen units.
 };
 using Feet = std::array<Foot, 2>;
 
@@ -86,9 +87,46 @@ inline const Atlas& atlas() {
     return pixels;
 }
 
-// Downsample four premultiplied subpixels for a native-size software frame.
+// Quantize once for identical software and GPU opacity (70% = 179/255).
+inline int rim_alpha(int percent){
+    return (std::clamp(percent,0,100)*255+50)/100;
+}
+
 inline void draw_software(std::uint32_t* rgb,int w,int h,const std::uint16_t* coverage,int pitch,
-                          const Feet& feet,int style){
+                          const Feet& feet,int style,int intensity){
+    if(style==4 && rgb && coverage){
+        const int alpha=rim_alpha(intensity);
+        if(!alpha)return;
+        // Match pixelRim in resident_display.hlsl. Pen 1 includes the
+        // checkerboard shadow. Only the original sprite can seed the rim.
+        for(int p=0;p<2;++p){
+            const auto& f=feet[p];
+            if(!f.visible || f.bank<0)continue;
+            for(int y=std::max(25,f.y-60);y<std::min(h,f.y+10);++y)
+            for(int x=std::max(0,f.x-32);x<std::min(w,f.x+32);++x){
+                if(coverage[y*pitch+x]&0x5000)continue;
+                int best=9;
+                bool top=false;
+                for(int j=-2;j<=2;++j)for(int i=-2;i<=2;++i){
+                    if(x+i<0 || x+i>=w || y+j<25 || y+j>=h)continue;
+                    const auto pen=coverage[(y+j)*pitch+x+i];
+                    if((pen&0x1fc0)!=(0x1000|f.bank) || (pen&63)<=1)continue;
+                    best=std::min(best,i*i+j*j);
+                    if(!i && j==1)top=true;
+                }
+                if(best>8)continue;
+                const unsigned rim=top ? (p?0xfff4cb:0xdfffff)
+                    : best<=2 ? (p?0xffb030:0x39ffff)
+                    : best<=5 ? (p?0xff3410:0x008aff) : 0x08132a;
+                auto& c=rgb[y*w+x];
+                auto blend=[&](int shift){
+                    return (alpha*((rim>>shift)&255u)+(255-alpha)*((c>>shift)&255u)+127)/255;
+                };
+                c=(blend(16)<<16)|(blend(8)<<8)|blend(0);
+            }
+        }
+        return;
+    }
     if(style<1 || style>3 || !rgb)return;
     const auto& pixels=atlas();
     for(int p=0;p<2;++p){

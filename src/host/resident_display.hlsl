@@ -38,7 +38,8 @@ cbuffer DisplayFx:register(b8){
  float4 postTemporal;
  float4 postBroadcast;
  float4 postMood;
- float4 footMarker[2]; // xy = tile origin in source pixels, z = style (1..3), w = opacity
+ float4 footMarker[2]; // xy = tile origin or foot, z = style, w = opacity or palette bank
+ float4 rimShift[2]; // xy = subframe offset, z = rim opacity
 };
 struct V{float4 p:SV_Position;float2 uv:TEXCOORD0;};
 V vs(uint i:SV_VertexID){V v;v.uv=float2((i<<1)&2,i&2);v.p=float4(v.uv*float2(2,-2)+float2(-1,1),0,1);return v;}
@@ -367,6 +368,25 @@ float3 heroSpill(float3 rgb,float2 xy,bool onSprite){
  float busy=smoothstep(.22,.70,dot(rgb,float3(.299,.587,.114)));
  return rgb*(1.-exp(-best*1.6)*(.08+.26*busy)*(onSprite?1.25:1.)*heroLight.x);
 }
+// Two bands outside the figure. Keep the white key on upward-facing
+// steps. Skip pen 1 so checkerboard shadows cannot light up.
+float3 pixelRim(float3 rgb,int2 q,uint bank,int player){
+ int best=9;
+ bool top=false;
+ [loop]for(int y=-2;y<=2;++y)[loop]for(int x=-2;x<=2;++x){
+  int2 at=q+int2(x,y);
+  if(at.y<25)continue;
+  uint pen=arcadePixels.Load(int3(at,0));
+  if((pen&0x1fc0u)!=(4096u|bank) || (pen&63u)<=1u)continue;
+  best=min(best,x*x+y*y);
+  if(x==0 && y==1)top=true;
+ }
+ if(top)return (player==1?float3(255,244,203):float3(223,255,255))/255.;
+ if(best<=2)return (player==1?float3(255,176,48):float3(57,255,255))/255.;
+ if(best<=5)return (player==1?float3(255,52,16):float3(0,138,255))/255.;
+ if(best<=8)return float3(8,19,42)/255.;
+ return rgb;
+}
 float4 ps(V v):SV_Target{
  float2 baseUv=v.uv;
  if(zoom>0.0)baseUv=(baseUv-.5)/(1.0+zoom)+.5;
@@ -641,7 +661,12 @@ float4 ps(V v):SV_Target{
   [unroll]for(int player=0;player<2;++player){
    float4 mark=footMarker[player];
    float2 local=(suv*float2(sw,sh)-mark.xy)*2.;
-   [branch]if(mark.z>0 && all(local>=0.) && all(local<float2(56,28))){
+   [branch]if(mark.z==4){
+    int2 q=int2(floor(sampleUv*float2(sw,sh)-rimShift[player].xy));
+    float2 d=float2(q)-mark.xy;
+    [branch]if(d.x>=-32 && d.x<32 && d.y>=-60 && d.y<10 && q.y>=25)
+     rgb=lerp(rgb,pixelRim(rgb,q-int2(sourceMode==2?68:0,0),uint(mark.w),player),rimShift[player].z);
+   }else if(mark.z>0 && all(local>=0.) && all(local<float2(56,28))){
     float2 at=local+float2(player*56,(mark.z-1.)*28.);
     float4 ink=dw>=sw*2. && dh>=sh*2. ? markerAtlas.Load(int3(int2(at),0))
               : markerAtlas.SampleLevel(linearSampler,at/float2(112,84),0);

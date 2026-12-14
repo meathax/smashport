@@ -270,7 +270,7 @@ inline std::string leaderboard_age_text(std::int64_t then, std::int64_t now) {
 
 // Preserve release identity when the service shares an allowlist token.
 // Append one board per new release. Never relabel an existing board.
-inline constexpr const char* kWideReleases[] = {"1.0.24", "1.0.25", "1.0.26"}; // starting at wide24
+inline constexpr const char* kWideReleases[] = {"1.0.24", "1.0.25", "1.0.26", "1.0.27"}; // starting at wide24
 static_assert(kWidescreenRuleset == 23 + std::size(kWideReleases) &&
               std::string_view(kWideReleases[std::size(kWideReleases)-1]) == kPlayerVersion,
               "Add the new player version and advance the Widescreen board together");

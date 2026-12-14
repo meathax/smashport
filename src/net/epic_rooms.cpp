@@ -51,6 +51,7 @@ struct EpicRooms::Impl {
     EOS_HLobbySearch search{}, census_search{};
     EOS_NotificationId incoming{}, expiration{};
     bool active{}, host{}, pending{}, failed{}, authenticating{};
+    bool gameplay_pending{};
     std::string name, lobby_id, message;
     uint64_t now{}, next_search{}, next_probe{}, next_id{1}, retry_at{}, backoff{5000};
     std::map<uint32_t, Route> routes;
@@ -327,6 +328,12 @@ struct EpicRooms::Impl {
         EOS_P2P_SendPacketOptions o{EOS_P2P_SENDPACKET_API_LATEST,local,to,&socket,channel,
             static_cast<uint32_t>(bytes.size()),bytes.data(),channel==gameplay ? EOS_FALSE : EOS_TRUE,EOS_EPacketReliability::EOS_PR_UnreliableUnordered};
         EOS_P2P_SendPacket(p2p,&o);
+        if (channel == gameplay) gameplay_pending = true;
+    }
+    void flush_gameplay() {
+        if (!gameplay_pending || !platform || failed) return;
+        gameplay_pending = false;
+        EOS_Platform_Tick(platform);
     }
     template<class F> void drain(u8 channel, F consume) {
         EOS_P2P_ReceivePacketOptions o{EOS_P2P_RECEIVEPACKET_API_LATEST,local,EOS_P2P_MAX_PACKET_SIZE,&channel};
@@ -387,6 +394,9 @@ struct EpicRooms::Impl {
         void send(const Packet& bytes) override {
             Packet packet(session.begin(),session.end());
             packet.insert(packet.end(),bytes.begin(),bytes.end()); owner.send(peer,gameplay,packet);
+            // Let the SDK service input before rollback and confirmed audio,
+            // even during a multi-tick catch-up. Keep bulk snapshot sends batched.
+            if (!bytes.empty() && bytes.front() == 'I') owner.flush_gameplay();
         }
         std::vector<Packet> poll() override {
             std::vector<Packet> packets;
@@ -427,7 +437,7 @@ void EpicRooms::tick(Lobby* room,uint64_t now) {
     if (s.active && room && s.local && !s.failed) s.pump(*room);
 }
 void EpicRooms::flush() {
-    if (impl_->platform && !impl_->failed) EOS_Platform_Tick(impl_->platform);
+    impl_->flush_gameplay();
 }
 void EpicRooms::finish() {
     close();

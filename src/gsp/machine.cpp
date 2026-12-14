@@ -224,6 +224,7 @@ u32 Machine::reset_vector() const {
 }
 
 void Machine::reset() {
+    crowd = false;
     if(!sprite_coverage.empty())enable_sprite_coverage();
     move_inputs.fill(0);
     aim_inputs.fill(0);
