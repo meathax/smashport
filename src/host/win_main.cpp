@@ -1382,6 +1382,11 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, bool use
     }
     sh::observe_ram(m.ram, f);
     f.live = scene.in_arena && game_scene_state(m) == 0x10;
+    // During a scroll the RAM camera leads the displayed room by two frames.
+    if (scene.in_arena && scene.roomIntro) {
+        f.camera_x = scene.camera_x;
+        f.camera_y = scene.camera_y;
+    }
     for (int p = 0; p < 2; ++p) {
         const auto pivot = stable_pivot(m, p, f.camera_x, f.camera_y, g_show_anchor[std::size_t(p)]);
         f.player[p] = pivot.valid; f.px[p] = pivot.x; f.py[p] = pivot.y;

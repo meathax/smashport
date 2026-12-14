@@ -380,7 +380,6 @@ struct HumanInfo {
     s32 vx_q8{}, vy_q8{};     // exact Q8.8 px/frame velocity
     s32 aim_cos_q15{};        // live 360-deg firing unit vector (from Machine::aim_inputs)
     s32 aim_sin_q15{};
-    int pressure{};
 };
 
 struct EnemyInfo {
@@ -767,8 +766,6 @@ void build_arena_intel(const Machine& m, ArenaIntel& in) {
                             e.intercept[p] = 880 - int(t) * 20;
                     }
                 }
-                if (std::abs(dx) < 88 && std::abs(dy) < 88 && dx * dx + dy * dy < 88 * 88)
-                    in.humans[p].pressure += 1 + int(e.weight);
             }
         }
     }
@@ -1092,7 +1089,6 @@ struct AimResult {
     bool urgent_enemy{};
     s32 aim_tx{};
     s32 aim_ty{};
-    int guard_p{};
 };
 
 AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, CompanionActor& a,
@@ -1113,7 +1109,6 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
         guard_p = guard_p ^ 1;
     }
     a.aggro_guard = u8(guard_p);
-    res.guard_p = guard_p;
 
     // Boss death lockout (matches retail ENDON / Scarface SKBLO / Cobra death):
     // immediately cease fire so we never shoot exploding corpses or starve explosion pools.
@@ -1223,13 +1218,6 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
         else if (e.type == 0x04u && dist < 170) sc += 125; // Jarvis Orb (laser shooter)
         if (e.weakspot) sc += 140;                         // Cobra head / Mutoid weak parts
 
-        // Bodyguard combat priority: strongly prefer enemies near or closing on OUR player
-        if (in.humans[guard_p].alive) {
-            const s32 hdx = in.humans[guard_p].x - e.x, hdy = in.humans[guard_p].y - e.y;
-            const s32 hdist = e.player_dist[guard_p];
-            if (hdist < 155) sc += (155 - hdist) * 5;
-            if (s64(e.vx_q8) * hdx + s64(e.vy_q8) * hdy > 0 && hdist < 190) sc += 115; // intercept enemies closing on our player
-        }
         sc += int(e.weight) * 95;
         if (e.is_boss) sc += 180;
         if (e.x < in.floor_x0 + 58 || e.x > in.floor_x1 - 58 || e.y < in.floor_y0 + 48) sc += 65;
@@ -1507,7 +1495,6 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
     // --------------------------------------------------- 1 & 2. Target Selection, Barrel-Pivot Aim & Firing
     const AimResult aim = step_companion_aim_and_fire(m, st, slot, a, cfg, in, active_companions, true);
     const int best_idx = aim.best_idx;
-    const int guard_p = aim.guard_p;
     const bool has_target = aim.has_target;
 
     // --------------------------------------------------- 3. Precompute 24-Direction Kinematics & Probes Once
@@ -1915,52 +1902,18 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         a.tactics_mode = 0u; // Boss Victory Watch / Phase-Transition Safe Stand-Off
         const s32 bx = in.has_dead_boss ? in.dead_boss_x : mid_x;
         const s32 by = in.has_dead_boss ? in.dead_boss_y : mid_y;
-        // Stand safely near our player while giving the exploding boss wide berth!
-        if (in.humans[guard_p].alive) {
-            const auto& h = in.humans[guard_p];
-            s32 dx = h.x - bx, dy = h.y - by;
-            const s32 d = std::max<s32>(1, s32(isqrt32(u64(s64(dx) * dx + s64(dy) * dy))));
-            const s32 push = d < 110 ? (110 - d) : 0;
-            static constexpr s32 kBossSide[4] = {-36, 36, -64, 64};
-            const s32 side = kBossSide[slot & 3];
-            goal_x = clampi(h.x + s32(s64(dx) * push / d) + side, safe_x0 + 16, safe_x1 - 16);
-            goal_y = clampi(h.y + s32(s64(dy) * push / d), safe_y0 + 14, safe_y1 - 14);
-        } else {
-            static constexpr int kViewDeg[4] = {155, 25, 205, 335};
-            const int ang = kViewDeg[slot & 3];
-            const s32 rad_x = 128, rad_y = 76;
-            goal_x = clampi(bx + s32(s64(cos_q15(ang)) * rad_x / 32767), safe_x0 + 16, safe_x1 - 16);
-            goal_y = clampi(by + s32(s64(sin_q15(ang)) * rad_y / 32767), safe_y0 + 14, safe_y1 - 14);
-        }
+        static constexpr int kViewDeg[4] = {155, 25, 205, 335};
+        const int ang = kViewDeg[slot & 3];
+        const s32 rad_x = 128, rad_y = 76;
+        goal_x = clampi(bx + s32(s64(cos_q15(ang)) * rad_x / 32767), safe_x0 + 16, safe_x1 - 16);
+        goal_y = clampi(by + s32(s64(sin_q15(ang)) * rad_y / 32767), safe_y0 + 14, safe_y1 - 14);
         in.clamp_out_of_pit(goal_x, goal_y, 10);
         has_goal = true;
     } else if (enemies_present) {
-        const bool has_owner = in.humans[guard_p].alive;
-        const auto& owner_h = in.humans[guard_p];
-        // Number the live escorts of this player, including orphaned partners
-        // during a respawn. Keep wings stable instead of rolling a new side.
-        int wing = 0, team = 0;
-        for (int o = 0; o < kMaxCompanions; ++o) {
-            if (!st.config[o].enabled || st.actors[o].state != u8(CompanionPhase::Active)) continue;
-            if ((o & 1) != guard_p && in.humans[o & 1].alive) continue;
-            ++team;
-            if (o < slot) ++wing;
-        }
-        const int flank = team < 2 ? (a.strafe_sign ? 1 : -1) : ((wing & 1) ? 1 : -1);
-        const s32 lead_x = owner_h.x + clampi(owner_h.vx_q8 * 10 / 256, -26, 26);
-        const s32 lead_y = owner_h.y + clampi(owner_h.vy_q8 * 10 / 256, -26, 26);
         const bool obstructed = has_target && in.los_blocked(wx, wy - 20, aim.aim_tx, aim.aim_ty);
-        const s32 dist_to_owner = has_owner
-            ? s32(isqrt32(u64(s64(owner_h.x - wx) * (owner_h.x - wx) + s64(owner_h.y - wy) * (owner_h.y - wy))))
-            : 0;
-
-        // Bodyguard tactical pocket refresh (every ~0.8 - 1.5s, or early if pocket gets hot or player moved away!)
         const s32 cur_anchor_x = (a.anchor_x > 0) ? (in.tlx + s32(a.anchor_x)) : wx;
         const s32 cur_anchor_y = (a.anchor_y > 0) ? (in.tly + s32(a.anchor_y)) : wy;
-        const bool owner_moved_far = has_owner &&
-            ((owner_h.x - cur_anchor_x) * (owner_h.x - cur_anchor_x) +
-             (owner_h.y - cur_anchor_y) * (owner_h.y - cur_anchor_y) > 92 * 92);
-        const bool anchor_hot = (a.anchor_x == 0) || owner_moved_far || (in.sample_threat(cur_anchor_x, cur_anchor_y) > 95);
+        const bool anchor_hot = !a.anchor_x || in.sample_threat(cur_anchor_x, cur_anchor_y) > 95;
         if (a.decision_cd > 0) --a.decision_cd;
         const bool need_angle = obstructed && a.decision_cd > 12 &&
             in.los_blocked(cur_anchor_x, cur_anchor_y - 20, aim.aim_tx, aim.aim_ty);
@@ -1971,37 +1924,36 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
                 a.strafe_sign ^= 1;
 
             int best_p = -1000000;
-            s32 px = has_owner ? owner_h.x : mid_x;
-            s32 py = has_owner ? owner_h.y : mid_y;
+            s32 px = wx, py = wy;
             for (int gy = 0; gy < ArenaIntel::kGridH; ++gy) {
                 for (int gx = 0; gx < ArenaIntel::kGridW; ++gx) {
                     const s32 cx = in.cell_center_x(gx), cy = in.cell_center_y(gy);
                     if (in.in_pit(cx, cy, 8)) continue;
                     const int thr = in.cell_threat[gy * ArenaIntel::kGridW + gx];
                     const int pthr = in.path_threat(wx, wy, cx, cy);
-                    const s32 edx = cx - in.enemy_cx, edy = cy - in.enemy_cy;
+                    // Pick a firing position for this companion's target and weapon.
+                    const s32 edx = cx - (has_target ? aim.aim_tx : in.enemy_cx);
+                    const s32 edy = cy - 20 - (has_target ? aim.aim_ty : in.enemy_cy);
                     const s32 edist = s32(isqrt32(u64(s64(edx) * edx + s64(edy) * edy)));
-                    // Favor safe cells within a natural bodyguard perimeter around our player!
-                    int sc = 260 - std::abs(int(edist) - int(mid_range)) / 2 - thr * 4 - pthr * 2;
+                    int sc = 260 - std::abs(edist - mid_range) * 2 - thr * 4 - pthr * 2;
                     if (obstructed && !in.los_blocked(cx, cy - 20, aim.aim_tx, aim.aim_ty))
                         sc += 340;
-                    if (has_owner) {
-                        const s32 hdx = cx - owner_h.x, hdy = cy - owner_h.y;
-                        const s32 hdist = s32(isqrt32(u64(s64(hdx) * hdx + s64(hdy) * hdy)));
-                        // Sweet spot ~60px from our player; strongly discourage wandering far away
-                        sc -= std::abs(int(hdist) - 62) * 3;
-                        if (hdist > 110) sc -= (int(hdist) - 110) * 4;
-                        if (hdist < 28) sc -= (28 - int(hdist)) * 5; // don't crowd directly on top of player
+                    // Leave both humans room without imposing a maximum distance.
+                    for (const auto& h : in.humans) {
+                        if (!h.alive) continue;
+                        const s32 dx = cx - h.x, dy = cy - h.y;
+                        const int dist = int(isqrt32(u64(s64(dx) * dx + s64(dy) * dy)));
+                        sc -= std::max(0, 112 - dist) * 4;
                     }
                     const s32 dmx = cx - wx, dmy = cy - wy;
                     sc -= int(isqrt32(u64(s64(dmx) * dmx + s64(dmy) * dmy))) / 5;
                     for (int o = 0; o < kMaxCompanions; ++o) {
                         if (o == slot || !st.config[o].enabled || st.actors[o].state != u8(CompanionPhase::Active)) continue;
                         const s32 odx = cx - (st.actors[o].wx_q8 >> 8), ody = cy - (st.actors[o].wy_q8 >> 8);
-                        if (odx * odx + ody * ody < 64 * 64) sc -= 80;
+                        if (odx * odx + ody * ody < 84 * 84) sc -= 80;
                         const auto& mate = st.actors[o];
-                        if (mate.anchor_x && std::abs(cx - in.tlx - mate.anchor_x) < 40 &&
-                            std::abs(cy - in.tly - mate.anchor_y) < 34) sc -= 145;
+                        if (mate.anchor_x && std::abs(cx - in.tlx - mate.anchor_x) < 72 &&
+                            std::abs(cy - in.tly - mate.anchor_y) < 52) sc -= 145;
                     }
                     sc += int(next_rng(st) % 33u) - 16;
                     if (sc > best_p) { best_p = sc; px = cx; py = cy; }
@@ -2014,49 +1966,14 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         const s32 roam_x = clampi(in.tlx + s32(a.anchor_x), safe_x0, safe_x1);
         const s32 roam_y = clampi(in.tly + s32(a.anchor_y), safe_y0, safe_y1);
 
-        // Bodyguard combat positioning: stays with and protects our owning player while fighting smartly!
         const bool target_is_heavy = (best_idx >= 0) &&
             (in.enemies[best_idx].is_boss || in.enemies[best_idx].type == 0x10u ||
              in.enemies[best_idx].type == 0x0eu || in.enemies[best_idx].type == 0x11u);
 
-        if (has_owner && dist_to_owner > 135) {
-            // 1. Bodyguard leash: player sprinted across the room, hustle back to their flank!
-            a.tactics_mode = 5u; // Escort / Follow
-            const s32 fx = clampi(lead_x + flank * 36, safe_x0, safe_x1);
-            const s32 fy = clampi(lead_y + (wing >= 2 ? 32 : -32), safe_y0, safe_y1);
-            goal_x = (fx * 2 + roam_x) / 3;
-            goal_y = (fy * 2 + roam_y) / 3;
-            has_goal = true;
-        } else if (obstructed) {
-            a.tactics_mode = 2u;
-            goal_x = roam_x;
-            goal_y = roam_y;
-            has_goal = true;
-        } else if (has_owner && owner_h.pressure >= 1) {
-            // 2. Bodyguard intercept arc when our player is under pressure
-            a.tactics_mode = 1u;
-            s32 tx = in.enemy_cx, ty = in.enemy_cy;
-            if (best_idx >= 0) { tx = in.enemies[best_idx].x; ty = in.enemies[best_idx].y; }
-            s32 vx = tx - owner_h.x, vy = ty - owner_h.y;
-            const s32 len = std::max<s32>(1, s32(isqrt32(u64(s64(vx) * vx + s64(vy) * vy))));
-            const s32 guard_r = wing >= 2 ? 12 : 48;
-            const s32 side = flank * (wing >= 2 ? 60 : 32);
-            goal_x = clampi(owner_h.x + s32(s64(vx) * guard_r / len) + s32(s64(-vy) * side / len), safe_x0, safe_x1);
-            goal_y = clampi(owner_h.y + s32(s64(vy) * guard_r / len) + s32(s64(vx) * side / len), safe_y0, safe_y1);
-            has_goal = true;
-        } else if (has_owner && owner_h.firing) {
-            // 3. Wingman / Six-O'Clock bodyguard cover while our player is firing
-            a.tactics_mode = 2u;
-            const s32 side = flank * (wing >= 2 ? 68 : 44);
-            const s32 depth = wing >= 2 ? 24 : -40;
-            const s32 bx = lead_x + s32((s64(owner_h.aim_cos_q15) * depth - s64(owner_h.aim_sin_q15) * side) / 32767);
-            const s32 by = lead_y + s32((s64(owner_h.aim_sin_q15) * depth + s64(owner_h.aim_cos_q15) * side) / 32767);
-            goal_x = clampi((bx * 2 + roam_x) / 3, safe_x0, safe_x1);
-            goal_y = clampi((by * 2 + roam_y) / 3, safe_y0, safe_y1);
-            has_goal = true;
-        } else if (target_is_heavy) {
-            // 4. Boss / Heavy elite standoff orbit while staying near our player
-            a.tactics_mode = 1u;
+        a.tactics_mode = obstructed ? 2u : 1u;
+        goal_x = roam_x;
+        goal_y = roam_y;
+        if (target_is_heavy && !obstructed) {
             const auto& t = in.enemies[best_idx];
             s32 rx = wx - t.x, ry = wy - t.y;
             const s32 rlen = std::max<s32>(1, s32(isqrt32(u64(s64(rx) * rx + s64(ry) * ry))));
@@ -2064,46 +1981,19 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
             const s32 orbit = a.strafe_sign ? 46 : -46;
             const s32 hx = clampi(t.x + s32(s64(rx) * stand / rlen) + s32(s64(-ry) * orbit / rlen), safe_x0, safe_x1);
             const s32 hy = clampi(t.y + s32(s64(ry) * stand / rlen) + s32(s64(rx) * orbit / rlen), safe_y0, safe_y1);
-            goal_x = has_owner ? (hx + roam_x + owner_h.x) / 3 : (hx * 2 + roam_x) / 3;
-            goal_y = has_owner ? (hy + roam_y + owner_h.y) / 3 : (hy * 2 + roam_y) / 3;
-            has_goal = true;
-        } else {
-            // 5. General bodyguard combat: stay anchored in our player's safe combat pocket
-            a.tactics_mode = 1u;
-            if (has_owner) {
-                goal_x = clampi((owner_h.x + roam_x * 2) / 3, safe_x0, safe_x1);
-                goal_y = clampi((owner_h.y + roam_y * 2) / 3, safe_y0, safe_y1);
-            } else {
-                goal_x = roam_x;
-                goal_y = roam_y;
-            }
-            has_goal = true;
+            goal_x = (hx * 2 + roam_x) / 3;
+            goal_y = (hy * 2 + roam_y) / 3;
         }
+        in.clamp_out_of_pit(goal_x, goal_y, 10);
+        has_goal = true;
     } else {
-        a.tactics_mode = 0u; // Calm Bodyguard Follow / Hold
-        // Quiet moment (no enemies, no exit arrow): follow our player smoothly, hold calmly when they stop!
-        const bool has_owner = in.humans[guard_p].alive;
-        const s32 cur_ax = (a.anchor_x > 0) ? (in.tlx + s32(a.anchor_x)) : wx;
-        const s32 cur_ay = (a.anchor_y > 0) ? (in.tly + s32(a.anchor_y)) : wy;
-        const bool owner_walked = has_owner &&
-            ((in.humans[guard_p].x - cur_ax) * (in.humans[guard_p].x - cur_ax) +
-             (in.humans[guard_p].y - cur_ay) * (in.humans[guard_p].y - cur_ay) > 74 * 74);
-        if (a.decision_cd > 0) --a.decision_cd;
-        if (a.decision_cd == 0 || a.anchor_x == 0 || owner_walked) {
-            a.decision_cd = u8(160 + (next_rng(st) % 70));
-            const s32 cx = has_owner ? in.humans[guard_p].x : mid_x;
-            const s32 cy = has_owner ? in.humans[guard_p].y : mid_y;
-            static constexpr int kIdleAng[4] = {150, 30, 210, 330};
-            const int ang = kIdleAng[slot & 3] + int(next_rng(st) % 36) - 18;
-            const s32 dist = 54 + int(next_rng(st) % 20);
-            s32 rx = clampi(cx + s32(s64(cos_q15(ang)) * dist / 32767), safe_x0 + 16, safe_x1 - 16);
-            s32 ry = clampi(cy + s32(s64(sin_q15(ang)) * (dist * 3 / 4) / 32767), safe_y0 + 14, safe_y1 - 14);
-            in.clamp_out_of_pit(rx, ry, 10);
-            a.anchor_x = s16(clampi(rx - in.tlx, 56, 480));
-            a.anchor_y = s16(clampi(ry - in.tly, 56, 200));
-        }
-        goal_x = clampi(in.tlx + s32(a.anchor_x), safe_x0, safe_x1);
-        goal_y = clampi(in.tly + s32(a.anchor_y), safe_y0, safe_y1);
+        // Spread out between waves. Re-evaluate as soon as combat resumes.
+        a.tactics_mode = 0;
+        a.decision_cd = 0;
+        const s32 side = (slot & 1) ? 1 : -1;
+        const s32 row = (slot & 2) ? -1 : 1;
+        goal_x = clampi(mid_x + side * (slot < 2 ? 124 : 68), safe_x0, safe_x1);
+        goal_y = clampi(mid_y + row * 40, safe_y0, safe_y1);
         in.clamp_out_of_pit(goal_x, goal_y, 10);
         has_goal = true;
     }
@@ -2201,8 +2091,7 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
         }
 
         // Dynamic 5-tier analog stick deflection (feathered like a real human thumb on a left stick!)
-        const bool rescue_sprint = (in.humans[guard_p].alive && in.humans[guard_p].pressure >= 3);
-        const s32 spd = (high_urgency || rescue_sprint) ? kMaxSpeedQ8 :
+        const s32 spd = high_urgency ? kMaxSpeedQ8 :
                         (!enemies_present && !in.exit_arrow) ? (kMaxSpeedQ8 * 68 / 100) :
                         (in.exit_arrow && !enemies_present) ? (kMaxSpeedQ8 * 92 / 100) :
                         (kiting_pressure && standing_danger < 260) ? (kMaxSpeedQ8 * 76 / 100) :

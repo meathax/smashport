@@ -516,6 +516,15 @@ public:
         // Effects live in world pixels so they stay with their room while the camera
         // pans through a door; frame pixels are only used at spawn and draw time.
         cam_x_ = float(f.camera_x); cam_y_ = float(f.camera_y);
+        // Keep the last live viewport through the entry scroll. The selector
+        // can already name the destination while the old room is still visible.
+        if (f.live) {
+            if (f.room != room_) {
+                bits_.clear();
+                volleys_.clear();
+            }
+            particle_room_ = {f.camera_x, f.camera_y, f.width, f.height};
+        }
         step_names(f);
         step_extras(f);
         calls_ = std::clamp(o.callouts, 0, 3);
@@ -658,7 +667,10 @@ public:
 
     void render(Canvas& c, const Frame& f, const Options& o) const {
         const float cx = float(f.camera_x), cy = float(f.camera_y);
-        for (const auto& b : bits_) draw_bit(c, b, cx, cy);
+        ParticleCanvas particles{c, particle_room_};
+        particles.bounds.x -= f.camera_x;
+        particles.bounds.y -= f.camera_y;
+        for (const auto& b : bits_) draw_bit(particles, b, cx, cy);
         if (holding_) return;
         if (o.popups) for (int p = 0; p < 2; ++p) draw_combo(c, f, p, o);   // no floating score numbers
         draw_call(c, f, o);
@@ -951,7 +963,21 @@ private:
 
     static bool blink(int age, int life, int tail) { return age < life - tail || ((age >> 1) & 1) == 0; }
 
-    void draw_bit(Canvas& c, const Particle& p, float cx, float cy) const {
+    // Clip individual pixels so even a bill outline or sparkle stays inside
+    // the room. Offscreen guns can still fire into it during the scroll.
+    struct ParticleCanvas {
+        Canvas& canvas;
+        Rect bounds;
+        void put(int x, int y, std::uint32_t color) {
+            if (x >= bounds.x && x < bounds.x + bounds.w && y >= bounds.y && y < bounds.y + bounds.h)
+                canvas.put(x, y, color);
+        }
+        void fill(int x, int y, int w, int h, std::uint32_t color) {
+            for (int j = 0; j < h; ++j) for (int i = 0; i < w; ++i) put(x + i, y + j, color);
+        }
+    };
+
+    void draw_bit(ParticleCanvas& c, const Particle& p, float cx, float cy) const {
         if (!blink(p.age, p.life, 12)) return;
         const int x = int(std::lround(p.x - cx)), y = int(std::lround(p.y - cy));
         switch (p.kind) {
@@ -1479,6 +1505,7 @@ private:
     std::array<int, 2> comp_last_{-1, -1}, comp_char_{-1, -1};
     bool comp_post_armed_ = false, comp_had_hold_ = false;
     int comp_delay_ = 0, comp_stage_ = 0, comp_next_slot_ = 0;
+    Rect particle_room_{};
     std::vector<Particle> bits_;
     std::vector<Volley> volleys_;
     int volley_clock_ = 0;
