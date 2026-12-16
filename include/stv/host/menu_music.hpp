@@ -47,7 +47,8 @@ public:
         board_->main_sound_write(kStrobe, 0xFD00u);
         board_->main_sound_write(Host::add_as(kStrobe, kStrobe.as), 0xFF00u);
 
-        // Warm up the sound board past boot/init and discard warm-up PCM.
+        // Warm up the sound board past boot/init without synthesizing discarded warm-up PCM.
+        board_->ym_output = false;
         const stv::snd::Atto kWarmup = {0, stv::snd::Atto::kPerSec / 2};  // 500 ms
         host_.advance(kWarmup);
         if (!board_->fault.empty()) {
@@ -55,8 +56,8 @@ public:
             return false;
         }
         board_->ym_update(host_.base);
-        std::vector<float> discard;
-        mixer_->render_until(host_.base, discard);
+        mixer_->skip_until(host_.base, board_->ym_samples);
+        board_->ym_output = true;
 
         // Trigger the retail music track (strobe low then high, matching SNDSND).
         board_->main_sound_write(host_.base, static_cast<uint16_t>(0xFD00u | track_code));

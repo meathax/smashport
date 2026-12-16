@@ -592,22 +592,31 @@ class Emitter:
 # dead status-flag stores. Every original label and slow path is kept, so
 # resumption at any instruction and every boundary are unchanged.
 _FAST_CYC = re.compile(r"^c\.cyc \+= (\d+);$")
+_FAST_CYC_CROWD = re.compile(r"^c\.cyc \+= enhanced_crowd\(m\) \? (0|1) : (\d+);$")
 _FAST_CHK = re.compile(r"^if \(c\.cyc >= m\.next_event_cycle\) return m\.boundary\((0x[0-9a-f]{8}u)\);$")
-_FAST_BAD = re.compile(r"\bm\b|return|goto|boundary|\bcyc\b|c\.pc\b|l8_cov|enhanced|\b(?:rf|wf|wb|rb|rl|wl|push|pop|rlong|wlong|rfield|wfield)\b")
+_FAST_BAD = re.compile(r"\bm\b|return|goto|boundary|\bcyc\b|c\.pc\b|l8_cov|STV_L8_COV|enhanced|\b(?:rf|wf|wb|rb|rl|wl|push|pop|rlong|wlong|rfield|wfield)\b")
 _GOTO = re.compile(r"goto L_([0-9a-f]{8});")
 
 
 def fast_core(body, nxt):
-    """(statements, cycles) when the instruction is register-only, else None."""
+    """(statements, normal_cycles, crowd_cycles) when the instruction is register-only, else None."""
     if len(body) < 2:
         return None
-    mc, mk = _FAST_CYC.match(body[-2]), _FAST_CHK.match(body[-1])
-    if not mc or not mk or mk.group(1) != h(nxt):
+    mk = _FAST_CHK.match(body[-1])
+    if not mk or mk.group(1) != h(nxt):
         return None
+    mc = _FAST_CYC.match(body[-2])
+    if mc:
+        r_cyc = c_cyc = int(mc.group(1))
+    else:
+        mc2 = _FAST_CYC_CROWD.match(body[-2])
+        if not mc2:
+            return None
+        c_cyc, r_cyc = int(mc2.group(1)), int(mc2.group(2))
     core = body[:-2]
     if any(_FAST_BAD.search(b) for b in core):
         return None
-    return core, int(mc.group(1))
+    return core, r_cyc, c_cyc
 
 
 def emit_chunk_instructions(lines, recs, chunk_pcs, min_run=2):
@@ -632,14 +641,18 @@ def emit_chunk_instructions(lines, recs, chunk_pcs, min_run=2):
         lines.append(cov)
         if k in heads:
             end = heads[k]
-            total = sum(cores[x][1] for x in range(k, end))
+            r_sum = sum(cores[x][1] for x in range(k, end))
+            c_sum = sum(cores[x][2] for x in range(k, end))
             after = recs[end - 1][4]
-            lines.append(f"  if (c.cyc + {total}u < m.next_event_cycle) {{   // register-only run of {end - k}")
+            if c_sum == r_sum:
+                lines.append(f"  if (c.cyc + {r_sum}u < m.next_event_cycle) {{   // register-only run of {end - k}")
+            else:
+                lines.append(f"  if (const u64 run_cyc = enhanced_crowd(m) ? {c_sum}ull : {r_sum}ull; c.cyc + run_cyc < m.next_event_cycle) {{   // register-only run of {end - k}")
             for x in range(k + 1, end):
                 lines.append("  " + recs[x][2].strip())
             for x in range(k, end):
                 lines.append("    { " + " ".join(cores[x][0]) + " }")
-            lines.append(f"    c.cyc += {total};")
+            lines.append(f"    c.cyc += {r_sum};" if c_sum == r_sum else "    c.cyc += run_cyc;")
             lines.append(f"    goto L_{after:08x};" if after in chunk_pcs else f"    return {h(after)};")
             lines.append("  }")
         lines.extend("  " + b for b in body)

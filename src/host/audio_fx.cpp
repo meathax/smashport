@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
 #include <xmmintrin.h>
 #define STV_AUDIO_FTZ 1
@@ -51,10 +52,22 @@ void AudioFx::configure(uint32_t rate, const AudioFxSettings& s) {
     highpass(wide_hp_.b0, wide_hp_.b1, wide_hp_.b2, wide_hp_.a1, wide_hp_.a2, r, 300.0f, 0.707f);
     static constexpr int kComb[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
     static constexpr int kAp[4] = {556, 441, 341, 225};
+    std::size_t total = 0;
     for (int c = 0; c < 2; ++c) {
-        for (int i = 0; i < 8; ++i) comb_[c][i].buf.assign(scaled(kComb[i] + c * 23, rate_), 0.0f);
-        for (int i = 0; i < 4; ++i) ap_[c][i].buf.assign(scaled(kAp[i] + c * 23, rate_), 0.0f);
+        for (int i = 0; i < 8; ++i) {
+            const std::size_t len = scaled(kComb[i] + c * 23, rate_);
+            comb_[c][i].off = total;
+            comb_[c][i].len = len;
+            total += len;
+        }
+        for (int i = 0; i < 4; ++i) {
+            const std::size_t len = scaled(kAp[i] + c * 23, rate_);
+            ap_[c][i].off = total;
+            ap_[c][i].len = len;
+            total += len;
+        }
     }
+    reverb_buf_.assign(total, 0.0f);
     // Studio: the TV set, a bright medium room. Arena: a big hall.
     const bool arena = s_.reverb == 2;
     room_ = arena ? 0.86f : 0.74f;
@@ -72,9 +85,10 @@ void AudioFx::reset() {
     for (int c = 0; c < 2; ++c) {
         lp_[c].clear(); shelf_[c].clear();
         dc_x_[c] = dc_y_[c] = 0;
-        for (auto& k : comb_[c]) { std::fill(k.buf.begin(), k.buf.end(), 0.0f); k.i = 0; k.store = 0; }
-        for (auto& a : ap_[c]) { std::fill(a.buf.begin(), a.buf.end(), 0.0f); a.i = 0; }
+        for (auto& k : comb_[c]) { k.i = 0; k.store = 0; }
+        for (auto& a : ap_[c]) { a.i = 0; }
     }
+    std::fill(reverb_buf_.begin(), reverb_buf_.end(), 0.0f);
     std::fill(wide_buf_.begin(), wide_buf_.end(), 0.0f);
     std::fill(pre_.begin(), pre_.end(), 0.0f);
     wide_i_ = pre_i_ = 0;
@@ -94,53 +108,74 @@ void AudioFx::process(float* lr, std::size_t frames) {
         ~FlushDenormals() { _mm_setcsr(saved); }
     } flush;
 #endif
-    const float feedback = room_, damp = damp_;
-    for (std::size_t n = 0; n < frames; ++n) {
-        float l = lr[2 * n], r = lr[2 * n + 1];
-        if (!std::isfinite(l)) l = 0;
-        if (!std::isfinite(r)) r = 0;
-        if (s_.hifi) {
-            float* x[2] = {&l, &r};
-            for (int c = 0; c < 2; ++c) {
-                const float in = *x[c];
-                dc_y_[c] = in - dc_x_[c] + dc_r_ * dc_y_[c];
-                dc_x_[c] = in;
-                *x[c] = 1.25f * shelf_[c].run(lp_[c].run(dc_y_[c]));   // headroom freed by the DC offset
+    const bool do_hifi = s_.hifi;
+    const bool do_wide = s_.wide && !wide_buf_.empty();
+    const bool do_reverb = s_.reverb != 0 && !pre_.empty();
+    auto run = [&](auto hifi_tag, auto wide_tag, auto reverb_tag) {
+        constexpr bool kHifi = decltype(hifi_tag)::value;
+        constexpr bool kWide = decltype(wide_tag)::value;
+        constexpr bool kReverb = decltype(reverb_tag)::value;
+        [[maybe_unused]] const float feedback = room_, damp = damp_, wet = wet_;
+        [[maybe_unused]] float* const rbuf = reverb_buf_.data();
+        [[maybe_unused]] const std::size_t wide_len = wide_buf_.size();
+        [[maybe_unused]] const std::size_t pre_len = pre_.size();
+        for (std::size_t n = 0; n < frames; ++n) {
+            float l = lr[2 * n], r = lr[2 * n + 1];
+            if (!std::isfinite(l)) l = 0;
+            if (!std::isfinite(r)) r = 0;
+            if constexpr (kHifi) {
+                dc_y_[0] = l - dc_x_[0] + dc_r_ * dc_y_[0];
+                dc_x_[0] = l;
+                l = 1.25f * shelf_[0].run(lp_[0].run(dc_y_[0]));   // headroom freed by the DC offset
+                dc_y_[1] = r - dc_x_[1] + dc_r_ * dc_y_[1];
+                dc_x_[1] = r;
+                r = 1.25f * shelf_[1].run(lp_[1].run(dc_y_[1]));
             }
-        }
-        if (s_.wide && !wide_buf_.empty()) {
-            const float mid = 0.5f * (l + r);
-            const float d = wide_buf_[wide_i_];
-            wide_buf_[wide_i_] = mid;
-            if (++wide_i_ == wide_buf_.size()) wide_i_ = 0;
-            const float side = 0.22f * wide_hp_.run(d);   // L/R opposite: cancels in a mono sum
-            l += side;
-            r -= side;
-        }
-        if (s_.reverb && !pre_.empty()) {
-            const float in = verb_lp_.run(verb_hp_.run(0.5f * (l + r))) * 0.03f;
-            const float delayed = pre_[pre_i_];
-            pre_[pre_i_] = in;
-            if (++pre_i_ == pre_.size()) pre_i_ = 0;
-            float out[2] = {0, 0};
-            for (int c = 0; c < 2; ++c) {
-                for (auto& k : comb_[c]) out[c] += k.run(delayed, feedback, damp);
-                for (auto& a : ap_[c]) out[c] = a.run(out[c]);
+            if constexpr (kWide) {
+                const float mid = 0.5f * (l + r);
+                const float d = wide_buf_[wide_i_];
+                wide_buf_[wide_i_] = mid;
+                if (++wide_i_ == wide_len) wide_i_ = 0;
+                const float side = 0.22f * wide_hp_.run(d);   // L/R opposite: cancels in a mono sum
+                l += side;
+                r -= side;
             }
-            l += wet_ * out[0];
-            r += wet_ * out[1];
+            if constexpr (kReverb) {
+                const float in = verb_lp_.run(verb_hp_.run(0.5f * (l + r))) * 0.03f;
+                const float delayed = pre_[pre_i_];
+                pre_[pre_i_] = in;
+                if (++pre_i_ == pre_len) pre_i_ = 0;
+                float out0 = 0.0f, out1 = 0.0f;
+                for (auto& k : comb_[0]) out0 += k.run(rbuf, delayed, feedback, damp);
+                for (auto& a : ap_[0]) out0 = a.run(rbuf, out0);
+                for (auto& k : comb_[1]) out1 += k.run(rbuf, delayed, feedback, damp);
+                for (auto& a : ap_[1]) out1 = a.run(rbuf, out1);
+                l += wet * out0;
+                r += wet * out1;
+            }
+            // Peak limiter at -1 dBFS with a soft knee for anything that still overshoots.
+            const float peak = std::max(std::fabs(l), std::fabs(r));
+            env_ += (peak > env_ ? attack_ : release_) * (peak - env_);
+            const float ceiling = 0.89f;
+            const float want = env_ > ceiling ? ceiling / env_ : 1.0f;
+            gain_ += (want < gain_ ? 0.5f : release_ * 8.0f) * (want - gain_);
+            l *= gain_;
+            r *= gain_;
+            auto soft = [](float v) { const float a = std::fabs(v); return a < 0.9f ? v : std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) * 10.0f), v); };
+            lr[2 * n] = soft(l);
+            lr[2 * n + 1] = soft(r);
         }
-        // Peak limiter at -1 dBFS with a soft knee for anything that still overshoots.
-        const float peak = std::max(std::fabs(l), std::fabs(r));
-        env_ += (peak > env_ ? attack_ : release_) * (peak - env_);
-        const float ceiling = 0.89f;
-        const float want = env_ > ceiling ? ceiling / env_ : 1.0f;
-        gain_ += (want < gain_ ? 0.5f : release_ * 8.0f) * (want - gain_);
-        l *= gain_;
-        r *= gain_;
-        auto soft = [](float v) { const float a = std::fabs(v); return a < 0.9f ? v : std::copysign(0.9f + 0.1f * std::tanh((a - 0.9f) * 10.0f), v); };
-        lr[2 * n] = soft(l);
-        lr[2 * n + 1] = soft(r);
+    };
+    const int mode = (do_hifi ? 4 : 0) | (do_wide ? 2 : 0) | (do_reverb ? 1 : 0);
+    switch (mode) {
+    case 1: run(std::false_type{}, std::false_type{}, std::true_type{}); break;
+    case 2: run(std::false_type{}, std::true_type{}, std::false_type{}); break;
+    case 3: run(std::false_type{}, std::true_type{}, std::true_type{}); break;
+    case 4: run(std::true_type{}, std::false_type{}, std::false_type{}); break;
+    case 5: run(std::true_type{}, std::false_type{}, std::true_type{}); break;
+    case 6: run(std::true_type{}, std::true_type{}, std::false_type{}); break;
+    case 7: run(std::true_type{}, std::true_type{}, std::true_type{}); break;
+    default: run(std::false_type{}, std::false_type{}, std::false_type{}); break;
     }
 }
 

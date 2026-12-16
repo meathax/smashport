@@ -2449,16 +2449,30 @@ void blit_companion_frame(Machine& m, int slot, u32 hdr, int anchor_sx, int anch
     const bool has_back = !m.presentation_back.empty();
     const bool has_depth = !m.presentation_depth.empty();
 
-    for (int j = 0; j < r.h; ++j) {
+    const int min_dx = std::max(VIS_MINX, clip_x0);
+    const int max_dx = std::min(int(m.vram_w) - 1, clip_x1);
+    if (min_dx > max_dx) return;
+    int i0, i1;
+    if (!mirror) {
+        i0 = std::max(0, min_dx - (anchor_sx - r.ax));
+        i1 = std::min(r.w, max_dx - (anchor_sx - r.ax) + 1);
+    } else {
+        i0 = std::max(0, (anchor_sx + r.ax) - max_dx);
+        i1 = std::min(r.w, (anchor_sx + r.ax) - min_dx + 1);
+    }
+    if (i0 >= i1) return;
+    const int j0 = std::max(0, std::max(VIS_MINY, clip_y0) - (anchor_sy - r.ay));
+    const int j1 = std::min(r.h, VIS_MAXY - (anchor_sy - r.ay) + 1);
+    if (j0 >= j1) return;
+
+    for (int j = j0; j < j1; ++j) {
         const int dy = anchor_sy - r.ay + j;
-        if (dy < VIS_MINY || dy > VIS_MAXY || dy < clip_y0) continue;
         const std::size_t src_row = r.off + std::size_t(j) * std::size_t(r.stride);
         const std::size_t dst_row = std::size_t(dy) * m.vram_w;
-        for (int i = 0; i < r.w; ++i) {
+        for (int i = i0; i < i1; ++i) {
             const u8 pen = src[src_row + std::size_t(i)];
             if (!pen) continue;
             const int dx = mirror ? (anchor_sx + r.ax - i) : (anchor_sx - r.ax + i);
-            if (dx < VIS_MINX || dx >= int(m.vram_w) || dx < clip_x0 || dx > clip_x1) continue;
             const std::size_t off = dst_row + std::size_t(dx);
             if (is_hud_pixel(m, off)) continue;
 
@@ -3247,14 +3261,18 @@ void companions_render(Machine& m) {
         if (gx >= max_x - 96 && gx <= max_x) rgt_clip_x1 = VIS_MINX + ((gw <= 8 ? gx + gw + 16 : gx - 1) - tlx);
     }
 
+    const bool skip_raster = m.skip_presentation_pixels && m.skip_frame_pixels;
+
     // 1. Beams (sniper sightlines, proton streams, repulsors, lightning arcs, devil lasers)
-    for (const auto& b : st.beams) {
-        if (!b.active) continue;
-        const u16 base = u16(kCompanionFxBank << 6);
-        const u16 col = u16(base | nearest_fx_pen(m, b.rgb));
-        const u16 core = (b.kind == 3) ? col : u16(base | 3u);
-        draw_fx_beam(m, VIS_MINX + b.x0, VIS_MINY + b.y0, VIS_MINX + b.x1, VIS_MINY + b.y1,
-                     col, core, b.width, b.kind, b.life, b.max_life, u32(m.frame_number * 67u + u32(b.slot) * 19u));
+    if (!skip_raster) {
+        for (const auto& b : st.beams) {
+            if (!b.active) continue;
+            const u16 base = u16(kCompanionFxBank << 6);
+            const u16 col = u16(base | nearest_fx_pen(m, b.rgb));
+            const u16 core = (b.kind == 3) ? col : u16(base | 3u);
+            draw_fx_beam(m, VIS_MINX + b.x0, VIS_MINY + b.y0, VIS_MINX + b.x1, VIS_MINY + b.y1,
+                         col, core, b.width, b.kind, b.life, b.max_life, u32(m.frame_number * 67u + u32(b.slot) * 19u));
+        }
     }
 
     // 2. Prepare Y-sorted companion bodies.
@@ -3402,37 +3420,39 @@ void companions_render(Machine& m) {
     }
 
     // Draw companion bodies (legs + signature-weapon torso OR PDTH death)
-    for (int oi = 0; oi < order_n; ++oi) {
-        const auto& pc = prepared[oi];
-        if (!pc.visible) continue;
-        const int slot = pc.slot;
-        const auto& a = st.actors[slot];
-        const auto& cfg = st.config[slot];
+    if (!skip_raster) {
+        for (int oi = 0; oi < order_n; ++oi) {
+            const auto& pc = prepared[oi];
+            if (!pc.visible) continue;
+            const int slot = pc.slot;
+            const auto& a = st.actors[slot];
+            const auto& cfg = st.config[slot];
 
-        if (pc.dying) {
-            const int df = clampi(int(a.state_timer / 2), 0, 23);
-            blit_companion_frame(m, slot, kDeathHdr[df], pc.anchor_sx, pc.anchor_sy, a.death_mirror != 0, false,
-                                 pc.clip_x0, pc.clip_x1, pc.clip_y0, Machine::static_foreground_tag, pc.comp_depth);
-            continue;
+            if (pc.dying) {
+                const int df = clampi(int(a.state_timer / 2), 0, 23);
+                blit_companion_frame(m, slot, kDeathHdr[df], pc.anchor_sx, pc.anchor_sy, a.death_mirror != 0, false,
+                                     pc.clip_x0, pc.clip_x1, pc.clip_y0, Machine::static_foreground_tag, pc.comp_depth);
+                continue;
+            }
+
+            // Legs (run cycle driven by distance moved, or planted stance when stationary)
+            const bool moving = (std::abs(a.vx_q8) + std::abs(a.vy_q8)) > 48;
+            const DirArt ldir = kDirArt[moving ? (a.move_dir8 & 7) : (a.aim_dir8 & 7)];
+            const u32 legs_hdr = moving
+                                     ? kRunLegsHdr[ldir.idx][(a.leg_anim_q8 >> 8) % 10u]
+                                     : kStanceLegsHdr[ldir.idx];
+            blit_companion_frame(m, slot, legs_hdr, pc.anchor_sx, pc.anchor_sy, ldir.mirror, true,
+                                 pc.clip_x0, pc.clip_x1, pc.clip_y0, pc.motion_tag, pc.comp_depth);
+
+            // Torso + Character's Signature Weapon Block (independently tracks 360-deg aim!)
+            const auto& w = companion_weapon(cfg.char_id);
+            const int blk = clampi(int(w.torso_block), 0, 5);
+            const DirArt tdir = kDirArt[a.aim_dir8 & 7];
+            const int recoil_idx = (a.recoil > 2) ? 1 : 0;
+            const u32 torso_hdr = kTorsoHdr[blk][tdir.idx][recoil_idx];
+            blit_companion_frame(m, slot, torso_hdr, pc.anchor_sx, pc.anchor_sy, tdir.mirror, false,
+                                 pc.clip_x0, pc.clip_x1, pc.clip_y0, pc.motion_tag, pc.comp_depth);
         }
-
-        // Legs (run cycle driven by distance moved, or planted stance when stationary)
-        const bool moving = (std::abs(a.vx_q8) + std::abs(a.vy_q8)) > 48;
-        const DirArt ldir = kDirArt[moving ? (a.move_dir8 & 7) : (a.aim_dir8 & 7)];
-        const u32 legs_hdr = moving
-                                 ? kRunLegsHdr[ldir.idx][(a.leg_anim_q8 >> 8) % 10u]
-                                 : kStanceLegsHdr[ldir.idx];
-        blit_companion_frame(m, slot, legs_hdr, pc.anchor_sx, pc.anchor_sy, ldir.mirror, true,
-                             pc.clip_x0, pc.clip_x1, pc.clip_y0, pc.motion_tag, pc.comp_depth);
-
-        // Torso + Character's Signature Weapon Block (independently tracks 360-deg aim!)
-        const auto& w = companion_weapon(cfg.char_id);
-        const int blk = clampi(int(w.torso_block), 0, 5);
-        const DirArt tdir = kDirArt[a.aim_dir8 & 7];
-        const int recoil_idx = (a.recoil > 2) ? 1 : 0;
-        const u32 torso_hdr = kTorsoHdr[blk][tdir.idx][recoil_idx];
-        blit_companion_frame(m, slot, torso_hdr, pc.anchor_sx, pc.anchor_sy, tdir.mirror, false,
-                             pc.clip_x0, pc.clip_x1, pc.clip_y0, pc.motion_tag, pc.comp_depth);
     }
 
     // 3. Foreground arcing lobbed bombs & spinning boomerangs
@@ -3454,7 +3474,7 @@ void companions_render(Machine& m) {
         const u16 motion_tag = update_q8_motion(m.companion_lob_motion_hist[std::size_t(li)],
                                                 lob_x_q8, lob_y_q8, lob_tag, lob_ord, true);
         if (motion_tag == lob_tag) m.presentation_motion_ext[lob_tag][3] = float(Machine::kDepthHud);
-        draw_lob_sprite(m, l, tlx, tly, motion_tag);
+        if (!skip_raster) draw_lob_sprite(m, l, tlx, tly, motion_tag);
     }
 }
 

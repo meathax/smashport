@@ -57,7 +57,8 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // Ruleset 24 accounts for crossing fire and wall-limited escape routes.
 // Rulesets 25 through 27 use separate boards with the same offline replay rules as 24.
 // Ruleset 28 gives companions independent movement and firing positions.
-inline constexpr std::uint8_t kWidescreenRuleset = 28;
+// Ruleset 29 labels the 1.0.29 board with identical offline replay rules to 28.
+inline constexpr std::uint8_t kWidescreenRuleset = 29;
 
 class ReplayProof {
 public:

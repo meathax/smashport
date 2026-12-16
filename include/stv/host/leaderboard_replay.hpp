@@ -20,11 +20,11 @@ namespace stv::host {
 // Viewing only. Rules 22 through 28 differ in companion AI. Check the
 // entire power-on history, including games before the displayed score.
 constexpr bool compatible_full_rules(int rules) {
-    return rules == kWidescreenRuleset;
+    return rules == kWidescreenRuleset || (kWidescreenRuleset == 29 && rules == 28);
 }
 
 constexpr bool compatible_solo_rules(int rules) {
-    return kWidescreenRuleset == 28 && rules >= 22 && rules <= 27;
+    return kWidescreenRuleset == 29 && rules >= 22 && rules <= 27;
 }
 
 inline bool can_watch_replay(const ReplayProof::Decoded& proof, bool wide) {

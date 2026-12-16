@@ -62,12 +62,25 @@ struct Cpu {
     uint64_t due{~0ull};            // earliest pending event threshold
     bool nmi_asserted{}, nmi_line{}, firq_line{}, irq_line{}, lds{};
     Board* bd{};
+    uint8_t* ram_ptr{};
+    const uint8_t* rom_ptr{};
 
     uint16_t d() const { return uint16_t((a << 8) | b); }
     void setd(uint16_t v) { a = uint8_t(v >> 8); b = uint8_t(v); }
 
-    uint8_t rd(uint16_t addr);
-    void wr(uint16_t addr, uint8_t v);
+    inline uint8_t rd(uint16_t addr) {
+        ++cyc;
+        if (addr >= 0x8000) return rom_ptr[addr - 0x8000];
+        if (addr < 0x2000) return ram_ptr[addr & 0x7ff];
+        return read_io(addr);
+    }
+    inline void wr(uint16_t addr, uint8_t v) {
+        ++cyc;
+        if (addr < 0x2000) { ram_ptr[addr & 0x7ff] = v; return; }
+        write_slow(addr, v);
+    }
+    uint8_t read_io(uint16_t addr);
+    void write_slow(uint16_t addr, uint8_t v);
     bool service();                 // apply due events; true = CPU was reset, abandon the instruction
     bool sync_wait();               // SYNC: wait for an interrupt line
     bool cwai_wait();               // CWAI: wait, then take the interrupt (sets pc)

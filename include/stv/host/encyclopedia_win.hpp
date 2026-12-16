@@ -192,8 +192,10 @@ private:
 
     // ---- ROM binding: decoded image headers and palettes for this ROM revision
     struct Img { int w = 0, h = 0, ax = 0, ay = 0, stride = 0; std::size_t off = 0; bool ok = false; };
-    std::vector<Img> img_;
-    std::vector<std::vector<std::uint8_t>> shadow_;   // per image: 1 = retail drop-shadow pixel, not drawn
+    mutable std::vector<Img> img_;
+    mutable std::vector<std::vector<std::uint8_t>> shadow_;   // per image: 1 = retail drop-shadow pixel, not drawn
+    mutable std::vector<std::uint8_t> img_ready_;
+    mutable std::vector<std::uint8_t> decode_px_;
     std::vector<std::array<std::uint32_t, 64>> pal_;
     std::vector<std::array<bool, 64>> dark_;   // pens dark enough to be the retail checker drop shadow
     std::vector<int> pal_n_;
@@ -222,42 +224,49 @@ private:
         }
         img_.assign(std::size(ency::kEncyImage), {});
         shadow_.assign(std::size(ency::kEncyImage), {});
-        std::vector<std::uint8_t> px;
-        for (std::size_t i = 0; i < img_.size(); ++i) {
-            const auto& e = ency::kEncyImage[i];
-            Img& r = img_[i];
-            r.w = int(word(e.header)); r.h = int(word(e.header + 0x10));
-            r.ax = std::int16_t(word(e.header + 0x20)); r.ay = std::int16_t(word(e.header + 0x30));
-            std::uint32_t src = word(e.header + 0x40) | (word(e.header + 0x50) << 16);
-            if (src >= 0x02000000u) src -= 0x02000000u;
-            r.off = src >> 3; r.stride = (r.w + 3) & ~3;
-            if (r.w <= 0 || r.h <= 0 || r.w > 400 || r.h > 300 || r.off + std::size_t(r.stride) * std::size_t(r.h) > m.gfx.size()) continue;
-            px.resize(std::size_t(r.w) * std::size_t(r.h));
-            for (int y = 0; y < r.h; ++y)
-                std::copy_n(m.gfx.begin() + std::ptrdiff_t(r.off + std::size_t(y) * std::size_t(r.stride)), r.w, px.begin() + std::ptrdiff_t(y * r.w));
-            r.ok = character::crc32(px.data(), px.size()) == e.crc;
-            if (!r.ok) continue;
-            // Retail drop shadow: a checker of one dark pen. Seeds are dark pixels with no same-pen
-            // 4-neighbour; from there it is followed up and along the checker (diagonal-below or
-            // two-apart in the row), so dots that touch a same-coloured body go too while solid
-            // dark body pixels and outlines stay.
-            const auto& dark = dark_[e.palette];
-            auto& sh = shadow_[i];
-            sh.assign(px.size(), 0);
-            auto pen = [&](int x, int y) -> int { return x < 0 || y < 0 || x >= r.w || y >= r.h ? -1 : px[std::size_t(y * r.w + x)]; };
-            auto gone = [&](int x, int y) { return x >= 0 && y >= 0 && x < r.w && y < r.h && sh[std::size_t(y * r.w + x)]; };
-            for (int y = r.h - 1; y >= 0; --y) {
-                auto cand = [&](int x) {
-                    const int c = pen(x, y);
-                    return c > 0 && c < 64 && dark[std::size_t(c)] && pen(x - 1, y) != c && pen(x + 1, y) != c && (pen(x, y + 1) != c || gone(x, y + 1));
-                };
-                for (int x = 0; x < r.w; ++x)
-                    if (cand(x) && (pen(x, y - 1) != pen(x, y) || gone(x - 1, y + 1) || gone(x + 1, y + 1)) &&
-                        (gone(x - 1, y + 1) || gone(x + 1, y + 1) || (pen(x, y - 1) != pen(x, y) && pen(x, y + 1) != pen(x, y))))
-                        sh[std::size_t(y * r.w + x)] = 1;
-                for (int x = 2; x < r.w; ++x) if (!gone(x, y) && cand(x) && gone(x - 2, y)) sh[std::size_t(y * r.w + x)] = 1;
-                for (int x = r.w - 3; x >= 0; --x) if (!gone(x, y) && cand(x) && gone(x + 2, y)) sh[std::size_t(y * r.w + x)] = 1;
-            }
+        img_ready_.assign(std::size(ency::kEncyImage), 0);
+    }
+    void ensure_img(const gsp::Machine& m, std::size_t i) const {
+        if (i >= img_ready_.size() || img_ready_[i]) return;
+        img_ready_[i] = 1;
+        auto word = [&](std::uint32_t a) -> std::uint32_t {
+            const std::uint32_t idx = (a - 0xff800000u) >> 4;
+            return a >= 0xff800000u && idx < m.prog.size() ? m.prog[idx] : 0u;
+        };
+        const auto& e = ency::kEncyImage[i];
+        Img& r = img_[i];
+        r.w = int(word(e.header)); r.h = int(word(e.header + 0x10));
+        r.ax = std::int16_t(word(e.header + 0x20)); r.ay = std::int16_t(word(e.header + 0x30));
+        std::uint32_t src = word(e.header + 0x40) | (word(e.header + 0x50) << 16);
+        if (src >= 0x02000000u) src -= 0x02000000u;
+        r.off = src >> 3; r.stride = (r.w + 3) & ~3;
+        if (r.w <= 0 || r.h <= 0 || r.w > 400 || r.h > 300 || r.off + std::size_t(r.stride) * std::size_t(r.h) > m.gfx.size()) return;
+        auto& px = decode_px_;
+        px.resize(std::size_t(r.w) * std::size_t(r.h));
+        for (int y = 0; y < r.h; ++y)
+            std::copy_n(m.gfx.begin() + std::ptrdiff_t(r.off + std::size_t(y) * std::size_t(r.stride)), r.w, px.begin() + std::ptrdiff_t(y * r.w));
+        r.ok = character::crc32(px.data(), px.size()) == e.crc;
+        if (!r.ok) return;
+        // Retail drop shadow: a checker of one dark pen. Seeds are dark pixels with no same-pen
+        // 4-neighbour; from there it is followed up and along the checker (diagonal-below or
+        // two-apart in the row), so dots that touch a same-coloured body go too while solid
+        // dark body pixels and outlines stay.
+        const auto& dark = dark_[e.palette];
+        auto& sh = shadow_[i];
+        sh.assign(px.size(), 0);
+        auto pen = [&](int x, int y) -> int { return x < 0 || y < 0 || x >= r.w || y >= r.h ? -1 : px[std::size_t(y * r.w + x)]; };
+        auto gone = [&](int x, int y) { return x >= 0 && y >= 0 && x < r.w && y < r.h && sh[std::size_t(y * r.w + x)]; };
+        for (int y = r.h - 1; y >= 0; --y) {
+            auto cand = [&](int x) {
+                const int c = pen(x, y);
+                return c > 0 && c < 64 && dark[std::size_t(c)] && pen(x - 1, y) != c && pen(x + 1, y) != c && (pen(x, y + 1) != c || gone(x, y + 1));
+            };
+            for (int x = 0; x < r.w; ++x)
+                if (cand(x) && (pen(x, y - 1) != pen(x, y) || gone(x - 1, y + 1) || gone(x + 1, y + 1)) &&
+                    (gone(x - 1, y + 1) || gone(x + 1, y + 1) || (pen(x, y - 1) != pen(x, y) && pen(x, y + 1) != pen(x, y))))
+                    sh[std::size_t(y * r.w + x)] = 1;
+            for (int x = 2; x < r.w; ++x) if (!gone(x, y) && cand(x) && gone(x - 2, y)) sh[std::size_t(y * r.w + x)] = 1;
+            for (int x = r.w - 3; x >= 0; --x) if (!gone(x, y) && cand(x) && gone(x + 2, y)) sh[std::size_t(y * r.w + x)] = 1;
         }
     }
 
@@ -397,6 +406,7 @@ private:
         const auto& fr = ency::kEncyFrame[f];
         for (int p = fr.first; p < fr.first + fr.count; ++p) {
             const auto& pt = ency::kEncyPart[p];
+            ensure_img(m, std::size_t(pt.image));
             const Img& im = img_[pt.image];
             if (!im.ok) continue;
             const int pi = ency::kEncyImage[pt.image].palette;

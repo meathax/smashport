@@ -222,9 +222,23 @@ float dNoise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
  return lerp(lerp(dHash(i),dHash(i+float2(1,0)),f.x),lerp(dHash(i+float2(0,1)),dHash(i+1),f.x),f.y);}
 float dFbm(float2 p){float a=.5,s=0;[unroll]for(int i=0;i<4;i++){s+=a*dNoise(p);p=p*2.07+float2(17.1,9.3);a*=.48;}return s/.92;}
 float3 hiresFire(float3 rgb,float2 uv,bool sprite,bool linearHdr){
+ if(sprite)return rgb;
  float2 xy=uv*float2(sw,sh);int2 c=int2(floor(xy));
- float H=0,wsum=0;float3 col=0;float2 heatSlope=0;bool own=false;
+ int2 q0=clamp(c,int2(0,0),int2(sw-1,sh-1));
+ float h0;float3 col0;
+ if(linearHdr){
+  float4 t0=hdrImage.Load(int3(q0,0));
+  h0=t0.a;col0=t0.rgb;
+ }else{
+  uint t0=image.Load(int3(q0,0));
+  h0=float(t0>>24)/255.;col0=unpack(t0);
+ }
+ if(h0<=0.004)return rgb;
+ float w0=saturate(1-length(xy-(float2(q0)+.5))/1.75);w0=w0*w0*(3-2*w0);
+ float hw0=h0*w0;
+ float H=hw0,wsum=hw0;float3 col=col0*hw0;float2 heatSlope=0;
  [unroll]for(int j=-1;j<=1;j++)[unroll]for(int i=-1;i<=1;i++){
+  if(i==0 && j==0)continue;
   int2 q=clamp(c+int2(i,j),int2(0,0),int2(sw-1,sh-1));
   float h;float3 tapCol;
   if(linearHdr){
@@ -235,12 +249,11 @@ float3 hiresFire(float3 rgb,float2 uv,bool sprite,bool linearHdr){
    h=float(t>>24)/255.;tapCol=unpack(t);
   }
   if(h<=0.004)continue;
-  own=own||(i==0&&j==0);
   float w=saturate(1-length(xy-(float2(q)+.5))/1.75);w=w*w*(3-2*w);
-  H=max(H,h*w);col+=tapCol*h*w;wsum+=h*w;heatSlope+=float2(i,j)*h*w;
+  float hw=h*w;
+  H=max(H,hw);col+=tapCol*hw;wsum+=hw;heatSlope+=float2(i,j)*hw;
  }
  if(wsum<=0)return rgb;
- if(sprite || !own)return rgb;
  col/=wsum;
  float time=padding2;
  // Follow the temperature gradient of the simulation instead of
@@ -618,9 +631,19 @@ float4 ps(V v):SV_Target{
  }
  // Reuse the displaced silhouette mask during interpolated frames.
  // CRT and Modern prepasses already contain the particles.
- [branch]if(postOptics.z>0 && mode<8 && !hud && !isSprite){
-  int2 at=clamp(int2(sampleUv*float2(sw,sh)),int2(0,0),int2(sw-1,sh-1));
-  if(!(protectionMap.Load(int3(at,0))&40) && !protectedPixel(sampleUv)){
+ // World-space score panels (bit 32) sit behind airborne sparks/mist; only
+ // screen-pinned HUD (bit 8) and foreground world sprites stay above them.
+ [branch]if(postOptics.z>0 && mode<8 && !protectedHud && (!isSprite || (hudFlags&32u)!=0u)){
+  bool sameUv=all(sampleUv==suv);
+  int2 at=sameUv?up:clamp(int2(sampleUv*float2(sw,sh)),int2(0,0),int2(sw-1,sh-1));
+  uint flags=sameUv?hudFlags:protectionMap.Load(int3(at,0));
+  bool ok=(flags&8u)==0u;
+  if(ok && (flags&32u)==0u && motion.y>=.5 && sourceMode!=0){
+   int2 ap=at;
+   if(sourceMode==2){ap.x-=68;if(ap.x>=0 && ap.x<410)ok=(arcadePixels.Load(int3(ap,0))&4096u)==0u;}
+   else ok=(arcadePixels.Load(int3(ap,0))&4096u)==0u;
+  }
+  if(ok){
    float4 mist=particleMist.SampleLevel(linearSampler,sampleUv,0);
    float4 fleck=particleDetail.SampleLevel(linearSampler,sampleUv,0);
    // Bright shots and fire keep priority even on RGB-only pages.

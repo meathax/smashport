@@ -115,6 +115,8 @@ struct Board {
     // bus
     uint8_t read(uint16_t a);
     void write(uint16_t a, uint8_t v);
+    uint8_t read_io(uint16_t a);
+    void write_slow(uint16_t a, uint8_t v);
 
     // scheduler
     enum Kind : uint8_t { kSyncWrite, kInputLine, kYmMode, kYmCheckIrq, kYmTimer };
@@ -160,6 +162,8 @@ struct Board {
     std::unique_ptr<HiResFm> hires_;
     struct YmAudio;
     std::unique_ptr<YmAudio> ya_;
+    std::vector<int32_t> ya_drain_;
+    std::vector<float> ya_drain_hifi_;
     enum YmOp : uint8_t { kOpAdvance, kOpWrite, kOpReset, kOpTimer, kOpMode, kOpCheckIrq, kOpSetCount };
     void ym_log(YmOp op, uint32_t a = 0, uint64_t n = 0);
     // Samples the control chip skipped (no output or async): its clock counter
@@ -179,6 +183,8 @@ struct Board {
     bool push_all(uint8_t mask);
     Fn lookup(uint16_t pc);
     void set_bank(uint8_t v);
+    uint64_t rom_gen_{};
+    const Fn* rom_page_{};
     // Dispatch tables are immutable and shared process-wide in board.cpp.
 };
 

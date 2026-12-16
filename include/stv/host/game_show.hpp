@@ -521,6 +521,7 @@ public:
         if (f.live) {
             if (f.room != room_) {
                 bits_.clear();
+                bits_next_ = 0;
                 volleys_.clear();
             }
             particle_room_ = {f.camera_x, f.camera_y, f.width, f.height};
@@ -702,7 +703,7 @@ public:
     int callout_event() const { return call_.ev; }
     // Active companion post-room catchphrase bubbles (tests / diagnostics).
     const char* companion_quip(int slot) const {
-        if (slot < 0 || slot >= 2) return nullptr;
+        if (slot < 0 || slot >= kMaxQuipSlots) return nullptr;
         const auto& q = comp_quips_[std::size_t(slot)];
         return q.text && q.age < q.life ? q.text : nullptr;
     }
@@ -796,7 +797,7 @@ private:
             score_[std::size_t(p)] = now;   // also resyncs after a reset, continue or new game
         }
         // Kills go to the scoring player; with both or neither scoring, the nearest one.
-        std::array<std::vector<Kill>, 2> mine;
+        for (auto& v : attr_mine_) v.clear();
         for (const auto& k : f.kills) {
             const float x = k.x - float(f.camera_x), y = k.y - float(f.camera_y);
             int owner = delta[0] && !delta[1] ? 0 : delta[1] && !delta[0] ? 1 : -1;
@@ -808,11 +809,11 @@ private:
                     if (d < best) { best = d; owner = p; }
                 }
             }
-            if (owner >= 0) mine[std::size_t(owner)].push_back({x, y});
+            if (owner >= 0) attr_mine_[std::size_t(owner)].push_back({x, y});
         }
         for (int p = 0; p < 2; ++p) {
             auto& cb = combo_[std::size_t(p)];
-            const int n = int(mine[std::size_t(p)].size());
+            const int n = int(attr_mine_[std::size_t(p)].size());
             const auto up = std::size_t(p);
             if (tick_ - chain_tick_[up] > std::uint64_t(kChainGap)) { chain_[up] = 0; chain_level_[up] = -1; }
             if (n) {
@@ -834,7 +835,7 @@ private:
                 for (int i = 0; i < int(kChain.size()); ++i) if (chain_[up] >= kChain[std::size_t(i)]) level = i;
                 if (level > chain_level_[up]) { chain_level_[up] = level; say(Ev(int(Ev::Multi1) + level), p); }
                 // Range of the kill from this player.
-                if (f.player[up]) for (const auto& k : mine[up]) {
+                if (f.player[up]) for (const auto& k : attr_mine_[up]) {
                     const float d = std::hypot(k.x - float(f.px[up]), k.y - float(f.py[up]));
                     if (d < 28.f) say(Ev::PointBlank, p);
                     else if (d > 320.f) say(Ev::LongShot, p);
@@ -922,8 +923,12 @@ private:
 
     void spawn(Particle p) {   // frame pixels in, world stored
         p.x += cam_x_; p.y += cam_y_;
-        if (int(bits_.size()) >= kMaxBits) bits_.erase(bits_.begin());
-        bits_.push_back(p);
+        if (int(bits_.size()) < kMaxBits) {
+            bits_.push_back(p);
+        } else {
+            bits_[std::size_t(bits_next_)] = p;
+            bits_next_ = (bits_next_ + 1) % kMaxBits;
+        }
     }
 
     void age() {
@@ -949,6 +954,7 @@ private:
                        return p.age >= p.life || sy > 300 || sy < -400 || sx < -400 || sx > 1200;
                    }),
                     bits_.end());
+        if (bits_next_ >= int(bits_.size())) bits_next_ = 0;
         if (!volleys_.empty()) fire_volleys();
         for (auto& cb : combo_) {
             if (cb.pop) --cb.pop;
@@ -1020,14 +1026,16 @@ private:
         const int my = b.valid ? b.y + b.h + 22 : 102;
         if (cb.count >= kTiers[0].kills) {
             const auto& t = kTiers[std::size_t(std::max(0, tier_of(cb.count)))];
-            const std::string s = "x" + std::to_string(cb.count);
-            text_small(c, s, mx, my - (cb.pop >= 3 ? 1 : 0), 2, cb.pop >= 3 && !o.reduce_flashing ? kWhite : t.color, kInk);
+            char buf[24];
+            const int n = std::snprintf(buf, sizeof buf, "x%d", cb.count);
+            text_small(c, std::string_view(buf, n > 0 ? std::size_t(n) : 0), mx, my - (cb.pop >= 3 ? 1 : 0), 2, cb.pop >= 3 && !o.reduce_flashing ? kWhite : t.color, kInk);
             const int len = 32 * std::max(0, kComboWindow - cb.since) / kComboWindow;
             c.fill(mx - 1, my + 12, 34, 4, kInk);
             c.fill(mx, my + 13, len, 2, t.color);
         } else if (cb.final_age < 60 && blink(cb.final_age, 60, 16)) {
-            const std::string s = "x" + std::to_string(cb.final);
-            text_small(c, s, mx, my, 2, kTiers[std::size_t(std::max(0, tier_of(cb.final)))].color, kInk);
+            char buf[24];
+            const int n = std::snprintf(buf, sizeof buf, "x%d", cb.final);
+            text_small(c, std::string_view(buf, n > 0 ? std::size_t(n) : 0), mx, my, 2, kTiers[std::size_t(std::max(0, tier_of(cb.final)))].color, kInk);
         }
     }
 
@@ -1342,7 +1350,7 @@ private:
             for (const char* s : kContestantLines) push(s);
         }
         if (count <= 0) return nullptr;
-        const auto s = std::size_t(slot & 1);
+        const auto s = std::size_t(slot & (kMaxQuipSlots - 1));
         if (comp_char_[s] != character) { comp_char_[s] = character; comp_used_[s] = 0u; comp_last_[s] = -1; }
         const std::uint32_t all = count >= 32 ? ~0u : ((1u << count) - 1u);
         const bool fresh = (comp_used_[s] & all) == all;
@@ -1360,56 +1368,72 @@ private:
     void step_companion_quips(const Frame& f) {
         // Track live companion positions and expire finished bubbles.
         const int n = std::clamp(f.companion_count, 0, int(f.companions.size()));
-        const CompanionTag* by_slot[2]{nullptr, nullptr};
+        const CompanionTag* by_slot[kMaxQuipSlots]{};
         for (int i = 0; i < n; ++i) {
             const auto& ct = f.companions[std::size_t(i)];
-            const int sl = ct.slot >= 0 && ct.slot < 2 ? ct.slot : i;
-            if (ct.standing) by_slot[sl] = &ct;
+            const int sl = ct.slot >= 0 && ct.slot < kMaxQuipSlots ? ct.slot : i;
+            if (sl >= 0 && sl < kMaxQuipSlots && ct.standing) by_slot[sl] = &ct;
         }
-        for (int s = 0; s < 2; ++s) {
+        for (int s = 0; s < kMaxQuipSlots; ++s) {
             auto& q = comp_quips_[std::size_t(s)];
             if (!q.text) continue;
             if (by_slot[s]) { q.x = by_slot[s]->x; q.y = by_slot[s]->y; }
             if (++q.age >= q.life) q = {};
         }
         if (!room_cleared_ || holding_ || !f.live || !comp_post_armed_) return;
-        const int standing_count = (by_slot[0] ? 1 : 0) + (by_slot[1] ? 1 : 0);
+        int standing_count = 0;
+        for (int s = 0; s < kMaxQuipSlots; ++s) if (by_slot[s]) ++standing_count;
         if (standing_count == 0) return;
         if (comp_delay_ > 0) { --comp_delay_; return; }
+        auto find_standing = [&](int start, int exclude) {
+            for (int k = 0; k < kMaxQuipSlots; ++k) {
+                const int sl = (start + k) % kMaxQuipSlots;
+                if (sl != exclude && by_slot[sl]) return sl;
+            }
+            return -1;
+        };
         auto launch = [&](int sl) {
+            if (sl < 0 || sl >= kMaxQuipSlots) return false;
             const CompanionTag* ct = by_slot[sl];
             if (!ct) return false;
             const char* line = pick_companion_line(sl, ct->character, f.money);
             if (!line) return false;
+            static constexpr std::uint32_t kDefaultEdges[kMaxQuipSlots] = {0x38e0ffu, 0x5cff7au, 0xffb838u, 0xff5ce6u};
             auto& q = comp_quips_[std::size_t(sl)];
             q.slot = sl; q.character = ct->character; q.age = 0; q.life = kCompQuipLife;
             q.x = ct->x; q.y = ct->y;
-            q.edge = ct->edge ? ct->edge : (sl == 0 ? 0x38e0ffu : 0x5cff7au);
+            q.edge = ct->edge ? ct->edge : kDefaultEdges[std::size_t(sl)];
             q.text = line;
             return true;
         };
         if (comp_stage_ == 0) {
-            const int first = by_slot[comp_next_slot_ & 1] ? (comp_next_slot_ & 1) : (by_slot[0] ? 0 : 1);
-            const int other = first ^ 1;
+            const int first = find_standing(comp_next_slot_ & (kMaxQuipSlots - 1), -1);
+            if (first < 0) return;
             launch(first);
-            if (by_slot[other]) {
+            const int other = find_standing((first + 1) % kMaxQuipSlots, first);
+            if (other >= 0) {
                 comp_next_slot_ = other;
                 comp_stage_ = 1;
                 comp_delay_ = 48;   // 0.8s later, partner chimes in!
             } else {
+                comp_next_slot_ = (first + 1) % kMaxQuipSlots;
                 comp_stage_ = 2;
                 comp_delay_ = 240;  // 4.0s later, idle linger quip if still standing around
             }
         } else if (comp_stage_ == 1) {
-            launch(comp_next_slot_ & 1);
-            comp_next_slot_ ^= 1;
+            const int second = find_standing(comp_next_slot_ & (kMaxQuipSlots - 1), -1);
+            if (second >= 0) {
+                launch(second);
+                comp_next_slot_ = (second + 1) % kMaxQuipSlots;
+            }
             comp_stage_ = 2;
             comp_delay_ = 240;
         } else {
             if (companion_quips_live() > 0) return;
-            const int pick = by_slot[comp_next_slot_ & 1] ? (comp_next_slot_ & 1) : (by_slot[0] ? 0 : 1);
+            const int pick = find_standing(comp_next_slot_ & (kMaxQuipSlots - 1), -1);
+            if (pick < 0) return;
             launch(pick);
-            comp_next_slot_ = pick ^ 1;
+            comp_next_slot_ = (pick + 1) % kMaxQuipSlots;
             comp_delay_ = 250;
         }
     }
@@ -1420,9 +1444,9 @@ private:
         return (std::uint32_t(r) << 16) | (std::uint32_t(g) << 8) | std::uint32_t(bl);
     }
     void draw_companion_quips(Canvas& c, const Frame& f, const Options& o) const {
-        std::array<Rect, 2> placed{};
+        std::array<Rect, kMaxQuipSlots> placed{};
         int placed_n = 0;
-        for (int s = 0; s < 2; ++s) {
+        for (int s = 0; s < kMaxQuipSlots; ++s) {
             const auto& q = comp_quips_[std::size_t(s)];
             if (!q.text || q.age >= q.life || !blink(q.age, q.life, 14)) continue;
             const std::string_view full(q.text);
@@ -1500,13 +1524,17 @@ private:
     std::array<Combo, 2> combo_{};
     std::array<bool, 2> pickup_{};
     bool holding_ = false;
-    std::array<CompanionQuip, 2> comp_quips_{};
-    std::array<std::uint32_t, 2> comp_used_{};
-    std::array<int, 2> comp_last_{-1, -1}, comp_char_{-1, -1};
+    static constexpr int kMaxQuipSlots = 4;
+    static_assert(kMaxQuipSlots == std::tuple_size_v<decltype(Frame::companions)>);
+    std::array<CompanionQuip, kMaxQuipSlots> comp_quips_{};
+    std::array<std::uint32_t, kMaxQuipSlots> comp_used_{};
+    std::array<int, kMaxQuipSlots> comp_last_{-1, -1, -1, -1}, comp_char_{-1, -1, -1, -1};
     bool comp_post_armed_ = false, comp_had_hold_ = false;
     int comp_delay_ = 0, comp_stage_ = 0, comp_next_slot_ = 0;
     Rect particle_room_{};
     std::vector<Particle> bits_;
+    int bits_next_ = 0;
+    std::array<std::vector<Kill>, 2> attr_mine_{};
     std::vector<Volley> volleys_;
     int volley_clock_ = 0;
 };

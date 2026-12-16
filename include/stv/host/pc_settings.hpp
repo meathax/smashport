@@ -79,7 +79,7 @@ struct PcSettings {
     bool update_check = true;      // main menu "update available" notice
     // Widescreen game-show presentation (host overlay only, never game state).
     bool score_popups = true, room_clear_show = true, prize_bursts = true, instant_replay = true;
-    int pixel_rim_intensity = 70; // Percent of full rim opacity
+    int pixel_rim_intensity = 40; // Percent of full rim opacity
     int player_marker = 4;   // Widescreen only, off / split ring / chevron / P1 and P2 tags / pixel rim
     bool item_names = true;   // Widescreen: name label for every collected item
     std::array<int, 2> outfit{};   // contestant style per player (outfits.hpp; 0 = classic), all selectable

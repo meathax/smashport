@@ -8,6 +8,81 @@ bool finite(RayVec v){return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfini
 RayVec normal(int axis,float sign){return {axis==0?sign:0,axis==1?sign:0,axis==2?sign:0};}
 RayVec subtract(RayVec a,RayVec b){return {a.x-b.x,a.y-b.y,a.z-b.z};}
 float dot(RayVec a,RayVec b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+constexpr int kAnyHitSentinel = -2;
+struct InvRay {
+    RayVec o, invD;
+    bool zero[3];
+};
+InvRay make_inv_ray(RayVec o, RayVec d) {
+    InvRay r{o, {}, {std::abs(d.x) < 1e-8f, std::abs(d.y) < 1e-8f, std::abs(d.z) < 1e-8f}};
+    r.invD.x = r.zero[0] ? 0.f : 1.f / d.x;
+    r.invD.y = r.zero[1] ? 0.f : 1.f / d.y;
+    r.invD.z = r.zero[2] ? 0.f : 1.f / d.z;
+    return r;
+}
+// Fast slab test without normal computation for internal BVH nodes.
+bool interval_slab(const RayBox &b, const InvRay &r, float tmin, float tmax) {
+    float near = -std::numeric_limits<float>::infinity();
+    float far = std::numeric_limits<float>::infinity();
+    for (int axis = 0; axis < 3; ++axis) {
+        const float p = r.o.at(axis), lo = b.lo.at(axis), hi = b.hi.at(axis);
+        if (r.zero[axis]) {
+            if (p < lo || p > hi) return false;
+            continue;
+        }
+        const float inv = r.invD.at(axis);
+        float a = (lo - p) * inv, c = (hi - p) * inv;
+        if (a > c) std::swap(a, c);
+        if (a > near) near = a;
+        if (c < far) far = c;
+        if (near > far) return false;
+    }
+    return (std::isfinite(near) || std::isfinite(far)) && far >= tmin && near <= tmax;
+}
+bool hit_box_any(const RayBox &b, const InvRay &r, float tmin, float tmax) {
+    float near = -std::numeric_limits<float>::infinity();
+    float far = std::numeric_limits<float>::infinity();
+    for (int axis = 0; axis < 3; ++axis) {
+        const float p = r.o.at(axis), lo = b.lo.at(axis), hi = b.hi.at(axis);
+        if (r.zero[axis]) {
+            if (p < lo || p > hi) return false;
+            continue;
+        }
+        const float inv = r.invD.at(axis);
+        float a = (lo - p) * inv, c = (hi - p) * inv;
+        if (a > c) std::swap(a, c);
+        if (a > near) near = a;
+        if (c < far) far = c;
+        if (near > far) return false;
+    }
+    if (!std::isfinite(near) && !std::isfinite(far)) return false;
+    const float t = near >= tmin ? near : far;
+    return t >= tmin && t <= tmax && std::isfinite(t);
+}
+bool intersect_box_inv(const RayBox &b, const InvRay &r, float tmin, float tmax, RayHit &hit) {
+    float near = -std::numeric_limits<float>::infinity();
+    float far = std::numeric_limits<float>::infinity();
+    RayVec nn{}, fn{};
+    for (int axis = 0; axis < 3; ++axis) {
+        const float p = r.o.at(axis), lo = b.lo.at(axis), hi = b.hi.at(axis);
+        if (r.zero[axis]) {
+            if (p < lo || p > hi) return false;
+            continue;
+        }
+        const float inv = r.invD.at(axis);
+        float a = (lo - p) * inv, c = (hi - p) * inv, sign = -1.f;
+        if (a > c) { std::swap(a, c); sign = 1.f; }
+        if (a > near) { near = a; nn = normal(axis, sign); }
+        if (c < far) { far = c; fn = normal(axis, -sign); }
+        if (near > far) return false;
+    }
+    if (!std::isfinite(near) && !std::isfinite(far)) return false;
+    const float t = near >= tmin ? near : far;
+    if (t < tmin || t > tmax || !std::isfinite(t)) return false;
+    hit.t = t;
+    hit.normal = near >= tmin ? nn : fn;
+    return true;
+}
 // BVH overlap and surface hits differ: a ray inside a bounds box must still
 // visit its children even if the far face lies beyond the segment endpoint.
 bool interval(const RayBox& b,RayVec o,RayVec d,float& near,float& far,RayVec& nn,RayVec& fn){
@@ -59,31 +134,51 @@ int RayScene::partition(int begin,int end){
 }
 bool RayScene::trace(RayVec o,RayVec d,float tmin,float tmax,RayHit& hit,bool visible_only)const{
     if(nodes_.empty()||!finite(o)||!finite(d)||!std::isfinite(tmin)||!std::isfinite(tmax)||tmax<tmin)return false;
+    const bool any_hit = (hit.box == kAnyHitSentinel);
+    const InvRay inv = make_inv_ray(o, d);
     std::array<int,64> stack{};int count=1;bool found=false;
-    while(count){const auto& n=nodes_[stack[--count]];float near,far;RayVec nn,fn;
-        if(!interval(n.bounds,o,d,near,far,nn,fn)||far<tmin||near>tmax)continue;
+    while(count){const auto& n=nodes_[stack[--count]];
+        if(!interval_slab(n.bounds,inv,tmin,tmax))continue;
         if(n.left>=0){stack[count++]=n.left;stack[count++]=n.right;continue;}
-        for(int i=n.begin;i<n.end;++i){if(visible_only&&!boxes_[i].visible)continue;RayHit candidate;
-            if(intersect_box(boxes_[i],o,d,tmin,tmax,candidate)){hit=candidate;hit.box=i;tmax=hit.t;found=true;}}
+        for(int i=n.begin;i<n.end;++i){
+            if(visible_only&&!boxes_[i].visible)continue;
+            if(any_hit){
+                if(hit_box_any(boxes_[i],inv,tmin,tmax))return true;
+            }else{
+                RayHit candidate;
+                if(intersect_box_inv(boxes_[i],inv,tmin,tmax,candidate)){hit=candidate;hit.box=i;tmax=hit.t;found=true;}
+            }
+        }
     }return found;
 }
 void render_ray_effects(std::span<uint32_t> pixels,int width,int height,const RayScene& scene,
                        std::span<const RayLight> lights,bool tracing,bool voxels){
     if(width<32||height<32||width>1024||height>512||pixels.size()!=size_t(width)*height)return;
     // Bound direct-light cost; skip negligible contributions before casting shadows (lesson50263).
-    std::vector<RayLight> selected;
-    for(auto light:lights)if(finite(light.position)&&std::isfinite(light.radius)&&light.radius>0&&std::isfinite(light.power)&&light.power>0)selected.push_back(light);
-    std::stable_sort(selected.begin(),selected.end(),[](auto a,auto b){return a.power*a.radius>b.power*b.radius;});
-    if(selected.size()>4)selected.resize(4);
+    std::array<RayLight,4> selected{};
+    size_t selectedCount=0;
+    for(auto light:lights){
+        if(!finite(light.position)||!std::isfinite(light.radius)||light.radius<=0||!std::isfinite(light.power)||light.power<=0)continue;
+        const float score=light.power*light.radius;
+        size_t pos=selectedCount;
+        while(pos>0&&score>selected[pos-1].power*selected[pos-1].radius)--pos;
+        if(pos<selected.size()){
+            const size_t nextCount=std::min(selectedCount+1,selected.size());
+            for(size_t j=nextCount-1;j>pos;--j)selected[j]=selected[j-1];
+            selected[pos]=light;
+            selectedCount=nextCount;
+        }
+    }
+    const auto activeLights=std::span<const RayLight>(selected.data(),selectedCount);
     const RayVec sun{float(width)*.25f,-80,180};
-    auto visible=[&](RayVec from,RayVec to){RayHit h;return !scene.trace(from,subtract(to,from),.001f,.999f,h);};
+    auto visible=[&](RayVec from,RayVec to){RayHit h;h.box=kAnyHitSentinel;return !scene.trace(from,subtract(to,from),.001f,.999f,h);};
     if(tracing){
         // Ground transport sampled spatially, with no temporal/gameplay history.
         constexpr int step=3;
         for(int y=25;y<height-4;y+=step)for(int x=4;x<width-4;x+=step){
             RayVec point{float(x)+1,float(y)+1,.05f};
             float gain=visible(point,sun)?1.f:.68f,warm=0;
-            for(const auto& light:selected){auto d=subtract(light.position,point);
+            for(const auto& light:activeLights){auto d=subtract(light.position,point);
                 float dist2=dot(d,d),r2=light.radius*light.radius;float fall=std::max(0.f,1-dist2/r2)*light.power;
                 if(fall>.015f&&visible(point,light.position))warm+=fall*light.position.z/std::sqrt(std::max(1.f,dist2));}
             RayHit reflection;bool reflected=voxels&&scene.trace(point,{0,-1,1},.01f,80,reflection,true);
@@ -94,7 +189,8 @@ void render_ray_effects(std::span<uint32_t> pixels,int width,int height,const Ra
     }
     if(!voxels)return;
     // Camera rays hit actual cube faces; Z-buffering resolves overlapping chunks.
-    std::vector<float> depth(pixels.size(),std::numeric_limits<float>::infinity());
+    thread_local std::vector<float> depth;
+    depth.assign(pixels.size(),std::numeric_limits<float>::infinity());
     for(const auto& b:scene.boxes())if(b.visible){
         int left=std::max(4,int(std::floor(b.lo.x))),right=std::min(width-5,int(std::ceil(b.hi.x)));
         int top=std::max(25,int(std::floor(b.lo.y-b.hi.z))),bottom=std::min(height-5,int(std::ceil(b.hi.y-b.lo.z)));
@@ -106,7 +202,7 @@ void render_ray_effects(std::span<uint32_t> pixels,int width,int height,const Ra
             point.x+=h.normal.x*.02f;point.y+=h.normal.y*.02f;point.z+=h.normal.z*.02f;
             auto d=subtract(sun,point);float lambert=std::max(0.f,dot(h.normal,d)/std::sqrt(std::max(1e-6f,dot(d,d))));
             float gain=.28f+.72f*lambert*(tracing&&!visible(point,sun)?0.f:1.f),warm=0;
-            if(tracing)for(const auto& light:selected){d=subtract(light.position,point);float dist2=dot(d,d);
+            if(tracing)for(const auto& light:activeLights){d=subtract(light.position,point);float dist2=dot(d,d);
                 float contribution=std::max(0.f,1-dist2/(light.radius*light.radius))*light.power*std::max(0.f,dot(h.normal,d)/std::sqrt(std::max(1.f,dist2)));
                 if(contribution>.015f&&visible(point,light.position))warm+=contribution;}
             pixels[index]=shade(b.color,gain,warm);

@@ -117,10 +117,7 @@ struct VoiceBank::Voice {
         b.copy_prediction_state(o.b);
         b.host = &h;
         b.mixer = &mx;
-        std::vector<uint8_t> state;
-        o.mx.save_state(state);
-        const uint8_t* p = state.data();
-        mx.load_state(p, p + state.size());
+        mx.copy_from(o.mx);
         h.base = o.h.base;
         h.target = o.h.target;
         h.limit = o.h.limit;
@@ -245,10 +242,7 @@ bool VoiceBank::start(const Board& primary, const Mixer& primary_mixer, const At
         v.b.copy_prediction_state(primary);
         v.b.host = &v.h;
         v.b.mixer = &v.mx;
-        std::vector<uint8_t> state;
-        primary_mixer.save_state(state);
-        const uint8_t* p = state.data();
-        if (!v.mx.load_state(p, p + state.size())) { stop(); return false; }
+        v.mx.copy_from(primary_mixer);
         v.h.base = v.h.target = v.h.limit = base;
         v.playing = true;
     }

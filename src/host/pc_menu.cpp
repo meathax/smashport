@@ -103,6 +103,7 @@ const char* PcMenu::title() const {
 
 std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     std::vector<PcMenuRow> result;
+    result.reserve(48);
     auto add = [&](Item item, const char* label, Kind kind, bool allowed = true,
                    const char* reason = "", bool escape_route = false) {
         const bool enabled = escape_route || (allowed && context.is_available(item));

@@ -55,6 +55,7 @@ struct Replay {
 };
 
 struct Machine {
+    Machine() { rebuild_ram_watch(); }
     Cpu c;
     // memories
     std::vector<u16> ram = std::vector<u16>(0x20000 / 2);       // 0x01000000
@@ -256,9 +257,25 @@ struct Machine {
     u64 vblank_next_ps{};
     u64 vblank_end_ps{~0ull};
     u64 next_event_cycle{};
+    // The earliest of the four scheduler timers. Two-level std::min rather than std::min({...}):
+    // MSVC's STL sends the initializer-list form to an out-of-line vectorized min-element routine,
+    // a measurable cost at every scheduling boundary; the value is the same.
+    u64 next_timer_ps() const noexcept {
+        const u64 a = scan_next_ps < dma_done_ps ? scan_next_ps : dma_done_ps;
+        const u64 b = vblank_next_ps < vblank_end_ps ? vblank_next_ps : vblank_end_ps;
+        return a < b ? a : b;
+    }
     u64 frame_number{};        // MAME screen frame_number(): increments at vblank end
     bool stop{};               // set by fatal faults
     bool enhanced{};           // enhanced_l8_16_9 profile: patch points take their enhanced values (PLAN D7)
+    // Cached RAM-derived scene flags (refreshed on GAMSTATE/BAKMODS/reset/load_state/update_crowd).
+    static constexpr u8 kSceneLive = 1u;
+    static constexpr u8 kSceneCombat = 2u;
+    static constexpr u8 kSceneEnhanced = 4u;
+    static constexpr u8 kSceneEnhancedCombat = 8u;
+    static constexpr u8 kSceneCrowd = 16u;
+    u8 scene_flags{};
+    void refresh_scene_cache();
     bool bonus_skip_enabled{}; // Widescreen-only player-initiated skip of end-of-circuit bonus results (off in Classic / reference_l8)
     // diagnostics / recording hooks
     std::vector<Fault> faults;
@@ -408,6 +425,7 @@ struct Machine {
     static constexpr u32 kVanishFrames = 40;
     std::vector<VanishFx> vanish_fx;
     std::vector<VanishPixel> vanish_now;   // this frame's pixels, display-page coordinates
+    std::array<u64, 8> vanish_row_mask{};  // 512-bit row presence mask for vanish_now
     std::vector<int> icon_page_x, icon_page_y;   // last drawn page position per icon slot
     void variant_icon_vanished(u32 node);
     void vanish_build_frame();
@@ -438,10 +456,28 @@ struct Machine {
     u64 now_ps() const { return c.cyc * PS_PER_CYCLE; }
     // Work RAM and program ROM reads are the translated code's hot path and
     // have no side effects: decode them inline, everything else out of line.
-    u16 rw(u32 bitaddr) {
+    STV_FORCEINLINE u16 rw(u32 bitaddr) {
         if (bitaddr - 0x01000000u < 0x00100000u) return ram[(bitaddr - 0x01000000u) >> 4];
         if (bitaddr >= 0xFF800000u) return prog[(bitaddr - 0xFF800000u) >> 4];
         return rw_slow(bitaddr);
+    }
+    // Word-aligned 32-bit read fast path (same word order as rw(a) | (rw(a+16) << 16)).
+    STV_FORCEINLINE u32 rd32(u32 bitaddr) {
+        if constexpr (std::endian::native == std::endian::little) {
+            const u32 ro = bitaddr - 0x01000000u;
+            if (ro < 0x000ffff0u) {
+                u32 v;
+                std::memcpy(&v, &ram[ro >> 4], sizeof v);
+                return v;
+            }
+            const u32 po = bitaddr - 0xFF800000u;
+            if (po < 0x007ffff0u) {
+                u32 v;
+                std::memcpy(&v, &prog[po >> 4], sizeof v);
+                return v;
+            }
+        }
+        return u32(rw(bitaddr)) | (u32(rw(bitaddr + 16u)) << 16);
     }
     u16 rw_slow(u32 bitaddr);
     // Host-owned, never saved: render_line keeps every side effect (muzzle
@@ -459,19 +495,53 @@ struct Machine {
     // rows are never shown or snapshotted, skip writing `frame` as well while
     // keeping motion-history scanout intact.
     bool skip_frame_pixels = false;
-    // Work RAM outside the observed object pool and DCLIPL display queue
-    // (object_pool_base .. kObservedRamEnd) is a plain store: inline it.
+    // 8 KB watch bitset covering all 65,536 words of 0x01000000..0x010fffff.
+    // Bits are set for scene-cache words (GAMSTATE, BAKMODS lo/hi), object OID words,
+    // and display-queue head words so normal RAM writes bypass modulo checks.
     static constexpr u32 kDisplayQueueBase = 0x01033160u;  // DCLIPL display queue start (static_assert in machine.cpp)
     static constexpr u32 kObservedRamEnd = 0x01074b60u;   // display queue end (static_assert in machine.cpp)
-    void ww(u32 bitaddr, u16 v) {
-        if (bitaddr - 0x01000000u < 0x00100000u) {
-            if (bitaddr < object_pool_base || bitaddr >= kObservedRamEnd ||
-                (!on_object && (bitaddr < kDisplayQueueBase || (!variants_active() && display_queue_coverage.empty())))) {
-                ram[(bitaddr - 0x01000000u) >> 4] = v;
+    std::array<u64, 1024> ram_watch{};
+    void rebuild_ram_watch() {
+        ram_watch.fill(0);
+        auto watch = [&](u32 addr) {
+            const u32 w = (addr - 0x01000000u) >> 4;
+            ram_watch[w >> 6] |= 1ull << (w & 63u);
+        };
+        watch(0x010865a0u); // L8_GAME_STATE
+        watch(0x010dd4e0u); // L8_BACKGROUND_MODULES lo
+        watch(0x010dd4f0u); // L8_BACKGROUND_MODULES hi
+        for (u32 k = 0; k < object_slots; ++k)
+            watch(object_pool_base + k * object_stride + 0x150u);
+        for (u32 k = 0; k < 4u * object_slots; ++k)
+            watch(kDisplayQueueBase + k * 0xa0u);
+    }
+    STV_FORCEINLINE void ww(u32 bitaddr, u16 v) {
+        const u32 ro = bitaddr - 0x01000000u;
+        if (ro < 0x00100000u) {
+            const u32 w = ro >> 4;
+            if (!((ram_watch[w >> 6] >> (w & 63u)) & 1ull)) {
+                ram[w] = v;
                 return;
             }
         }
         ww_slow(bitaddr, v);
+    }
+    // Word-aligned 32-bit write fast path (preserves every RAM observer on both words).
+    STV_FORCEINLINE void wr32(u32 bitaddr, u32 v) {
+        if constexpr (std::endian::native == std::endian::little) {
+            static_assert(object_stride > 0x150u);
+            const u32 ro = bitaddr - 0x01000000u;
+            if (ro < 0x000ffff0u) {
+                const u32 w = ro >> 4;
+                const u32 w1 = w + 1u;
+                if (!(((ram_watch[w >> 6] >> (w & 63u)) | (ram_watch[w1 >> 6] >> (w1 & 63u))) & 1ull)) {
+                    std::memcpy(&ram[w], &v, sizeof v);
+                    return;
+                }
+            }
+        }
+        ww(bitaddr, u16(v));
+        ww(bitaddr + 16u, u16(v >> 16));
     }
     void ww_slow(u32 bitaddr, u16 v);
     void note_big_field_quirk(u32 a, int size);

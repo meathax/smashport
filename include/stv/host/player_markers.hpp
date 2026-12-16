@@ -87,7 +87,7 @@ inline const Atlas& atlas() {
     return pixels;
 }
 
-// Quantize once for identical software and GPU opacity (70% = 179/255).
+// Quantize once for identical software and GPU opacity (40% = 102/255).
 inline int rim_alpha(int percent){
     return (std::clamp(percent,0,100)*255+50)/100;
 }

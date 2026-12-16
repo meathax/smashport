@@ -4,10 +4,12 @@
 // the enhanced profile also use the original 410-column simulation and image.
 #include "stv/gsp/machine.hpp"
 
+#ifndef STV_FORCEINLINE
 #if defined(_MSC_VER)
 #define STV_FORCEINLINE __forceinline
 #else
 #define STV_FORCEINLINE inline __attribute__((always_inline))
+#endif
 #endif
 
 namespace stv::gsp {
@@ -73,18 +75,14 @@ static_assert(fixed_page_background(0xffea54f0u) && fixed_page_background(0xffea
               fixed_page_background(0xffea5610u) && fixed_page_background(0xffea5670u) && !fixed_page_background(0xffea56d0u),
               "enhanced_scene tests the fixed pages as one arithmetic range");
 
-// Asked by the translated program at every crowd-discounted instruction: one state compare
-// and one range test, the same answer as enhanced_world_root && !fixed_page_background.
+// Asked by the translated program at every crowd-discounted instruction: cached bit test,
+// refreshed whenever GAMSTATE, BAKMODS, reset, load_state, update_crowd, or sync_scene_bounds runs.
 STV_FORCEINLINE bool enhanced_scene(const Machine& m) {
-    if (!m.enhanced) return false;
-    const u16 state = game_scene_state(m);
-    if (state != 0x10 && state != 0x18 && state != 0x50) return false;
-    const u32 page = scene_background(m) - 0xffea54f0u;
-    return page > 0x180u || page % 0x60u != 0;
+    return m.enhanced && (m.scene_flags & Machine::kSceneLive) != 0;
 }
 
-inline bool enhanced_combat(const Machine& m) {
-    return m.enhanced && game_scene_state(m) == 0x10 && !fixed_page_background(scene_background(m));
+STV_FORCEINLINE bool enhanced_combat(const Machine& m) {
+    return m.enhanced && (m.scene_flags & Machine::kSceneCombat) != 0;
 }
 
 // A Widescreen live arena holding a crowd of retail enemies (Machine::update_crowd, >=44 live
@@ -93,7 +91,7 @@ inline bool enhanced_combat(const Machine& m) {
 // rooms keep the timing they always had while 100+ enemy crowds stay 60 FPS across transitions
 // and Continue screens too.
 STV_FORCEINLINE bool enhanced_crowd(const Machine& m) {
-    return m.crowd && enhanced_scene(m);
+    return m.crowd && m.enhanced && (m.scene_flags & Machine::kSceneLive) != 0;
 }
 
 // The widened TV studio owns contestants placed and scripted while a native
@@ -119,6 +117,7 @@ inline bool enhanced_player_motion(const Machine& m) {
 // Update only known full-screen rectangles; custom windows keep their owner.
 // No guest cycles, I/O, original ROM bytes or reference-profile state change.
 inline void sync_scene_bounds(Machine& m) {
+    m.refresh_scene_cache();
     if (!m.enhanced || !m.vis_extra) return;
     constexpr u32 index = (0x010002c0u - 0x01000000u) >> 4;
     constexpr u32 top_index = (0x010002a0u - 0x01000000u) >> 4;

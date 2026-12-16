@@ -3,6 +3,8 @@
 // accounting follow MAME 0.289 tms34010.cpp/34010ops.hxx/34010gfx.hxx, including
 // the interruptible "eat cycles" behaviour of FILL/PIXBLT (P flag, PC backed up).
 #include "stv/gsp/ops.hpp"
+#include <algorithm>
+#include <cstring>
 
 namespace stv::gsp {
 
@@ -217,34 +219,84 @@ static u32 gfx_op(Machine& m, bool is_blt, bool dst_linear, u32 self, u32 next) 
             m.gfxcycles += (words * timing + (words * bpp / 16) * 2) * dy + 2;
         } else m.gfxcycles += 2;
         c.st |= ST_P;
-        for (int y = 0; y < dy; ++y) {
-            u32 dw = daddr >> 4;
-            u32 sw = saddr >> 4;
-            u16 srcword = 0, srcmask = 0;
-            if (is_blt) { srcword = m.rw(sw++ << 4); srcmask = u16(1u << (saddr & 15)); }
-            else m.gfxcycles += (full + (left ? 1 : 0) + (right ? 1 : 0)) * timing;
-            auto pixel_for = [&]() -> u32 {
-                if (!is_blt) return c.b[9];
-                const u32 p = (srcword & srcmask) ? c.b[9] : c.b[8];
-                srcmask = u16(srcmask << 1);
-                if (!srcmask) { srcword = m.rw(sw++ << 4); srcmask = 1; }
-                return p;
-            };
-            auto run = [&](int count, u32 dstmask, bool read_dst) {
-                u32 dstword = read_dst ? m.rw(dw << 4) : 0;
-                for (int x = 0; x < count; ++x) {
-                    u32 pixel = pixel_for() & dstmask;
-                    if (rop) pixel = pixel_op(rop, dstword, dstmask, pixel);
-                    if (!trans || pixel != 0) dstword = (dstword & ~dstmask) | pixel;
-                    dstmask <<= bpp;
+        if (!is_blt && bpp == 16 && rop == 0 && !trans && (daddr & 15u) == 0 && (c.b[3] & 15u) == 0) {
+            const u16 val = u16(c.b[9]);
+            const bool vbs = m.videobank_select;
+            const u16 v0 = vbs ? u16((val & 0x00ffu) | (m.dma[DMA_PALETTE] << 8)) : u16(val << 8);
+            const u16 v1 = vbs ? u16((val >> 8) | (m.dma[DMA_PALETTE] & 0xff00u)) : u16(val & 0xff00u);
+            const bool track_pres = !m.skip_pixels;
+            const bool has_cov = track_pres && !m.sprite_coverage.empty();
+            const bool has_tag = track_pres && !m.vram_tag.empty();
+            const bool has_depth = track_pres && !m.vram_depth.empty();
+            for (int y = 0; y < dy; ++y) {
+                m.gfxcycles += dx * timing;
+                const u32 dw0 = daddr >> 4;
+                if (daddr < 0x00200000u && u64(daddr) + u64(dx) * 16ull <= 0x00200000ull &&
+                    (m.vram_w == 512 || (((dw0 * 2u) & 511u) + u32(dx) * 2u <= 512u))) {
+                    const std::size_t off0 = m.vidx(std::size_t(dw0) * 2);
+                    const std::size_t n_px = std::size_t(dx) * 2;
+                    u16* const vp = m.vram.data() + off0;
+                    if (vbs) {
+                        if (v0 == v1) {
+                            std::fill_n(vp, n_px, v0);
+                        } else {
+                            for (int w = 0; w < dx; ++w) {
+                                vp[std::size_t(w) * 2] = v0;
+                                vp[std::size_t(w) * 2 + 1] = v1;
+                            }
+                        }
+                    } else {
+                        for (int w = 0; w < dx; ++w) {
+                            vp[std::size_t(w) * 2] = u16((vp[std::size_t(w) * 2] & 0x00ffu) | v0);
+                            vp[std::size_t(w) * 2 + 1] = u16((vp[std::size_t(w) * 2 + 1] & 0x00ffu) | v1);
+                        }
+                    }
+                    if (has_cov) {
+                        std::memset(m.sprite_coverage.data() + off0, 0, n_px);
+                        std::memset(m.shadow_underlay.data() + off0, 0, n_px * sizeof(u16));
+                    }
+                    if (has_tag) {
+                        std::memset(m.vram_tag.data() + off0, 0, n_px * sizeof(u16));
+                        std::memcpy(m.vram_back.data() + off0, vp, n_px * sizeof(u16));
+                    }
+                    if (has_depth) {
+                        std::fill_n(m.vram_depth.data() + off0, n_px, Machine::kDepthBackground);
+                    }
+                } else {
+                    for (int w = 0; w < dx; ++w) m.ww((dw0 + u32(w)) << 4, val);
                 }
-                m.ww(dw++ << 4, u16(dstword));
-            };
-            if (left) run(left, pmask << (daddr & 15), true);
-            for (int w = 0; w < full; ++w) run(ppw, pmask, need_dst);
-            if (right) run(right, pmask, true);
-            saddr += c.b[1];
-            daddr += c.b[3];
+                daddr += c.b[3];
+            }
+        } else {
+            for (int y = 0; y < dy; ++y) {
+                u32 dw = daddr >> 4;
+                u32 sw = saddr >> 4;
+                u16 srcword = 0, srcmask = 0;
+                if (is_blt) { srcword = m.rw(sw++ << 4); srcmask = u16(1u << (saddr & 15)); }
+                else m.gfxcycles += (full + (left ? 1 : 0) + (right ? 1 : 0)) * timing;
+                auto pixel_for = [&]() -> u32 {
+                    if (!is_blt) return c.b[9];
+                    const u32 p = (srcword & srcmask) ? c.b[9] : c.b[8];
+                    srcmask = u16(srcmask << 1);
+                    if (!srcmask) { srcword = m.rw(sw++ << 4); srcmask = 1; }
+                    return p;
+                };
+                auto run = [&](int count, u32 dstmask, bool read_dst) {
+                    u32 dstword = read_dst ? m.rw(dw << 4) : 0;
+                    for (int x = 0; x < count; ++x) {
+                        u32 pixel = pixel_for() & dstmask;
+                        if (rop) pixel = pixel_op(rop, dstword, dstmask, pixel);
+                        if (!trans || pixel != 0) dstword = (dstword & ~dstmask) | pixel;
+                        dstmask <<= bpp;
+                    }
+                    m.ww(dw++ << 4, u16(dstword));
+                };
+                if (left) run(left, pmask << (daddr & 15), true);
+                for (int w = 0; w < full; ++w) run(ppw, pmask, need_dst);
+                if (right) run(right, pmask, true);
+                saddr += c.b[1];
+                daddr += c.b[3];
+            }
         }
     }
     // eat cycles against the current slice (MAME m_icount)

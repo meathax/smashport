@@ -5,9 +5,11 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
+#include <vector>
 #include <cmath>
 #include "dxr_shader.hpp"
 
@@ -88,6 +90,8 @@ struct DxrLighting::Impl {
     std::array<bool, 3> timed{};
     double traceSum{}, traceMax{}, traceLast{};
     uint64_t traceCount{};
+    struct Placed { float foot; bool bossPart; unsigned tag; };
+    std::vector<Placed> placed;
 
     ComPtr<ID3D12Resource> buffer(UINT64 bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state) {
         D3D12_HEAP_PROPERTIES props{};
@@ -298,6 +302,7 @@ struct DxrLighting::Impl {
         geometry.Triangles.VertexCount = 36;
         geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
         bottom.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
+        bottom.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
         bottom.NumDescs = 1;
         bottom.pGeometryDescs = &geometry;
         // Sprite billboards: a non-opaque unit quad in local XZ, alpha tested
@@ -339,6 +344,7 @@ struct DxrLighting::Impl {
         list->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
         D3D12_RESOURCE_BARRIER barrier{};
         barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        barrier.UAV.pResource = target;
         list->ResourceBarrier(1, &barrier);
     }
     ID3D11ShaderResourceView *render(const EffectPacket &p, LightingFrame lighting, int width, int height, int offset,
@@ -369,22 +375,34 @@ struct DxrLighting::Impl {
         const auto f = p.geometry.floor;
         if (f.w <= 0 || f.h <= 0 || width > 1024 || height > 512)
             return nullptr;
-        std::array<D3D12_RAYTRACING_INSTANCE_DESC, capacity> instances{};
-        std::array<Float4, actorCapacity * 3> actors{};
+        auto *outInstances = static_cast<D3D12_RAYTRACING_INSTANCE_DESC *>(slot.instancesPtr);
+        auto *outActors = static_cast<Float4 *>(slot.actorsPtr);
         // Mutoid/MC and Scarface are assembled from overlapping retail sprites.
         // Shade the assembled figure continuously, not one cylinder per tile.
-        const unsigned bossType=(p.room==10 || p.room==0x20015)?24u:p.room==0x10007?25u:0u;
-        float bossLeft=1e6f,bossTop=1e6f,bossRight=-1e6f,bossFoot=-1e6f;
-        for(const auto& part:p.foreground)if(bossType && ((part.oid>>8)&31)==bossType){
-            bossLeft=std::min(bossLeft,part.x+offset);bossTop=std::min(bossTop,part.y);
-            bossRight=std::max(bossRight,part.x+offset+part.w);bossFoot=std::max(bossFoot,part.y+part.h);
+        const unsigned bossType = (p.room == 10 || p.room == 0x20015) ? 24u : p.room == 0x10007 ? 25u : 0u;
+        struct BossRect { float x, y, w, h; };
+        std::array<BossRect, 128> bossRects{};
+        size_t bossRectCount = 0;
+        float bossLeft = 1e6f, bossTop = 1e6f, bossRight = -1e6f, bossFoot = -1e6f;
+        if (bossType) {
+            for (const auto &part : p.foreground) {
+                if (((part.oid >> 8) & 31) != bossType) continue;
+                bossLeft = std::min(bossLeft, part.x + offset);
+                bossTop = std::min(bossTop, part.y);
+                bossRight = std::max(bossRight, part.x + offset + part.w);
+                bossFoot = std::max(bossFoot, part.y + part.h);
+                if (bossRectCount < bossRects.size())
+                    bossRects[bossRectCount++] = {part.x, part.y, part.w, part.h};
+            }
         }
         UINT count = 0, actorCount = 0, firstBoss = 0;
+        const D3D12_GPU_VIRTUAL_ADDRESS blasGpu = blas->GetGPUVirtualAddress();
+        const D3D12_GPU_VIRTUAL_ADDRESS quadBlasGpu = quadBlas->GetGPUVirtualAddress();
         // Opaque proxies (walls, floor obstacles): mask 2, ID tagged above actor range.
         auto box = [&](float x, float y, float z, float w, float d, float h, unsigned mask) {
             if (count == capacity || w <= 0 || d <= 0 || h <= 0)
                 return;
-            auto &inst = instances[count++];
+            D3D12_RAYTRACING_INSTANCE_DESC inst{};
             inst.Transform[0][0] = w;
             inst.Transform[1][1] = d;
             inst.Transform[2][2] = h;
@@ -393,7 +411,8 @@ struct DxrLighting::Impl {
             inst.Transform[2][3] = z;
             inst.InstanceID = 0x800000;
             inst.InstanceMask = mask;
-            inst.AccelerationStructure = blas->GetGPUVirtualAddress();
+            inst.AccelerationStructure = blasGpu;
+            outInstances[count++] = inst;
         };
         // Each sprite stands as a front billboard on its foot line plus a crossing
         // card, so light from any side meets the same animated silhouette.
@@ -409,13 +428,16 @@ struct DxrLighting::Impl {
             // card maps back to the same sprite pixels and its shadow sits under it.
             const bool flat = material >= 6;
             if (flat) material = material >= 7 ? 1.f : 3.f;
-            actors[actorCount * 3] = {x, w, foot, h};
-            actors[actorCount * 3 + 1] = {tag, material, flat ? -1.f : depth, bossPart?1.f:0.f};
-            actors[actorCount * 3 + 2] = bossPart?Float4{bossLeft,bossRight-bossLeft,bossFoot,bossFoot-bossTop}:Float4{x,w,foot,h};
-            if(bossPart && !firstBoss)firstBoss=actorCount+1;
+            outActors[actorCount * 3] = {x, w, foot, h};
+            outActors[actorCount * 3 + 1] = {tag, material, flat ? -1.f : depth, bossPart ? 1.f : 0.f};
+            outActors[actorCount * 3 + 2] = bossPart ? Float4{bossLeft, bossRight - bossLeft, bossFoot, bossFoot - bossTop}
+                                                     : Float4{x, w, foot, h};
+            if (bossPart && !firstBoss) firstBoss = actorCount + 1;
+            // Bit 0 = all actors, bit 3 = boss actors (hardware InstanceMask separation).
+            const UINT instMask = bossPart ? 9u : 1u;
             if (flat) {
                 const float lift = material == 1.f ? 1.f : 2.f;
-                auto &card = instances[count++];
+                D3D12_RAYTRACING_INSTANCE_DESC card{};
                 card.Transform[0][0] = w;
                 card.Transform[0][3] = x;
                 card.Transform[1][2] = -h;
@@ -423,29 +445,32 @@ struct DxrLighting::Impl {
                 card.Transform[2][1] = 1;
                 card.Transform[2][3] = lift;
                 card.InstanceID = actorCount;
-                card.InstanceMask = 1;
-                card.AccelerationStructure = quadBlas->GetGPUVirtualAddress();
+                card.InstanceMask = instMask;
+                card.AccelerationStructure = quadBlasGpu;
+                outInstances[count++] = card;
                 ++actorCount;
                 return;
             }
-            auto &front = instances[count++];
+            D3D12_RAYTRACING_INSTANCE_DESC front{};
             front.Transform[0][0] = w;
             front.Transform[1][1] = 1;
             front.Transform[2][2] = h;
             front.Transform[0][3] = x;
             front.Transform[1][3] = foot;
             front.InstanceID = actorCount;
-            front.InstanceMask = 1;
-            front.AccelerationStructure = quadBlas->GetGPUVirtualAddress();
-            auto &cross = instances[count++];
+            front.InstanceMask = instMask;
+            front.AccelerationStructure = quadBlasGpu;
+            outInstances[count++] = front;
+            D3D12_RAYTRACING_INSTANCE_DESC cross{};
             cross.Transform[0][1] = 1;
             cross.Transform[0][3] = x + w * .5f;
             cross.Transform[1][0] = depth;
             cross.Transform[1][3] = foot - depth;
             cross.Transform[2][2] = h;
             cross.InstanceID = actorCount;
-            cross.InstanceMask = 1;
-            cross.AccelerationStructure = quadBlas->GetGPUVirtualAddress();
+            cross.InstanceMask = instMask;
+            cross.AccelerationStructure = quadBlasGpu;
+            outInstances[count++] = cross;
             ++actorCount;
         };
         lastFrame = std::move(lighting);
@@ -487,26 +512,53 @@ struct DxrLighting::Impl {
         auto drawnFoot = [&](float x, float y, float w, float foot, unsigned tag) {
             if (!scanCoverage) return foot;
             const int x0 = std::max(0, int(std::floor(x))), x1 = std::min(width, int(std::ceil(x + w)));
+            if (x0 >= x1) return foot;
             const int top = std::max(0, int(std::floor(y)));
-            for (int row = std::min(height, int(std::ceil(foot))) - 1; row >= top; --row)
-                for (int col = x0; col < x1; ++col) {
-                    if (!((coverage[size_t(row) * 32 + (unsigned(col) >> 5)] >> (unsigned(col) & 31)) & 1)) continue;
-                    if (scanOwners && ((coverage[size_t(height) * 32 + size_t(row) * 256 + (unsigned(col) >> 2)] >>
-                                        ((unsigned(col) & 3) * 8)) & 255) != tag) continue;
-                    return float(row + 1);
+            const int bot = std::min(height, int(std::ceil(foot))) - 1;
+            if (bot < top) return foot;
+            const uint32_t firstWord = uint32_t(x0) >> 5;
+            const uint32_t lastWord = uint32_t(x1 - 1) >> 5;
+            const uint32_t firstMask = ~0u << (uint32_t(x0) & 31u);
+            const uint32_t lastShift = uint32_t(x1) & 31u;
+            const uint32_t lastMask = lastShift ? ((1u << lastShift) - 1u) : ~0u;
+            const uint32_t *covPtr = coverage.data();
+            const uint32_t *ownBase = scanOwners ? covPtr + size_t(height) * 32u : nullptr;
+            for (int row = bot; row >= top; --row) {
+                const uint32_t *rowCov = covPtr + size_t(row) * 32u;
+                const uint32_t *rowOwn = ownBase ? ownBase + size_t(row) * 256u : nullptr;
+                for (uint32_t word = firstWord; word <= lastWord; ++word) {
+                    uint32_t bits = rowCov[word];
+                    if (word == firstWord) bits &= firstMask;
+                    if (word == lastWord) bits &= lastMask;
+                    if (!bits) continue;
+                    if (!rowOwn) return float(row + 1);
+                    while (bits) {
+                        const uint32_t bit = uint32_t(std::countr_zero(bits));
+                        bits &= bits - 1u;
+                        const uint32_t col = (word << 5) | bit;
+                        if (((rowOwn[col >> 2] >> ((col & 3u) * 8u)) & 255u) == tag)
+                            return float(row + 1);
+                    }
                 }
+            }
             return foot;
         };
-        struct Placed { float foot; bool bossPart; unsigned tag; };
-        std::vector<Placed> placed;
-        placed.reserve(p.casters.size());
+        placed.clear();
+        if (placed.capacity() < p.casters.size()) placed.reserve(p.casters.size());
         float playerFoot[2]{-1e6f, -1e6f};
         for (const auto &c : p.casters) {
             const float bank = std::clamp(c.palette, 0.f, 4095.f);
             const unsigned tag = unsigned(bank) / 64 + 1;
-            const bool bossPart=bossType && std::any_of(p.foreground.begin(),p.foreground.end(),[&](const auto& part){
-                return ((part.oid>>8)&31)==bossType && part.x==c.x && part.y==c.y && part.w==c.w && part.h==c.h;
-            });
+            bool bossPart = false;
+            if (bossRectCount) {
+                for (size_t b = 0; b < bossRectCount; ++b) {
+                    const auto &br = bossRects[b];
+                    if (br.x == c.x && br.y == c.y && br.w == c.w && br.h == c.h) {
+                        bossPart = true;
+                        break;
+                    }
+                }
+            }
             const float foot = bossPart ? c.foot : drawnFoot(c.x + offset, c.y, c.w, c.y + c.h, tag);
             placed.push_back({foot, bossPart, tag});
             const int player = int(c.player);
@@ -517,6 +569,9 @@ struct DxrLighting::Impl {
             const int player = int(c.player);
             const float foot = (!placed[i].bossPart && (player == 1 || player == 2)) ? playerFoot[player - 1] : placed[i].foot;
             actor(c.x + offset, c.y, c.w, std::max(foot, c.y + 2), float(placed[i].tag), c.material, placed[i].bossPart);
+        }
+        if (actorCount == 0) {
+            outActors[0] = outActors[1] = outActors[2] = {};
         }
         const auto &mood = lastFrame.mood;
         Constants c{};
@@ -564,9 +619,7 @@ struct DxrLighting::Impl {
         constexpr float LightPeak = .74f;
         for (size_t i = 0; i < lastFrame.lights.size(); ++i)
             c.lights[i].intensity *= LightPeak;
-        memcpy(slot.instancesPtr, instances.data(), count * sizeof(instances[0]));
         memcpy(slot.constantsPtr, &c, sizeof(c));
-        memcpy(slot.actorsPtr, actors.data(), std::max<UINT>(1, actorCount) * 3 * sizeof(Float4));
         if (useCoverage) {
             const size_t wordsPerRow = useColors ? 544u : useOwners ? 288u : 32u;
             memcpy(slot.coveragePtr, coverage.data(), std::min<size_t>(coverageBytes, size_t(height) * wordsPerRow * 4));

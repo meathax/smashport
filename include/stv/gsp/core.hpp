@@ -5,7 +5,29 @@
 // Semantics and cycle costs match the MAME 0.289 tms34010 core (the lockstep
 // reference); every class is checked against it by tools/gsp_ops_oracle and the
 // L8 lockstep harness.
+#include <bit>
 #include <cstdint>
+#include <cstring>
+
+#ifndef STV_FORCEINLINE
+#if defined(_MSC_VER)
+#define STV_FORCEINLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#define STV_FORCEINLINE inline __attribute__((always_inline))
+#else
+#define STV_FORCEINLINE inline
+#endif
+#endif
+
+#ifndef STV_NOINLINE
+#if defined(_MSC_VER)
+#define STV_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define STV_NOINLINE __attribute__((noinline))
+#else
+#define STV_NOINLINE
+#endif
+#endif
 
 namespace stv::gsp {
 
@@ -85,12 +107,10 @@ inline u32 zext(u32 v, int width) { return width >= 32 ? v : v & (0xffffffffu >>
 template <class M> inline u32 rd_dword(M& m, u32 a) { return m.rw(a) | (u32(m.rw(a + 16)) << 16); }
 template <class M> inline void wr_dword(M& m, u32 a, u32 v) { m.ww(a, u16(v)); m.ww(a + 16, u16(v >> 16)); }
 
-template <class M> inline u32 rfield(M& m, u32 addr, int size) {
+template <class M> STV_NOINLINE u32 rfield_slow(M& m, u32 addr, int size) {
     const u32 shift = addr & 0x0f;
     const u32 base = addr & 0xfffffff0u;
-    if (size == 16 && !shift) return m.rw(base);
     if (size == 32) {
-        if (!shift) return rd_dword(m, base);
         return (rd_dword(m, base) >> shift) | (rd_dword(m, base + 0x20) << (0x20 - shift));
     }
     const u32 mask = 0xffffffffu >> (32 - size);
@@ -106,12 +126,18 @@ template <class M> inline u32 rfield(M& m, u32 addr, int size) {
     return r & mask;
 }
 
-template <class M> inline void wfield(M& m, u32 addr, u32 data, int size) {
+template <class M> STV_FORCEINLINE u32 rfield(M& m, u32 addr, int size) {
+    if (!(addr & 0x0fu)) {
+        if (size == 16) return m.rw(addr);
+        if (size == 32) return rd_dword(m, addr);
+    }
+    return rfield_slow(m, addr, size);
+}
+
+template <class M> STV_NOINLINE void wfield_slow(M& m, u32 addr, u32 data, int size) {
     const u32 shift = addr & 0x0f;
     const u32 base = addr & 0xfffffff0u;
-    if (size == 16 && !shift) { m.ww(base, u16(data)); return; }
     if (size == 32) {
-        if (!shift) { wr_dword(m, base, data); return; }
         const u32 old = rd_dword(m, base) & (0xffffffffu >> (0x20 - shift));
         const u32 hi = rd_dword(m, base + 0x20) & (0xffffffffu << shift);
         wr_dword(m, base, (data << shift) | old);
@@ -143,6 +169,14 @@ template <class M> inline void wfield(M& m, u32 addr, u32 data, int size) {
         m.note_big_field_quirk(addr, size);
         m.ww(base, u16((md >> s2) | old2));
     }
+}
+
+template <class M> STV_FORCEINLINE void wfield(M& m, u32 addr, u32 data, int size) {
+    if (!(addr & 0x0fu)) {
+        if (size == 16) { m.ww(addr, u16(data)); return; }
+        if (size == 32) { wr_dword(m, addr, data); return; }
+    }
+    wfield_slow(m, addr, data, size);
 }
 
 template <class M> inline u32 rfield_ext(M& m, const Cpu& c, u32 addr, int f) {

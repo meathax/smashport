@@ -45,6 +45,7 @@ static const uint SpriteSurface = 0xfffffffeu;
 static const float3 ViewDir = float3(0, .70710678, .70710678);
 static const float Pi = 3.14159265;
 static const float Tau = 6.2831853;
+static const float3 Luma = float3(.2126, .7152, .0722);
 
 uint hashU(uint x) {
     x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
@@ -98,17 +99,26 @@ bool silhouette(uint id, float3 local) {
     }
     return true;
 }
+bool spriteInside(int2 q, uint owner, bool checkOwner) {
+    if (any(q < 0) || q.x >= int(extent.x) || q.y >= int(extent.y)) return false;
+    if (checkOwner && owner > 0) return spriteOwner(q) == owner;
+    return spriteAt(q) && (!checkOwner || spriteOwner(q) == owner);
+}
 // True 2.5D sprite relief normal: multi-ring SDF silhouette volume inflation
 // fused with 3x3 Scharr luminance detail (armor seams, muscles, gun barrels,
 // rivets) purely from continuous sprite pixels — zero seam lines across parts.
 float3 spriteReliefNormal(int2 px, uint owner, bool checkOwner, bool hasColor, out float3 rgbOut) {
     float2 gradNear = 0, gradFar = 0;
+    uint innerMask = 0;
     [unroll] for (int dy = -2; dy <= 2; ++dy) {
         [unroll] for (int dx = -2; dx <= 2; ++dx) {
             if (dx == 0 && dy == 0) continue;
             int2 q = px + int2(dx, dy);
-            bool inside = spriteAt(q) && (!checkOwner || spriteOwner(q) == owner);
-            if (!inside) {
+            bool inside = spriteInside(q, owner, checkOwner);
+            if (inside) {
+                if (abs(dx) <= 1 && abs(dy) <= 1)
+                    innerMask |= 1u << uint((dy + 1) * 3 + (dx + 1));
+            } else {
                 float2 d = float2(dx, dy);
                 gradNear += d / dot(d, d);
             }
@@ -121,20 +131,20 @@ float3 spriteReliefNormal(int2 px, uint owner, bool checkOwner, bool hasColor, o
     };
     [unroll] for (uint k = 0; k < 8; ++k) {
         int2 q = px + ring[k];
-        bool inside = spriteAt(q) && (!checkOwner || spriteOwner(q) == owner);
-        if (!inside) gradFar += float2(ring[k]) / dot(float2(ring[k]), float2(ring[k]));
+        if (!spriteInside(q, owner, checkOwner))
+            gradFar += float2(ring[k]) / dot(float2(ring[k]), float2(ring[k]));
     }
     float2 grad = gradNear * 0.34 + gradFar * 0.58;
     rgbOut = hasColor ? spriteRgb(px) : float3(0.5, 0.5, 0.5);
     if (hasColor) {
-        float c0 = dot(rgbOut, float3(.2126, .7152, .0722));
+        float c0 = dot(rgbOut, Luma);
         float s[9];
-        int idx = 0;
         [unroll] for (int ly = -1; ly <= 1; ++ly) {
             [unroll] for (int lx = -1; lx <= 1; ++lx) {
-                int2 q = px + int2(lx, ly);
-                bool inside = spriteAt(q) && (!checkOwner || spriteOwner(q) == owner);
-                s[idx++] = inside ? dot(spriteRgb(q), float3(.2126, .7152, .0722)) : c0;
+                int idx = (ly + 1) * 3 + (lx + 1);
+                if (idx == 4) { s[4] = c0; continue; }
+                bool inside = ((innerMask >> uint(idx)) & 1u) != 0;
+                s[idx] = inside ? dot(spriteRgb(px + int2(lx, ly)), Luma) : c0;
             }
         }
         float gx = (3. * s[2] + 10. * s[5] + 3. * s[8]) - (3. * s[0] + 10. * s[3] + 3. * s[6]);
@@ -149,8 +159,7 @@ float spriteLocalZ(int2 px, uint owner, bool checkOwner) {
     float z = 1.0;
     [unroll] for (int step = 1; step <= 13; ++step) {
         int2 q = px + int2(0, step * 2);
-        bool inside = spriteAt(q) && (!checkOwner || spriteOwner(q) == owner);
-        if (inside) z = float(step * 2) + 1.0;
+        if (spriteInside(q, owner, checkOwner)) z = float(step * 2) + 1.0;
         else break;
     }
     return clamp(z, 2.0, 26.0);
@@ -160,20 +169,24 @@ float spriteLocalZ(int2 px, uint owner, bool checkOwner) {
 // bosses cast real shadows onto players/grunts without slicing Cobra's head.
 float visibility(float3 origin, float3 dir, float tmax, uint self, uint occluders) {
     uint mask = occluders;
-    bool bossOnlyActors = false;
     if (self == SpriteSurface) {
         if (origin.y < floorRect.y + 16.0) return 1.0;
-        bossOnlyActors = true;
+        mask = (occluders & ~1u) | (tone.z > 0 ? 8u : 0u);
     }
     RayDesc ray;
     ray.Origin = origin; ray.Direction = dir; ray.TMin = .02; ray.TMax = max(.03, tmax);
+    if ((mask & 9u) == 0) {
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, RAY_FLAG_NONE, mask, ray);
+        q.Proceed();
+        return q.CommittedStatus() == COMMITTED_NOTHING ? 1. : 0.;
+    }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(scene, RAY_FLAG_NONE, mask, ray);
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
             uint id = q.CandidateInstanceID();
             if (id == self) continue;
-            if (bossOnlyActors && actors[id * 3 + 1].w <= 0) continue;
             if (self < SpriteSurface && actors[self*3+1].w>0 && actors[id*3+1].w==actors[self*3+1].w) continue;
             float3 local = q.CandidateObjectRayOrigin() + q.CandidateObjectRayDirection() * q.CandidateTriangleRayT();
             if (silhouette(id, local)) q.CommitNonOpaqueTriangleHit();
@@ -184,20 +197,24 @@ float visibility(float3 origin, float3 dir, float tmax, uint self, uint occluder
 // Distance to the first occluder along a ray, or -1 when clear (contact hardening).
 float blockerT(float3 origin, float3 dir, float tmax, uint self, uint occluders) {
     uint mask = occluders;
-    bool bossOnlyActors = false;
     if (self == SpriteSurface) {
         if (origin.y < floorRect.y + 16.0) return -1.0;
-        bossOnlyActors = true;
+        mask = (occluders & ~1u) | (tone.z > 0 ? 8u : 0u);
     }
     RayDesc ray;
     ray.Origin = origin; ray.Direction = dir; ray.TMin = .02; ray.TMax = max(.03, tmax);
+    if ((mask & 9u) == 0) {
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, RAY_FLAG_NONE, mask, ray);
+        q.Proceed();
+        return q.CommittedStatus() == COMMITTED_NOTHING ? -1. : q.CommittedRayT();
+    }
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
     q.TraceRayInline(scene, RAY_FLAG_NONE, mask, ray);
     while (q.Proceed()) {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
             uint id = q.CandidateInstanceID();
             if (id == self) continue;
-            if (bossOnlyActors && actors[id * 3 + 1].w <= 0) continue;
             if (self < SpriteSurface && actors[self*3+1].w>0 && actors[id*3+1].w==actors[self*3+1].w) continue;
             float3 local = q.CandidateObjectRayOrigin() + q.CandidateObjectRayDirection() * q.CandidateTriangleRayT();
             if (silhouette(id, local)) q.CommitNonOpaqueTriangleHit();
@@ -253,10 +270,17 @@ float gobo(uint pattern, float3 P, Light L, float t) {
     }
     return 1;
 }
-float3 diskOffset(uint k, float rot, float3 t1, float3 t2) {
-    float r = sqrt((float(k) + .5) / 8.), th = float(k) * 2.39996323 + rot;
-    return (t1 * cos(th) + t2 * sin(th)) * r;
-}
+// Precomputed Vogel disk coordinates ordered as {7, 3, 5, 1, 6, 2, 4, 0}.
+static const float2 diskUnit[8] = {
+    float2(-0.44627131, -0.85926825),
+    float2( 0.40244448,  0.52491756),
+    float2( 0.69960493, -0.44503139),
+    float2(-0.31929009,  0.29249588),
+    float2(-0.23400416,  0.87048380),
+    float2( 0.04887247, -0.55687654),
+    float2(-0.73853511, -0.13063646),
+    float2( 0.25000000,  0.00000000)
+};
 float shadowRay(float3 P, float3 N, float3 target, uint self, uint occluders) {
     float3 d = target - P;
     float len = max(length(d), 1e-3);
@@ -281,30 +305,50 @@ float3 ggxSpec3(float3 N, float3 L, float roughness, float3 f0) {
     k = (k * k) * 0.125;
     float Gv = NoV / (NoV * (1.0 - k) + k);
     float Gl = NoL / (NoL * (1.0 - k) + k);
-    float3 F = f0 + (1.0 - f0) * pow(1.0 - VoH, 5.0);
+    float omv = 1.0 - VoH;
+    float omv2 = omv * omv;
+    float3 F = f0 + (1.0 - f0) * (omv2 * omv2 * omv);
     return min((D * Gv * Gl * F) / (4.0 * NoV * NoL + 1e-4) * NoL, 3.8);
 }
 static const float ShadowSkip = .04, ShadowHard = .15;
-static const float3 Luma = float3(.2126, .7152, .0722);
-// Lightweight diffuse-only importance estimate for shadow budgeting.
-float lightBudget(uint first, uint limit, float3 P, float3 N) {
+bool isDynamicLight(Light L) { return (uint(L.shape.z) & 16u) != 0; }
+// Lightweight diffuse-only importance estimate for shadow budgeting, plus
+// activeMask of lights that can contribute at P (and dynP when !sameDynPos).
+float lightBudget(uint first, uint limit, float3 P, float3 N, bool sameDynPos, out uint2 activeMask) {
     float total = 0;
-    for (uint i = first; i < limit; ++i) {
-        Light L = lights[i];
+    activeMask = 0;
+    uint count = min(limit - first, 64u);
+    for (uint k = 0; k < count; ++k) {
+        Light L = lights[first + k];
+        uint bit = 1u << (k & 31u);
+        bool keepDyn = !sameDynPos && isDynamicLight(L);
+        if (keepDyn) {
+            if (k < 32u) activeMask.x |= bit;
+            else activeMask.y |= bit;
+        }
         float3 delta = L.pos.xyz - P;
-        float dist = max(length(delta), .25);
+        float d2 = dot(delta, delta);
+        if (d2 >= L.pos.w * L.pos.w) continue;
+        float dist = max(sqrt(d2), .25);
         float x = dist / L.pos.w;
         if (x >= 1) continue;
         float x2 = x * x, win = saturate(1 - x2 * x2);
         float att = L.color.w * win * win / (1 + x2 * 5);
         float3 dir = delta / dist;
-        if (L.dir.w > -1) att *= smoothstep(L.dir.w, L.shape.x, dot(-dir, L.dir.xyz));
+        if (L.dir.w > -1) {
+            float cone = smoothstep(L.dir.w, L.shape.x, dot(-dir, L.dir.xyz));
+            if (cone <= 0) continue;
+            att *= cone;
+        }
+        if (!keepDyn) {
+            if (k < 32u) activeMask.x |= bit;
+            else activeMask.y |= bit;
+        }
         float wrap = saturate((dot(N, dir) + .12) / 1.12);
         total += att * wrap * dot(L.color.rgb, Luma);
     }
     return total;
 }
-bool isDynamicLight(Light L) { return (uint(L.shape.z) & 16u) != 0; }
 void sideWallSurface(float2 px, float4 f, float3 baseP, float3 baseN, out float3 P, out float3 N) {
     P = baseP; N = baseN;
     if (f.z <= 0 || f.w <= 0) return;
@@ -326,7 +370,9 @@ void shadeLight(uint i, float3 P, float3 N, float3 dynP, float3 dynN, uint self,
     float3 sP = isDyn ? dynP : P;
     float3 sN = isDyn ? dynN : N;
     float3 delta = L.pos.xyz - sP;
-    float dist = max(length(delta), .25);
+    float d2 = dot(delta, delta);
+    if (d2 >= L.pos.w * L.pos.w) return;
+    float dist = max(sqrt(d2), .25);
     float3 dir = delta / dist;
     float x = dist / L.pos.w;
     if (x >= 1) return;
@@ -339,7 +385,7 @@ void shadeLight(uint i, float3 P, float3 N, float3 dynP, float3 dynN, uint self,
     float wrap = isDyn
         ? saturate((dot(sN, dir) + (rimBackscatter ? .28 : .14)) / (rimBackscatter ? 1.28 : 1.14))
         : saturate((dot(sN, dir) + .12) / 1.12);
-    float3 s = gloss * ggxSpec3(sN, dir, roughness, f0);
+    float3 s = gloss > 0 ? gloss * ggxSpec3(sN, dir, roughness, f0) : 0;
     float sPeak = max(s.r, max(s.g, s.b));
     // Grazing Fresnel rim when a bright light/fire/blast sits behind or beside a sprite.
     float rim = 0;
@@ -377,14 +423,17 @@ void shadeLight(uint i, float3 P, float3 N, float3 dynP, float3 dynN, uint self,
             // Area light: Vogel disk with contact hardening (blockerT).
             float bt = blockerT(sP + sN * .35, dir, dist - .5, self, occluders);
             if (bt >= 0) radius *= lerp(.10, 1., saturate((bt - 2.) / 26.));
-            static const uint order[8] = {7, 3, 5, 1, 6, 2, 4, 0};
+            float sr, cr;
+            sincos(rot, sr, cr);
+            float3 rt1 = (t1 * cr + t2 * sr) * radius;
+            float3 rt2 = (t2 * cr - t1 * sr) * radius;
             float sum = bt < 0 ? 1 : 0;
             uint k = 0;
             for (; k + 1 < samples; ++k)
-                sum += shadowRay(sP, sN, L.pos.xyz + diskOffset(order[k], rot, t1, t2) * radius, self, occluders);
+                sum += shadowRay(sP, sN, L.pos.xyz + rt1 * diskUnit[k].x + rt2 * diskUnit[k].y, self, occluders);
             if (sum > 0 && sum < float(k + 1))
                 for (; k < 8; ++k)
-                    sum += shadowRay(sP, sN, L.pos.xyz + diskOffset(order[k], rot, t1, t2) * radius, self, occluders);
+                    sum += shadowRay(sP, sN, L.pos.xyz + rt1 * diskUnit[k].x + rt2 * diskUnit[k].y, self, occluders);
             vis = sum / float(k + 1);
         }
     }
@@ -401,9 +450,16 @@ float occlusion(float3 P, float3 N, uint self, float2 seed, float time, float st
     float3 t1 = abs(N.z) > .5 ? float3(1, 0, 0) : float3(0, 0, 1);
     float3 t2 = cross(N, t1);
     float a = blueNoise(seed + 17.3, time + 3.0) * Tau, hit = 0;
+    float sa, ca;
+    sincos(a, sa, ca);
+    static const float c120 = -0.5, s120 = 0.86602540;
+    float2 cs[3] = {
+        float2(ca, sa),
+        float2(ca * c120 - sa * s120, sa * c120 + ca * s120),
+        float2(ca * c120 + sa * s120, sa * c120 - ca * s120)
+    };
     [unroll] for (uint k = 0; k < 3; ++k) {
-        float ang = a + Tau * k / 3;
-        float3 d = normalize(N + (t1 * cos(ang) + t2 * sin(ang)) * .9);
+        float3 d = normalize(N + (t1 * cs[k].x + t2 * cs[k].y) * .9);
         hit += 1 - visibility(P + N * .3, d, 28, self, occluders);
     }
     return 1 - strength * hit / 3 * .72;
@@ -450,7 +506,7 @@ float3 keepChroma(float3 e, float k) {
 // Swirling world-locked 3D studio mist density: turbulent wispy ribbons and
 // height-stratified low-lying atmosphere (Neon/Toxic/Boss sets hug the lower air
 // so bullets and enemies stay razor-crisp), carved by active explosion shells.
-float volMedia(float3 P, float t, uint theme, uint first, uint limit) {
+float volMedia(float3 P, float t, uint theme, uint first, uint2 blastMask) {
     float2 w = P.xy + world.xy;
     float2 drift = float2(t * .022, -t * .014) + float2(P.z * .09, -P.z * .06);
     float2 warp = float2(vnoise(w * .018 + drift), vnoise(w * .018 + drift + float2(7.3, 13.1))) - .5;
@@ -462,13 +518,17 @@ float volMedia(float3 P, float t, uint theme, uint first, uint limit) {
     float base = lerp(.52, 1.38, smoothstep(.24, .78, wisps)) + lowLayer;
     // Blast-carved air cavities: strong explosions punch a clear core surrounded by
     // a bright compressed dust/vapor shell that catches volumetric firelight!
-    for (uint i = first; i < limit; ++i) {
-        Light L = lights[i];
-        if (!isDynamicLight(L) || L.dir.w > -1 || L.color.w < .55) continue;
+    uint2 bm = blastMask;
+    while (bm.x != 0 || bm.y != 0) {
+        uint k;
+        if (bm.x != 0) { k = firstbitlow(bm.x); bm.x &= bm.x - 1u; }
+        else { k = 32u + firstbitlow(bm.y); bm.y &= bm.y - 1u; }
+        Light L = lights[first + k];
         float dist = length(P - L.pos.xyz);
         float shellR = clamp(L.pos.w * .24, 14.0, 38.0);
         float cavity = smoothstep(shellR * .55, shellR * .95, dist);
-        float rim = exp(-pow((dist - shellR) / max(shellR * .28, 4.0), 2.0));
+        float dr = (dist - shellR) / max(shellR * .28, 4.0);
+        float rim = exp(-(dr * dr));
         base = base * lerp(.35, 1.0, cavity) + rim * saturate(L.color.w * .75) * .72;
     }
     return clamp(base, .15, 2.2);
@@ -479,27 +539,59 @@ float3 inscatter(float2 pixel) {
     uint first, limit, occluders;
     float time;
     roomSelect(pixel, first, limit, time, occluders);
+    uint2 volMask = 0, blastMask = 0;
+    uint count = min(limit - first, 64u);
+    for (uint k = 0; k < count; ++k) {
+        Light L = lights[first + k];
+        bool isSpot = L.dir.w > -1;
+        bool isDyn = isDynamicLight(L);
+        float3 Q = L.pos.xyz - float3(pixel.x, pixel.y, 0);
+        float zc = clamp(0.5 * (Q.y + Q.z), 0.0, fog.y);
+        float3 dc = Q - float3(0, zc, zc);
+        float minDist2 = dot(dc, dc);
+        uint bit = 1u << (k & 31u);
+        if (isDyn && !isSpot && L.color.w >= .55) {
+            float shellR = clamp(L.pos.w * .24, 14.0, 38.0);
+            float blastR = shellR + 4.0 * max(shellR * .28, 4.0);
+            if (minDist2 < blastR * blastR) {
+                if (k < 32u) blastMask.x |= bit;
+                else blastMask.y |= bit;
+            }
+        }
+        if (!isSpot && !isDyn && (L.pos.z > 42.0 || L.color.w < 0.35)) continue;
+        if (isDyn && L.color.w < 0.14) continue;
+        if (minDist2 < L.pos.w * L.pos.w) {
+            if (k < 32u) volMask.x |= bit;
+            else volMask.y |= bit;
+        }
+    }
+    if ((volMask.x | volMask.y) == 0) return 0;
     uint theme = uint(round(first > 0 ? temporal.z : temporal.y));
     uint steps = uint(fog.z);
+    float invSteps = 1.0 / float(steps);
     float jitter = blueNoise(floor(pixel) + world.xy + 41.7, time);
     float3 sumStatic = 0, sumDyn = 0;
     float weight = 0;
+    float w = exp(-0.28 - 1.57 * (jitter * invSteps));
+    float expStep = exp(-1.57 * invSteps);
     for (uint s = 0; s < steps; ++s) {
-        float h = (float(s) + jitter) / float(steps);
+        float h = (float(s) + jitter) * invSteps;
         float z = h * fog.y;
-        float w = exp(-1.85 * h) * exp(-.28 * (1 - h));
         weight += w;
         float3 P = float3(pixel.x, pixel.y + z, z);
-        float media = volMedia(P, time, theme, first, limit);
-        for (uint i = first; i < limit; ++i) {
-            Light L = lights[i];
+        float3 stepStatic = 0, stepDyn = 0;
+        uint2 m = volMask;
+        while (m.x != 0 || m.y != 0) {
+            uint k;
+            if (m.x != 0) { k = firstbitlow(m.x); m.x &= m.x - 1u; }
+            else { k = 32u + firstbitlow(m.y); m.y &= m.y - 1u; }
+            Light L = lights[first + k];
             bool isSpot = L.dir.w > -1;
             bool isDyn = isDynamicLight(L);
-            // Focus volumetric shafts on spotlights, corridor doorway wedges and dynamic blasts.
-            if (!isSpot && !isDyn && (L.pos.z > 42.0 || L.color.w < 0.35)) continue;
-            if (isDyn && L.color.w < 0.14) continue;
             float3 d = L.pos.xyz - P;
-            float dist = max(length(d), .5);
+            float d2 = dot(d, d);
+            if (d2 >= L.pos.w * L.pos.w) continue;
+            float dist = max(sqrt(d2), .5);
             float x = dist / L.pos.w;
             if (x >= 1) continue;
             float x2 = x * x, win = saturate(1 - x2 * x2);
@@ -517,12 +609,19 @@ float3 inscatter(float2 pixel) {
             if (pattern) att *= gobo(pattern, P, L, time);
             const float g = isSpot ? .56 : .44;
             float c = dot(-dir, ViewDir);
-            float phase = (1 - g * g) / pow(max(1 + g * g - 2 * g * c, 1e-3), 1.5);
+            float denom = max(1 + g * g - 2 * g * c, 1e-3);
+            float phase = (1 - g * g) / (denom * sqrt(denom));
             float lit = visibility(P, dir, dist - .5, NoSelf, occluders);
-            float3 contrib = L.color.rgb * (att * phase * w * media) * lit;
-            if (isDyn) sumDyn += contrib;
-            else sumStatic += contrib;
+            float3 contrib = L.color.rgb * (att * phase * lit);
+            if (isDyn) stepDyn += contrib;
+            else stepStatic += contrib;
         }
+        if (any(stepStatic + stepDyn > 0)) {
+            float wm = w * volMedia(P, time, theme, first, blastMask);
+            sumStatic += stepStatic * wm;
+            sumDyn += stepDyn * wm;
+        }
+        w *= expStep;
     }
     bool old = first > 0;
     float4 e = old ? previousExposure : exposure;
@@ -572,10 +671,15 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 diffuse = 0, spec = 0, dynDiffuse = 0, dynSpec = 0;
         // Convert room gloss into PBR roughness (polished resin ~0.30, matte jungle ~0.58).
         float floorRough = clamp(0.72 - roomAmbient.w * 0.48, 0.24, 0.68);
-        const float groundBudget = lightBudget(first, limit, P, N);
-        for (uint i = first; i < limit; ++i)
-            shadeLight(i, P, N, dynP, dynN, NoSelf, roomAmbient.w, floorRough, float3(0.05, 0.05, 0.05), seed, lightTime,
+        uint2 groundMask;
+        const float groundBudget = lightBudget(first, limit, P, N, all(P == dynP), groundMask);
+        while (groundMask.x != 0 || groundMask.y != 0) {
+            uint k;
+            if (groundMask.x != 0) { k = firstbitlow(groundMask.x); groundMask.x &= groundMask.x - 1u; }
+            else { k = 32u + firstbitlow(groundMask.y); groundMask.y &= groundMask.y - 1u; }
+            shadeLight(first + k, P, N, dynP, dynN, NoSelf, roomAmbient.w, floorRough, float3(0.05, 0.05, 0.05), seed, lightTime,
                        backgroundOccluders, groundBudget, false, diffuse, spec, dynDiffuse, dynSpec);
+        }
 
         float3 match = toneMatch(pixel, roomFloor, N, departing ? previousExposure : exposure,
                                  departing ? previousBalance : balance);
@@ -638,17 +742,17 @@ void main(uint3 id : SV_DispatchThreadID) {
     if ((flags & 1) == 0 || spriteAt(int2(id.xy))) {
         uint a = NoSelf;
         float3 Pa = 0;
+        uint centerOwner = (flags & 4) != 0 ? spriteOwner(int2(id.xy)) : 0u;
         if ((flags & 4) != 0 && tone.z > 0) {
-            uint owner = spriteOwner(int2(id.xy));
             for (uint candidate = uint(tone.z) - 1; candidate < uint(tone.w); ++candidate) {
                 float4 info = actors[candidate * 3 + 1], r = actors[candidate * 3 + 2];
-                if (info.w > 0 && uint(info.x) == owner &&
+                if (info.w > 0 && uint(info.x) == centerOwner &&
                     nPixel.x >= r.x - 8 && nPixel.x < r.x + r.y + 8 && nPixel.y >= r.z - r.w - 8 && nPixel.y < r.z + 8) {
                     a = candidate; break;
                 }
             }
         }
-        bool continuousSprite = (flags & 4) != 0 && spriteOwner(int2(id.xy)) > 0;
+        bool continuousSprite = (flags & 4) != 0 && centerOwner > 0;
         if (a == NoSelf && !continuousSprite) {
             RayDesc eye;
             eye.Origin = float3(nPixel.x, nPixel.y + 200, 200);
@@ -669,7 +773,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             }
         }
         if (a != NoSelf || continuousSprite) {
-            float4 r = 0, info = float4(continuousSprite ? spriteOwner(int2(id.xy)) : 0, 0, 0, 0);
+            float4 r = 0, info = float4(continuousSprite ? centerOwner : 0, 0, 0, 0);
             if (a != NoSelf) { r = actors[a * 3 + 2]; info = actors[a * 3 + 1]; }
             bool assembledBoss = info.w > 0;
             if (assembledBoss) Pa = float3(nPixel.x, r.z, r.z - nPixel.y);
@@ -720,15 +824,23 @@ void main(uint3 id : SV_DispatchThreadID) {
             float rough = isTurret ? 0.90 : lerp(baseRough, autoGold > autoChrome ? 0.26 : 0.24, metallic);
             float3 metalTint = autoGold > autoChrome ? float3(1.0, 0.78, 0.36) : max(spriteCol, float3(0.68, 0.72, 0.78));
             float3 f0 = lerp(bossFlesh ? float3(0.08, 0.08, 0.08) : float3(0.05, 0.05, 0.05), metalTint, metallic);
-            const float actorBudget = lightBudget(first, limit, Pa + Na * .2, Na);
-            for (uint i = first; i < limit; ++i)
-                shadeLight(i, Pa + Na * .2, Na, Pa + Na * .2, Na, a, gloss, rough, f0, nSeed, lightTime,
+            uint2 actorMask;
+            float3 shadeP = Pa + Na * .2;
+            const float actorBudget = lightBudget(first, limit, shadeP, Na, true, actorMask);
+            while (actorMask.x != 0 || actorMask.y != 0) {
+                uint k;
+                if (actorMask.x != 0) { k = firstbitlow(actorMask.x); actorMask.x &= actorMask.x - 1u; }
+                else { k = 32u + firstbitlow(actorMask.y); actorMask.y &= actorMask.y - 1u; }
+                shadeLight(first + k, shadeP, Na, shadeP, Na, a, gloss, rough, f0, nSeed, lightTime,
                            occluders, actorBudget, true, diff, actorSpec, dynDiff, dynActorSpec);
+            }
             // Studio environment reflection sheen on metallic chrome/gold sprites.
             if (metallic > 0.15) {
                 float3 R = reflect(-ViewDir, Na);
-                float envBand = pow(saturate(R.z * 0.65 + 0.35), 3.0);
-                float envRim = pow(1.0 - saturate(dot(Na, ViewDir)), 2.5);
+                float eb = saturate(R.z * 0.65 + 0.35);
+                float envBand = eb * eb * eb;
+                float er = 1.0 - saturate(dot(Na, ViewDir));
+                float envRim = er * er * sqrt(er);
                 actorSpec += (roomAmbient.rgb * 0.45 + float3(0.28, 0.32, 0.38)) * metalTint *
                              (envBand * 0.34 + envRim * 0.26) * metallic;
             }
@@ -755,11 +867,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     {
         uint2 at = id.xy + uint2(spriteX, 0);
-        float4 prev = lightMap[at];
-        if (temporal.x > 0 && actorLight.a > 0 && abs(prev.a - actorLight.a) < .002) {
-            float3 d = abs(actorLight.rgb - prev.rgb);
-            float k = temporal.x * (1 - smoothstep(.035, .24, max(d.r, max(d.g, d.b))));
-            actorLight.rgb = lerp(actorLight.rgb, prev.rgb, k);
+        if (temporal.x > 0 && actorLight.a > 0) {
+            float4 prev = lightMap[at];
+            if (abs(prev.a - actorLight.a) < .002) {
+                float3 d = abs(actorLight.rgb - prev.rgb);
+                float k = temporal.x * (1 - smoothstep(.035, .24, max(d.r, max(d.g, d.b))));
+                actorLight.rgb = lerp(actorLight.rgb, prev.rgb, k);
+            }
         }
         lightMap[at] = actorLight;
     }

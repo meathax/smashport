@@ -83,8 +83,11 @@ void Mixer::render_until(const Atto& known, std::vector<float>& out) {
         // YM: linear interpolation of the 55,930 Hz stream at the output sample time
         const double p = t0 * kYmRate;
         const uint64_t i = uint64_t(p);
-        if (i + 1 >= ym_generated()) break;
-        while (ym_base_ < i) { ym_.pop_front(); ++ym_base_; }
+        if (i + 1 >= ym_generated() || ym_.size() < 2) break;
+        if (ym_base_ < i) {
+            ym_.drop(std::size_t(i - ym_base_));
+            ym_base_ = i;
+        }
         const float frac = float(p - double(i));
         const float ym = ym_[0] + (ym_[1] - ym_[0]) * frac;
         const float dac = level_over(dac_, dac_level_, kDacRate, t0, t1);
@@ -93,6 +96,37 @@ void Mixer::render_until(const Atto& known, std::vector<float>& out) {
         if (sfx_tap_) sfx_tap_->push_back(std::clamp(dac + cvsd, -1.0f, 1.0f));
         ++out_index_;
     }
+}
+
+void Mixer::skip_until(const Atto& known, uint64_t ym_samples) {
+    const uint64_t target_out = sample_index(known, out_rate_);
+    if (target_out > out_index_) out_index_ = target_out;
+    ym_.clear();
+    ym_base_ = ym_samples;
+    const uint64_t dac_cut = sample_index(known, kDacRate);
+    while (!dac_.empty() && dac_.front().index <= dac_cut) {
+        dac_level_ = dac_.front().value;
+        dac_.pop_front();
+    }
+    const uint64_t cvsd_cut = sample_index(known, kCvsdRate);
+    while (!cvsd_.empty() && cvsd_.front().index <= cvsd_cut) {
+        cvsd_level_ = cvsd_.front().value;
+        cvsd_.pop_front();
+    }
+}
+
+void Mixer::copy_from(const Mixer& src) {
+    if (src.out_rate_ != out_rate_) {
+        out_index_ = uint64_t(double(src.out_index_) * out_rate_ / src.out_rate_);
+    } else {
+        out_index_ = src.out_index_;
+    }
+    ym_base_ = src.ym_base_;
+    dac_level_ = src.dac_level_;
+    cvsd_level_ = src.cvsd_level_;
+    ym_.assign(src.ym_.begin(), src.ym_.end());
+    dac_.assign(src.dac_.begin(), src.dac_.end());
+    cvsd_.assign(src.cvsd_.begin(), src.cvsd_.end());
 }
 
 }  // namespace stv::snd
@@ -110,7 +144,7 @@ bool Mixer::load_state(const uint8_t*& p, const uint8_t* end) {
     uint32_t rate; uint64_t index, base; float dl, cl; std::vector<float> ym; std::vector<Step> d, c;
     i.pod(rate); i.pod(index); i.pod(base); i.pod(dl); i.pod(cl);
     i.vec(ym, 1u << 22); i.vec(d, 1u << 20); i.vec(c, 1u << 20);
-    if (!i.ok) return false;
+    if (!i.ok || rate == 0) return false;
     p = i.p;
     // A different output rate cannot resume a sample position: start the local
     // output at the host's current chip time instead.

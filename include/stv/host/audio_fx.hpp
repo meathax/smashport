@@ -42,21 +42,24 @@ private:
         void clear() { z1 = z2 = 0; }
     };
     struct Comb {
-        std::vector<float> buf; std::size_t i{}; float store{};
-        float run(float x, float feedback, float damp) {
+        std::size_t off{}, len{}, i{};
+        float store{};
+        float run(float* base, float x, float feedback, float damp) {
+            float* buf = base + off;
             const float y = buf[i];
             store = y * (1.0f - damp) + store * damp;
             buf[i] = x + store * feedback;
-            if (++i == buf.size()) i = 0;
+            if (++i == len) i = 0;
             return y;
         }
     };
     struct Allpass {
-        std::vector<float> buf; std::size_t i{};
-        float run(float x) {
+        std::size_t off{}, len{}, i{};
+        float run(float* base, float x) {
+            float* buf = base + off;
             const float b = buf[i];
             buf[i] = x + b * 0.5f;
-            if (++i == buf.size()) i = 0;
+            if (++i == len) i = 0;
             return b - x;
         }
     };
@@ -67,6 +70,7 @@ private:
     float dc_x_[2]{}, dc_y_[2]{}, dc_r_{0.999f};
     std::vector<float> wide_buf_; std::size_t wide_i_{};
     Biquad wide_hp_;
+    std::vector<float> reverb_buf_;     // contiguous delay storage for all 16 combs + 8 allpasses
     std::array<Comb, 8> comb_[2];
     std::array<Allpass, 4> ap_[2];
     std::vector<float> pre_; std::size_t pre_i_{};

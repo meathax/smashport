@@ -9,6 +9,7 @@
 #include "stv/snd/hifi.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -196,14 +197,10 @@ void add_unclocked(std::vector<uint8_t>& state, uint64_t samples) {
 }  // namespace
 
 void Board::ym_catch_up_clocks() {
-    if (ym_unclocked & 0xff) {
-        std::vector<uint8_t> registers;
-        ymfm::ymfm_saved_state save(registers, true);
-        ym->save_restore(save);
-        add_unclocked(registers, ym_unclocked);
-        ymfm::ymfm_saved_state restore(registers, false);
-        ym->save_restore(restore);   // also invalidates caches: this chip never generates
-    }
+    // Same result as saving the chip, adding the samples to the clock-counter byte and restoring
+    // (which also invalidates caches: this chip never generates), without serializing the whole
+    // chip twice on every timer-B mode write.
+    if (ym_unclocked & 0xff) ym->add_unclocked(ym_unclocked);
     ym_unclocked = 0;
 }
 
@@ -257,17 +254,17 @@ void Board::set_ym_async(bool on) {
 void Board::ym_sync() {
     if (!ya_) return;
     ya_->wait_idle();
-    std::vector<int32_t> samples;
-    std::vector<float> hifi_samples;
+    ya_drain_.clear();
+    ya_drain_hifi_.clear();
     {
         std::lock_guard<std::mutex> lk(ya_->mu);
-        samples.swap(ya_->out);
-        hifi_samples.swap(ya_->out_hifi);
+        ya_drain_.swap(ya_->out);
+        ya_drain_hifi_.swap(ya_->out_hifi);
     }
     if (mixer)
-        for (std::size_t i = 0; i + 1 < samples.size(); i += 2) mixer->ym_sample(samples[i], samples[i + 1]);
+        for (std::size_t i = 0; i + 1 < ya_drain_.size(); i += 2) mixer->ym_sample(ya_drain_[i], ya_drain_[i + 1]);
     if (hifi)
-        for (std::size_t i = 0; i + 1 < hifi_samples.size(); i += 2) hifi->fm_sample(hifi_samples[i], hifi_samples[i + 1]);
+        for (std::size_t i = 0; i + 1 < ya_drain_hifi_.size(); i += 2) hifi->fm_sample(ya_drain_hifi_[i], ya_drain_hifi_[i + 1]);
 }
 
 void Board::set_hifi(HiFiMixer* m) {
@@ -309,13 +306,16 @@ const SharedTables& shared_tables() {
     static const SharedTables t;
     return t;
 }
+constexpr std::size_t kProtectFirst = 0x10000 + (0x9cf6 - 0x8000), kProtectSize = 0x9d21 - 0x9cf6 + 1;
 }  // namespace
 
 Board::Board() : region(0x90000, 0) {
     cpu.bd = this;
+    cpu.ram_ptr = ram.data();
+    cpu.rom_ptr = region.data() + bank_base;
     ymi = std::make_unique<YmIntf>(*this);
     ym = std::make_unique<YmChip>(*ymi);
-    (void)shared_tables();
+    rom_page_ = shared_tables().rom[0].data();
 }
 Board::~Board() = default;
 
@@ -324,11 +324,19 @@ Board::~Board() = default;
 void Board::copy_prediction_state(const Board& source) {
     cpu = source.cpu;
     cpu.bd = this;
+    cpu.ram_ptr = ram.data();
     ram = source.ram;
-    region = source.region;
+    if (rom_gen_ != 0 && rom_gen_ == source.rom_gen_ && region.size() == source.region.size()) {
+        std::memcpy(region.data() + kProtectFirst, source.region.data() + kProtectFirst, kProtectSize);
+    } else {
+        region = source.region;
+        rom_gen_ = source.rom_gen_;
+    }
     bank = source.bank;
     bank_base = source.bank_base;
     page_index = source.page_index;
+    cpu.rom_ptr = region.data() + bank_base;
+    rom_page_ = source.rom_page_;
     pia = source.pia;
     dac = source.dac;
     halted = source.halted;
@@ -367,12 +375,9 @@ void Board::copy_prediction_state(const Board& source) {
     }
 }
 
-namespace {
-constexpr std::size_t kProtectFirst = 0x10000 + (0x9cf6 - 0x8000), kProtectSize = 0x9d21 - 0x9cf6 + 1;
-}
 void Board::save_state(std::vector<uint8_t>& out) const {
     StateOut o{out};
-    Cpu c = cpu; c.bd = nullptr; o.pod(c);
+    Cpu c = cpu; c.bd = nullptr; c.ram_ptr = nullptr; c.rom_ptr = nullptr; o.pod(c);
     o.pod(ram); o.raw(region.data() + kProtectFirst, kProtectSize);
     o.pod(bank); o.pod(bank_base); o.pod(page_index); o.pod(pia); o.pod(dac);
     o.pod(halted); o.pod(vector_pending); o.pod(stop); o.pod(aborted); o.pod(cvsd); o.pod(ym_samples);
@@ -400,9 +405,12 @@ bool Board::load_state(const uint8_t*& p, const uint8_t* end) {
     uint64_t sq; bool ic; Atto cb; bool rh; uint8_t yr; Atto busy; uint8_t faulted;
     i.pod(sq); i.pod(ic); i.pod(cb); i.pod(rh); i.pod(yr); i.pod(busy); i.pod(faulted);
     std::vector<uint8_t> registers; i.vec(registers, 1u << 20);
-    if (!i.ok || faulted || pi < -1 || pi >= 6 || region.size() < 0x8000 || bb > region.size() - 0x8000) return false;
-    cpu = c; cpu.bd = this; ram = r; std::memcpy(region.data() + kProtectFirst, protect, kProtectSize);
-    bank = bk; bank_base = bb; page_index = pi; pia = pa; dac = d; halted = h; vector_pending = vp;
+    if (!i.ok || faulted || pi < -1 || pi >= 6 || region.size() < kProtectFirst + kProtectSize || bb > region.size() - 0x8000) return false;
+    cpu = c; cpu.bd = this; cpu.ram_ptr = ram.data(); ram = r; std::memcpy(region.data() + kProtectFirst, protect, kProtectSize);
+    bank = bk; bank_base = bb; page_index = pi;
+    cpu.rom_ptr = region.data() + bank_base;
+    rom_page_ = (page_index >= 0 && page_index < 6) ? shared_tables().rom[size_t(page_index)].data() : nullptr;
+    pia = pa; dac = d; halted = h; vector_pending = vp;
     stop = st; aborted = ab; cvsd = cv; ym_samples = ys; q = std::move(events); seq = sq; in_cpu = ic;
     cb_time = cb; reset_hit = rh; ym_reset_state = yr; ym_busy_end = busy; fault.clear();
     ymfm::ymfm_saved_state restore(registers, false);
@@ -432,12 +440,15 @@ bool Board::load_roms(const std::vector<uint8_t>& u4, const std::vector<uint8_t>
     std::copy(u19.begin(), u19.end(), region.begin() + 0x40000);
     std::copy(u20.begin(), u20.end(), region.begin() + 0x50000);
     std::copy(u20.begin(), u20.end(), region.begin() + 0x60000);
+    static std::atomic<uint64_t> next_rom_gen{0};
+    rom_gen_ = next_rom_gen.fetch_add(1, std::memory_order_relaxed) + 1;
     return true;
 }
 
 void Board::power_on() {
     cpu = Cpu{};
     cpu.bd = this;
+    cpu.ram_ptr = ram.data();
     ram.fill(0);
     pia = Pia6821{};
     dac = 0;
@@ -471,8 +482,14 @@ void Board::set_bank(uint8_t v) {
     bank = v & 0x0f;
     const int chip = bank & 3;
     bank_base = 0x10000 + 0x8000 * ((bank >> 2) & 3) + 0x20000 * chip;
-    if (chip == 3) page_index = -1;
-    else page_index = chip * 2 + ((bank >> 2) & 1);
+    cpu.rom_ptr = region.data() + bank_base;
+    if (chip == 3) {
+        page_index = -1;
+        rom_page_ = nullptr;
+    } else {
+        page_index = chip * 2 + ((bank >> 2) & 1);
+        rom_page_ = shared_tables().rom[size_t(page_index)].data();
+    }
 }
 
 Atto Board::now() const { return in_cpu ? cyc_time(cpu.cyc) : cb_time; }
@@ -605,19 +622,21 @@ bool Board::main_sound_write(const Atto& t_write, uint16_t data) {
 // ---------------------------------------------------------------------------
 // Bus
 // ---------------------------------------------------------------------------
-uint8_t Cpu::rd(uint16_t addr) {
-    ++cyc;
-    return bd->read(addr);
+uint8_t Cpu::read_io(uint16_t addr) {
+    return bd->read_io(addr);
 }
 
-void Cpu::wr(uint16_t addr, uint8_t v) {
-    ++cyc;
-    bd->write(addr, v);
+void Cpu::write_slow(uint16_t addr, uint8_t v) {
+    bd->write_slow(addr, v);
 }
 
 uint8_t Board::read(uint16_t a) {
     if (a < 0x2000) return ram[a & 0x7ff];
     if (a >= 0x8000) return region[bank_base + (a - 0x8000)];
+    return read_io(a);
+}
+
+uint8_t Board::read_io(uint16_t a) {
     in_cpu = true;
     uint8_t v = 0;
     if (a < 0x4000) {
@@ -633,6 +652,10 @@ uint8_t Board::read(uint16_t a) {
 
 void Board::write(uint16_t a, uint8_t v) {
     if (a < 0x2000) { ram[a & 0x7ff] = v; return; }
+    write_slow(a, v);
+}
+
+void Board::write_slow(uint16_t a, uint8_t v) {
     if (a >= 0x8000) {
         if (a >= 0x9cf6 && a <= 0x9d21) {                              // cvsd_protection_w: into bank 0
             region[0x10000 + (a - 0x8000)] = v;
@@ -961,8 +984,9 @@ bool Cpu::cwai_wait() {
 }
 
 Fn Board::lookup(uint16_t pc) {
-    const auto& st = shared_tables();
+    if (pc >= 0x8000) return rom_page_ ? rom_page_[pc - 0x8000] : nullptr;
     if (pc < 0x2000) {
+        const auto& st = shared_tables();
         const uint16_t a = pc & 0x7ff;
         const Entry* e = st.ram[a];
         if (!e) return nullptr;
@@ -970,11 +994,11 @@ Fn Board::lookup(uint16_t pc) {
             if (ram[(a + k) & 0x7ff] != e->chk[k]) return nullptr;
         return e->fn;
     }
-    if (pc < 0x8000 || page_index < 0 || page_index >= 6) return nullptr;
-    return st.rom[size_t(page_index)][pc - 0x8000];
+    return nullptr;
 }
 
 void Board::run() {
+    const auto& st = shared_tables();
     while (!stop && fault.empty()) {
         if (cpu.cyc >= cpu.due) {
             apply_due();
@@ -993,7 +1017,19 @@ void Board::run() {
             take_interrupt(v);
             continue;
         }
-        Fn f = lookup(cpu.pc);
+        Fn f = nullptr;
+        const uint16_t pc = cpu.pc;
+        if (pc >= 0x8000) {
+            if (rom_page_) f = rom_page_[pc - 0x8000];
+        } else if (pc < 0x2000) {
+            const uint16_t a = pc & 0x7ff;
+            if (const Entry* e = st.ram[a]) {
+                f = e->fn;
+                for (int k = 0; k < e->nchk; ++k) {
+                    if (ram[(a + k) & 0x7ff] != e->chk[k]) { f = nullptr; break; }
+                }
+            }
+        }
         if (!f) {
             char buf[96];
             std::snprintf(buf, sizeof buf, "sound: no translation for pc %04x (bank %x, page %s)", cpu.pc, bank,

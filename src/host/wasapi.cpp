@@ -368,23 +368,46 @@ void AudioOut::pump() {
     hr = rc->GetBuffer(n, &data);
     if (FAILED(hr) || !data) { fail("GetBuffer", FAILED(hr) ? hr : E_POINTER); return; }
     const std::size_t source_before = pending_.queued();
-    for (uint32_t i = 0; i < n; ++i) {
-        float v = 0.0f, w = 0.0f;
-        pending_.take(v); // n was bounded by source availability, including interpolation history
-        pending_r_.take(w);
-        if (fade_in_remaining_) {
-            const float ramp = float(fade_in_total_ - fade_in_remaining_ + 1u) / float(fade_in_total_);
-            v *= ramp;
-            w *= ramp;
-            --fade_in_remaining_;
+    const bool muted = level_.muted() || level_.volume() == 0;
+    const float gain = muted ? 0.0f : (float(level_.volume()) / 100.0f);
+    if (channels_ == 2 && is_float_ && !fade_in_remaining_) {
+        auto* dst = reinterpret_cast<float*>(data);
+        if (muted) {
+            for (uint32_t i = 0; i < n; ++i) {
+                float v = 0.0f, w = 0.0f;
+                pending_.take(v);
+                pending_r_.take(w);
+                dst[2 * i] = 0.0f;
+                dst[2 * i + 1] = 0.0f;
+            }
+        } else {
+            for (uint32_t i = 0; i < n; ++i) {
+                float v = 0.0f, w = 0.0f;
+                pending_.take(v);
+                pending_r_.take(w);
+                dst[2 * i] = std::isfinite(v) ? v * gain : 0.0f;
+                dst[2 * i + 1] = std::isfinite(w) ? w * gain : 0.0f;
+            }
         }
-        v = level_.apply(v);   // Device copy only; the pending/raw PCM stays unscaled.
-        w = level_.apply(w);
-        for (uint32_t c = 0; c < channels_; ++c) {
-            // Stereo endpoints: left/right. Surround layouts: front pair, rest mono.
-            const float out = channels_ >= 2 && c < 2 ? (c ? w : v) : 0.5f * (v + w);
-            if (is_float_) reinterpret_cast<float*>(data)[i * channels_ + c] = out;
-            else reinterpret_cast<int16_t*>(data)[i * channels_ + c] = audio_pcm16(out);
+    } else {
+        for (uint32_t i = 0; i < n; ++i) {
+            float v = 0.0f, w = 0.0f;
+            pending_.take(v); // n was bounded by source availability, including interpolation history
+            pending_r_.take(w);
+            if (fade_in_remaining_) {
+                const float ramp = float(fade_in_total_ - fade_in_remaining_ + 1u) / float(fade_in_total_);
+                v *= ramp;
+                w *= ramp;
+                --fade_in_remaining_;
+            }
+            v = (!muted && std::isfinite(v)) ? v * gain : 0.0f; // Device copy only; the pending/raw PCM stays unscaled.
+            w = (!muted && std::isfinite(w)) ? w * gain : 0.0f;
+            for (uint32_t c = 0; c < channels_; ++c) {
+                // Stereo endpoints: left/right. Surround layouts: front pair, rest mono.
+                const float out = channels_ >= 2 && c < 2 ? (c ? w : v) : 0.5f * (v + w);
+                if (is_float_) reinterpret_cast<float*>(data)[i * channels_ + c] = out;
+                else reinterpret_cast<int16_t*>(data)[i * channels_ + c] = audio_pcm16(out);
+            }
         }
     }
     hr = rc->ReleaseBuffer(n, 0);
