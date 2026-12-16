@@ -1,3 +1,5 @@
+**[Visit the Smash TV game page](https://meathax.github.io/smash-tv.html)**
+
 # Smash T.V. Enhanced
 
 > [Visit my Patreon](https://www.patreon.com/cw/Meathax) for updates on my projects! Your support keeps these ports coming!
