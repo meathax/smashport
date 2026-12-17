@@ -58,8 +58,13 @@ struct Tables {
 };
 const Tables& tables() { static const Tables t; return t; }
 
+inline double fast_floor(double x) noexcept {
+    const double f = double(int64_t(x));
+    return f - (x < f ? 1.0 : 0.0);
+}
+
 inline float sine_cycles(const float* tab, double phase) {
-    phase -= std::floor(phase);
+    phase -= fast_floor(phase);
     const double p = phase * kSineSize;
     const int idx = int(p);
     const int i = idx & (kSineSize - 1);
@@ -84,7 +89,7 @@ void HiResFm::reset() {
     for (Op& o : ops_) o = Op{};
     for (auto& f : fb_) std::fill(std::begin(f), std::end(f), 0.0f);
     fb_pos_ = 0;
-    hist_.assign(std::size_t(kDecimTaps) * 2, 0.0f);
+    std::fill(std::begin(hist_), std::end(hist_), 0.0f);
     hist_pos_ = 0;
     silent_subs_ = kDecimTaps;
 }
@@ -130,15 +135,15 @@ void HiResFm::capture(YmChip& chip, float& l, float& r) {
             constexpr double q = 1.0 / 1024.0;
             if (!o.tracked) { o.phase = lo + 0.5 * q - step; o.tracked = true; }
             double pred = o.phase + step;
-            pred -= std::floor(pred);
+            pred -= fast_floor(pred);
             double d = pred - lo;
-            d -= std::floor(d + 0.5);
+            d -= fast_floor(d + 0.5);
             double cur;
             if (d >= 0.0 && d < q) cur = pred;
             else if (d > -2.0 * q && d < 3.0 * q) cur = lo + std::clamp(d, 0.02 * q, 0.98 * q);
             else { cur = lo + 0.5 * q; o.phase = cur - step; }      // key-on restart or a jump
             double dd = cur - (o.phase + step);
-            dd -= std::floor(dd + 0.5);
+            dd -= fast_floor(dd + 0.5);
             ph0[i] = o.phase;
             inc[i] = step + dd;
             o.phase = cur;
@@ -202,27 +207,21 @@ void HiResFm::capture(YmChip& chip, float& l, float& r) {
         return;
     }
     for (int s = 0; s < kOs; ++s) {
-        hist_[hist_pos_ * 2] = sub[s][0];
-        hist_[hist_pos_ * 2 + 1] = sub[s][1];
+        const std::size_t p0 = hist_pos_ * 2;
+        const std::size_t p1 = (hist_pos_ + std::size_t(kDecimTaps)) * 2;
+        hist_[p0] = hist_[p1] = sub[s][0];
+        hist_[p0 + 1] = hist_[p1 + 1] = sub[s][1];
         if (++hist_pos_ == std::size_t(kDecimTaps)) hist_pos_ = 0;
     }
     if (any_channel) silent_subs_ = 0;
     else if (silent_subs_ < kDecimTaps) silent_subs_ += kOs;
     double acc_l = 0, acc_r = 0;
-    const float* const h = hist_.data();
+    const float* const h = hist_ + hist_pos_ * 2;
     const float* const d = t.decim;
-    const std::size_t tail = std::size_t(kDecimTaps) - hist_pos_;
-    for (std::size_t m = 0; m < tail; ++m) {
+    for (std::size_t m = 0; m < std::size_t(kDecimTaps); ++m) {
         const double dm = double(d[m]);
-        const std::size_t idx = (hist_pos_ + m) * 2;
-        acc_l += dm * h[idx];
-        acc_r += dm * h[idx + 1];
-    }
-    for (std::size_t m = 0; m < hist_pos_; ++m) {
-        const double dm = double(d[tail + m]);
-        const std::size_t idx = m * 2;
-        acc_l += dm * h[idx];
-        acc_r += dm * h[idx + 1];
+        acc_l += dm * h[m * 2];
+        acc_r += dm * h[m * 2 + 1];
     }
     l = float(acc_l);
     r = float(acc_r);
@@ -234,6 +233,7 @@ constexpr int kFmHalf = 32;            // resampler half width (input samples)
 constexpr int kFmPhases = 256;
 constexpr int kStepHalf = 16;          // band-limited step half width (output samples)
 constexpr int kStepRes = 64;           // table points per output sample
+}  // namespace
 
 struct MixTables {
     uint32_t rate{};
@@ -269,6 +269,8 @@ struct MixTables {
         for (float& v : step) v = float(v / acc);
     }
 };
+
+namespace {
 const MixTables& mix_tables(uint32_t rate) {
     static std::mutex mu;
     static std::vector<std::unique_ptr<MixTables>> cache;
@@ -280,7 +282,8 @@ const MixTables& mix_tables(uint32_t rate) {
 inline double seconds(const Atto& t) { return double(t.sec) + double(t.as) * 1e-18; }
 }  // namespace
 
-HiFiMixer::HiFiMixer(uint32_t out_rate) : rate_(out_rate ? out_rate : 48000), latency_(latency_for(rate_)) {
+HiFiMixer::HiFiMixer(uint32_t out_rate)
+    : rate_(out_rate ? out_rate : 48000), latency_(latency_for(rate_)), mt_(&mix_tables(rate_)) {
     static_assert(latency_for(48000) == kLatency, "48 kHz latency stays 1 ms");
     static_assert(latency_for(8000) > kStepHalf, "latency covers the step half width");
 }
@@ -288,6 +291,7 @@ HiFiMixer::HiFiMixer(uint32_t out_rate) : rate_(out_rate ? out_rate : 48000), la
 void HiFiMixer::attach(const Mixer& retail, uint64_t ym_next) {
     out_index_ = retail.out_index_;
     fm_.clear();
+    fm_head_ = 0;
     fm_base_ = fm_last_loud_ = ym_next;
     auto copy = [](const Fifo<Mixer::Step>& from, float level, uint32_t rate, std::vector<Step>& to,
                    std::size_t& head, float& start, float& now) {
@@ -322,7 +326,7 @@ void HiFiMixer::cvsd(const Atto& t, int32_t sample16) {
 }
 
 float HiFiMixer::steps_at(std::vector<Step>& steps, std::size_t& head, float& level, double t) {
-    const MixTables& mt = mix_tables(rate_);
+    const MixTables& mt = *mt_;
     const double w = double(kStepHalf) / rate_;
     while (head < steps.size() && steps[head].t <= t - w) level += steps[head++].delta;
     float y = level;
@@ -337,21 +341,22 @@ float HiFiMixer::steps_at(std::vector<Step>& steps, std::size_t& head, float& le
 }
 
 float HiFiMixer::fm_at(double x, int ch) const {
-    const int64_t i0 = int64_t(std::floor(x));
+    const int64_t i0 = int64_t(fast_floor(x));
     const int64_t first = i0 - (kFmHalf - 1);
-    if (first >= int64_t(fm_last_loud_) || fm_.empty()) return 0.0f;
-    const MixTables& mt = mix_tables(rate_);
+    const int64_t n = int64_t(fm_.size() / 2 - fm_head_);
+    if (first >= int64_t(fm_last_loud_) || n == 0) return 0.0f;
+    const MixTables& mt = *mt_;
     const double p = (x - double(i0)) * kFmPhases;
     const int pi = std::min(int(p), kFmPhases - 1);
     const float pf = float(p - pi);
     const float* r0 = &mt.fm[std::size_t(pi) * 2 * kFmHalf];
     const float* r1 = r0 + 2 * kFmHalf;
-    const int64_t n = int64_t(fm_.size() / 2);
+    const float* const fm_data = fm_.data() + fm_head_ * 2;
     double acc = 0;
     for (int t = 0; t < 2 * kFmHalf; ++t) {
         const int64_t j = first + t - int64_t(fm_base_);
         if (j < 0 || j >= n) continue;
-        acc += double(fm_[std::size_t(j) * 2 + std::size_t(ch)]) * double(r0[t] + (r1[t] - r0[t]) * pf);
+        acc += double(fm_data[std::size_t(j) * 2 + std::size_t(ch)]) * double(r0[t] + (r1[t] - r0[t]) * pf);
     }
     return float(acc);
 }
@@ -363,7 +368,7 @@ bool HiFiMixer::render_to(const Mixer& retail, uint64_t ym_next, std::vector<flo
         attached_ = false;
         return false;
     }
-    const MixTables& mt = mix_tables(rate_);
+    const MixTables& mt = *mt_;
     const float* const step_tab = mt.step.data();
     const double step_w = double(kStepHalf) / rate_;
     auto eval_steps = [&](std::vector<Step>& steps, std::size_t& head, float& level, double t) -> float {
@@ -378,10 +383,10 @@ bool HiFiMixer::render_to(const Mixer& retail, uint64_t ym_next, std::vector<flo
         if (head > 4096) { steps.erase(steps.begin(), steps.begin() + std::ptrdiff_t(head)); head = 0; }
         return y;
     };
-    const float* const fm_data = fm_.data();
-    const int64_t fm_n = int64_t(fm_.size() / 2);
+    const float* const fm_data = fm_.data() + fm_head_ * 2;
+    const int64_t fm_n = int64_t(fm_.size() / 2 - fm_head_);
     auto eval_fm_stereo = [&](double x, float& fl, float& fr) {
-        const int64_t i0 = int64_t(std::floor(x));
+        const int64_t i0 = int64_t(fast_floor(x));
         const int64_t first = i0 - (kFmHalf - 1);
         if (first >= int64_t(fm_last_loud_) || fm_n == 0) { fl = fr = 0.0f; return; }
         const double p = (x - double(i0)) * kFmPhases;
@@ -422,11 +427,19 @@ bool HiFiMixer::render_to(const Mixer& retail, uint64_t ym_next, std::vector<flo
         if (std::fabs(dc_[c]) < 1e-20f) dc_[c] = 0.0f;
     out_index_ = target;
     // Keep the FM history the next window needs.
-    const int64_t keep_from = int64_t(std::floor(x)) - kFmHalf - 8;
+    const int64_t keep_from = int64_t(fast_floor(x)) - kFmHalf - 8;
     if (keep_from > int64_t(fm_base_)) {
-        const uint64_t drop = std::min<uint64_t>(uint64_t(keep_from) - fm_base_, fm_.size() / 2);
-        fm_.erase(fm_.begin(), fm_.begin() + std::ptrdiff_t(drop * 2));
+        const std::size_t avail = fm_.size() / 2 - fm_head_;
+        const uint64_t drop = std::min<uint64_t>(uint64_t(keep_from) - fm_base_, avail);
+        fm_head_ += std::size_t(drop);
         fm_base_ += drop;
+        if (fm_head_ == fm_.size() / 2) {
+            fm_.clear();
+            fm_head_ = 0;
+        } else if (fm_head_ >= 4096 && fm_head_ * 2 >= fm_.size() / 2) {
+            fm_.erase(fm_.begin(), fm_.begin() + std::ptrdiff_t(fm_head_ * 2));
+            fm_head_ = 0;
+        }
     }
     return true;
 }
@@ -444,36 +457,55 @@ void PeakLimiter::reset() {
     delay_.assign(n_ * 2, 0.0f);
     need_.assign(n_, 1.0f);
     smooth_.assign(n_, 1.0f);
+    std::size_t cap = 1;
+    while (cap < n_) cap <<= 1;
+    dq_idx_.assign(cap, 0);
+    dq_val_.assign(cap, 1.0f);
+    dq_head_ = dq_tail_ = dq_size_ = 0;
+    dq_mask_ = cap - 1;
+    sample_idx_ = 0;
     pos_ = 0;
-    active_need_ = 0;
     box_sum_ = double(n_);
     gain_ = 1.0f;
 }
 
 void PeakLimiter::process(float* lr, std::size_t frames) {
     if (!configured_) configure(48000);
+    const std::size_t n = n_;
+    const std::size_t mask = dq_mask_;
     for (std::size_t i = 0; i < frames; ++i) {
         float l = lr[2 * i], r = lr[2 * i + 1];
         if (!std::isfinite(l)) l = 0.0f;
         if (!std::isfinite(r)) r = 0.0f;
         const float peak = std::max(std::fabs(l), std::fabs(r));
-        const float old_need = need_[pos_];
         const float new_need = peak > ceiling_ ? ceiling_ / peak : 1.0f;
-        if (old_need < 1.0f) --active_need_;
-        if (new_need < 1.0f) ++active_need_;
         need_[pos_] = new_need;
-        float wmin = 1.0f;
-        if (active_need_) {
-            for (float g : need_) wmin = std::min(wmin, g);
+        const uint64_t t = sample_idx_++;
+        while (dq_size_ && dq_idx_[dq_head_] + n <= t) {
+            dq_head_ = (dq_head_ + 1) & mask;
+            --dq_size_;
         }
+        if (new_need < 1.0f) {
+            while (dq_size_) {
+                const std::size_t back = (dq_tail_ - 1) & mask;
+                if (dq_val_[back] < new_need) break;
+                dq_tail_ = back;
+                --dq_size_;
+            }
+            dq_idx_[dq_tail_] = t;
+            dq_val_[dq_tail_] = new_need;
+            dq_tail_ = (dq_tail_ + 1) & mask;
+            ++dq_size_;
+        }
+        const float wmin = dq_size_ ? dq_val_[dq_head_] : 1.0f;
         box_sum_ += double(wmin) - double(smooth_[pos_]);
         smooth_[pos_] = wmin;
         // The box average of the last n window minima ramps down over the lookahead
         // (no gain step) and reaches each peak's need by the time that peak leaves
         // the delay line: every one of those n windows contains it. The outgoing
         // sample's own need only guards the ceiling against rounding in box_sum_.
-        const std::size_t out = (pos_ + 1) % n_;
-        const float target = std::min(need_[out], float(box_sum_ / double(n_)));
+        const std::size_t out = (pos_ + 1 == n) ? 0 : pos_ + 1;
+        const float target = std::min(need_[out], float(box_sum_ / double(n)));
         gain_ = std::min(target, gain_ + (1.0f - gain_) * release_);
         // Output the oldest sample in the window (n - 1 samples ago).
         delay_[pos_ * 2] = l;
@@ -481,7 +513,7 @@ void PeakLimiter::process(float* lr, std::size_t frames) {
         const float dl = delay_[out * 2], dr = delay_[out * 2 + 1];
         lr[2 * i] = dl * gain_;
         lr[2 * i + 1] = dr * gain_;
-        if (++pos_ == n_) pos_ = 0;
+        pos_ = out;
     }
 }
 

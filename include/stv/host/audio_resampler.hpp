@@ -53,7 +53,8 @@ public:
         return std::size_t(std::min<std::uint64_t>(limit, 1 + (end - phase_ - 1) / step_));
     }
     bool take(float& value) noexcept {
-        if (!available(1)) return false;
+        const std::size_t q = queued();
+        if (q < 2 || phase_ >= std::uint64_t(q - 1) * kOne) return false;
         value = pending_[head_];
         // Unity-rate output preserves exact float bits, including signed zero.
         if (phase_) value += (pending_[head_ + 1] - value) * float(double(phase_) / double(kOne));

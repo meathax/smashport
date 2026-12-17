@@ -67,7 +67,7 @@ enum class PcMenuItem : std::uint8_t {
     MenuBackground,
     ServiceFactoryReset,   // Options > Service top row: every adjustment back to retail factory
     PostPrismaticWaves, PostHeatHaze, PostRadialBlur, PostBroadcastGlitch, PostHalationGrain, PostRoomGrade,
-    PlayerMarker,
+    PlayerMarker, PixelRimIntensity,
     Count
 };
 

@@ -185,6 +185,82 @@ bool valid_turret_target(Machine& m, u32 n, s32 tlx, s32 tly, unsigned& out_type
     return true;
 }
 
+struct TurretEnemySnap {
+    struct Entry {
+        u32 node;
+        s32 ex, ey;
+        s32 lead_x, lead_y;
+        int weight;
+    };
+    Entry items[object_slots];
+    int count = 0;
+};
+
+void build_enemy_snapshot(Machine& m, s32 tlx, s32 tly, TurretEnemySnap& snap) {
+    snap.count = 0;
+    for (u32 n = rlong(m, kObjLst), guard = 0; n && guard < object_slots; n = rlong(m, n), ++guard) {
+        if (!valid_obj_addr(n)) break;
+        unsigned type = 0;
+        s32 ex = 0, ey = 0;
+        if (!valid_turret_target(m, n, tlx, tly, type, ex, ey)) continue;
+        const s32 vx = clampi(s32(rlong(m, n + OXVEL)) >> 14, -18, 18);
+        const s32 vy = clampi(s32(rlong(m, n + OYVEL)) >> 14, -18, 18);
+        snap.items[snap.count++] = {n, ex, ey, ex + vx, ey + vy, enemy_weight(type)};
+    }
+}
+
+bool find_target_from_snap(Machine& m, const TurretEnemySnap& snap, s32 ox, s32 oy, bool prefer_heavy, TargetInfo& out) {
+    bool found = false;
+    int best_w = -1;
+    s64 best_d = 540LL * 540LL;
+    for (int i = 0; i < snap.count; ++i) {
+        const auto& e = snap.items[i];
+        const u16 fl = rw16(m, e.node + OFLAGS);
+        if (!(fl & 0x8000u) || (fl & 0x0900u)) continue;
+        const s32 dx = e.ex - ox, dy = e.ey - oy;
+        const s64 d = s64(dx) * dx + s64(dy) * dy;
+        const int wt = prefer_heavy ? e.weight : 0;
+        if (wt > best_w || (wt == best_w && d < best_d)) {
+            best_w = wt; best_d = d;
+            out.x = e.ex; out.y = e.ey;
+            out.lead_x = e.lead_x;
+            out.lead_y = e.lead_y;
+            found = true;
+        }
+    }
+    return found;
+}
+
+int find_chain_targets_from_snap(Machine& m, const TurretEnemySnap& snap, s32 start_x, s32 start_y, int max_n, s32* out_x, s32* out_y) {
+    struct Cand { s32 x, y; bool used; };
+    Cand cands[64];
+    int n_cands = 0;
+    for (int i = 0; i < snap.count && n_cands < 56; ++i) {
+        const auto& e = snap.items[i];
+        const u16 fl = rw16(m, e.node + OFLAGS);
+        if (!(fl & 0x8000u) || (fl & 0x0900u)) continue;
+        cands[n_cands++] = {e.ex, e.ey, false};
+    }
+    int count = 0;
+    s32 cx = start_x, cy = start_y;
+    for (int step = 0; step < max_n; ++step) {
+        int best = -1;
+        s64 best_d = (step == 0 ? 360LL * 360LL : 160LL * 160LL);
+        for (int i = 0; i < n_cands; ++i) {
+            if (cands[i].used) continue;
+            const s32 dx = cands[i].x - cx, dy = cands[i].y - cy;
+            const s64 d = s64(dx) * dx + s64(dy) * dy;
+            if (d < best_d) { best_d = d; best = i; }
+        }
+        if (best < 0) break;
+        cands[best].used = true;
+        cx = cands[best].x; cy = cands[best].y;
+        out_x[count] = cx; out_y[count] = cy;
+        ++count;
+    }
+    return count;
+}
+
 // Find nearest (or heaviest) live enemy with velocity leading in retail OBJLST.
 bool find_target(Machine& m, s32 ox, s32 oy, bool prefer_heavy, TargetInfo& out) {
     const u32 tl = rlong(m, kWorldTL);
@@ -287,12 +363,14 @@ void fire_ring_blasts(Machine& m, const TurretActor& t, s32 cx, s32 cy, int coun
     }
 }
 
-void fire_chain_lightning(Machine& m, TurretState& st, const TurretActor& t, int max_hops, u8 width, bool blast_each) {
+void fire_chain_lightning(Machine& m, TurretState& st, const TurretActor& t, int max_hops, u8 width, bool blast_each,
+                          const TurretEnemySnap* snap = nullptr) {
     const auto& vis = turret_pack::kTurretVisual[t.type];
     const u32 tl = rlong(m, kWorldTL);
     const s32 tlx = s16(tl & 0xffffu), tly = s16((tl >> 16) & 0xffffu);
     s32 hx[6], hy[6];
-    const int hops = find_chain_targets(m, t.wx, t.wy, std::min(max_hops, 6), hx, hy);
+    const int hops = snap ? find_chain_targets_from_snap(m, *snap, t.wx, t.wy, std::min(max_hops, 6), hx, hy)
+                          : find_chain_targets(m, t.wx, t.wy, std::min(max_hops, 6), hx, hy);
     if (hops <= 0) return;
     s32 px = t.wx, py = t.wy - 4;
     for (int i = 0; i < hops; ++i) {
@@ -306,7 +384,8 @@ void fire_chain_lightning(Machine& m, TurretState& st, const TurretActor& t, int
     play_turret_sfx(m, kSfxZap, 6);
 }
 
-void fire_turret_volley(Machine& m, TurretState& st, TurretActor& t, bool has_target, const TargetInfo& tgt) {
+void fire_turret_volley(Machine& m, TurretState& st, TurretActor& t, bool has_target, const TargetInfo& tgt,
+                        const TurretEnemySnap* snap = nullptr) {
     const auto& vis = turret_pack::kTurretVisual[t.type];
     const u32 tl = rlong(m, kWorldTL);
     const s32 tlx = s16(tl & 0xffffu), tly = s16((tl >> 16) & 0xffffu);
@@ -343,7 +422,7 @@ void fire_turret_volley(Machine& m, TurretState& st, TurretActor& t, bool has_ta
     case 4: // Spark Pillar — piercing electric darts + 2-hop chain lightning!
         fire_pellet(m, t, mx, my, ang - 6, fspd, flife);
         fire_pellet(m, t, mx, my, ang + 6, fspd, flife);
-        if (has_target) fire_chain_lightning(m, st, t, 2, 1, false);
+        if (has_target) fire_chain_lightning(m, st, t, 2, 1, false, snap);
         break;
     case 5: // Cash Dispenser — twin golden slugs + periodic Smash TV cash payout + jackpot chime!
         fire_pellet(m, t, mx, my, ang - 5, fspd, flife);
@@ -412,7 +491,7 @@ void fire_turret_volley(Machine& m, TurretState& st, TurretActor& t, bool has_ta
     case 15: // Tesla Spire — REAL 4-hop chain lightning across the room + electric darts!
         for (int i = -1; i <= 1; ++i)
             fire_pellet(m, t, mx, my, ang + i * 16, fspd, flife);
-        if (has_target) fire_chain_lightning(m, st, t, 4, 2, true);
+        if (has_target) fire_chain_lightning(m, st, t, 4, 2, true, snap);
         break;
     case 16: // Cluster Howitzer — 5-blast cluster ring + 6 shrapnel shards!
         if (has_target) {
@@ -472,7 +551,7 @@ void fire_turret_volley(Machine& m, TurretState& st, TurretActor& t, bool has_ta
             damage_razors_on_beam(m, t.owner, mx + px, my + py, ex, ey, 5);
         }
         if (has_target) {
-            fire_chain_lightning(m, st, t, 5, 2, true);
+            fire_chain_lightning(m, st, t, 5, 2, true, snap);
             if ((t.phase % 2) == 0) {
                 fire_ring_blasts(m, t, tgt.x, tgt.y, 4, 22);
                 queue_spawn(m, VariantSpawnKind::Shake, t.variant, t.owner, tgt.x, tgt.y, 4);
@@ -599,18 +678,30 @@ void blit_rle_turret(Machine& m, const turret_pack::RleFrame& fr, int screen_x, 
     const bool has_pres = !m.presentation_frame.empty();
 
     int idx = 0;
-    const int total = int(fr.w) * int(fr.h);
+    int sx_local = 0, sy_local = 0;
+    const int w = int(fr.w);
+    const int total = w * int(fr.h);
     while (ptr + 1 < end && idx < total) {
         int run = ptr[0];
         const u8 raw_pen = ptr[1];
         ptr += 2;
         if (raw_pen == 0) {
             idx += run;
+            sx_local += run;
+            if (sx_local >= w) {
+                sy_local += sx_local / w;
+                sx_local %= w;
+            }
             continue;
         }
         const bool is_shadow = (shadow_mode == 1 || shadow_mode == 2) && raw_pen == 1;
         if ((shadow_mode == 2 && !is_shadow) || (shadow_mode == 3 && raw_pen == 1)) {
             idx += run;
+            sx_local += run;
+            if (sx_local >= w) {
+                sy_local += sx_local / w;
+                sx_local %= w;
+            }
             continue;
         }
         const u8 mapped_pen = (raw_pen >= 16 && raw_pen < 22)
@@ -618,11 +709,10 @@ void blit_rle_turret(Machine& m, const turret_pack::RleFrame& fr, int screen_x, 
                                   : raw_pen;
         const u16 out_pen = u16(base_pen | mapped_pen);
         while (run-- > 0 && idx < total) {
-            const int sx_local = idx % fr.w;
-            const int sy_local = idx / fr.w;
-            ++idx;
             const int dx = screen_x + sx_local;
             const int dy = screen_y + sy_local;
+            ++idx;
+            if (++sx_local == w) { sx_local = 0; ++sy_local; }
             if (dx < VIS_MINX || dx >= int(m.vram_w) || dy < VIS_MINY || dy > VIS_MAXY) continue;
             const std::size_t off = std::size_t(dy) * m.vram_w + std::size_t(dx);
             if (is_shadow) {
@@ -860,8 +950,22 @@ void turrets_tick(Machine& m) {
     if (turret_palettes_need_install(m))
         turrets_install_palettes(m);
 
+    if (m.skip_presentation_pixels && m.skip_frame_pixels) {
+        for (int i = 0; i < TurretState::kMaxTurrets; ++i) {
+            const auto& t = st.turrets[i];
+            if (!t.active) continue;
+            const u16 tag = u16(Machine::turret_tag_base + i);
+            if (tag < m.presentation_motion_ext.size())
+                m.presentation_motion_ext[tag] = {0.f, 0.f, 0.f, -float(Machine::pack_sprite_depth(159, foot_y(t)))};
+        }
+        return;
+    }
+
     const u32 tl = rlong(m, kWorldTL);
     const s32 tlx = s16(tl & 0xffffu), tly = s16((tl >> 16) & 0xffffu);
+
+    TurretEnemySnap snap;
+    bool snap_built = false;
 
     for (auto& t : st.turrets) {
         if (!t.active) continue;
@@ -874,11 +978,16 @@ void turrets_tick(Machine& m) {
             continue;
         }
 
+        if (!snap_built) {
+            build_enemy_snapshot(m, tlx, tly, snap);
+            snap_built = true;
+        }
+
         const VariantRecipe& r = variant_recipe(Variant(t.variant));
         const bool continuous_spin = (r.target == 8 || t.type == 13 || t.type == 19 || t.type == 23);
 
         TargetInfo tgt{t.wx + 80, t.wy, t.wx + 80, t.wy};
-        const bool has_target = find_target(m, t.wx, t.wy, r.target == 13, tgt);
+        const bool has_target = find_target_from_snap(m, snap, t.wx, t.wy, r.target == 13, tgt);
 
         if (continuous_spin) {
             const int spin_speed = (t.type == 23) ? 4 : (t.type == 19 ? 6 : 5);
@@ -904,7 +1013,7 @@ void turrets_tick(Machine& m) {
 
         if (t.fire_cd > 0) --t.fire_cd;
         if (t.fire_cd == 0 && (has_target || continuous_spin)) {
-            fire_turret_volley(m, st, t, has_target, tgt);
+            fire_turret_volley(m, st, t, has_target, tgt, &snap);
             if (t.ammo > 0 && --t.ammo == 0) {
                 retire_turret(m, st, t);
                 continue;
@@ -930,6 +1039,17 @@ void turrets_render(Machine& m) {
 
     if (turret_palettes_need_install(m))
         turrets_install_palettes(m);
+
+    if (m.skip_presentation_pixels && m.skip_frame_pixels) {
+        for (int i = 0; i < TurretState::kMaxTurrets; ++i) {
+            const auto& t = st.turrets[i];
+            if (!t.active) continue;
+            const u16 tag = u16(Machine::turret_tag_base + i);
+            if (tag < m.presentation_motion_ext.size())
+                m.presentation_motion_ext[tag] = {0.f, 0.f, 0.f, -float(Machine::pack_sprite_depth(159, foot_y(t)))};
+        }
+        return;
+    }
 
     const u32 tl = rlong(m, kWorldTL);
     const s32 tlx = s16(tl & 0xffffu), tly = s16((tl >> 16) & 0xffffu);

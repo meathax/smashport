@@ -50,6 +50,9 @@ private:
     State state_ = State::Waiting;
     std::string error_;
     std::vector<u8> have_;   // chunk received (client) / acked (host)
+    std::vector<u64> retry_at_;
+    std::size_t cursor_ = 0;
+    int completed_ = 0;
     u64 tick_ = 0;
     bool go_ = false;
     bool peer_accepted_ = false; // client validated the host fingerprint

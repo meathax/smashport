@@ -57,7 +57,8 @@ bool valid(const PcSettings& s) {
            s.post_halation_grain >= 0 && s.post_halation_grain <= 3 &&
            s.post_room_grade >= 0 && s.post_room_grade <= 3 &&
            s.volume >= 0 && s.volume <= 100 && s.reverb >= 0 && s.reverb <= 2 &&
-           s.player_marker >= 0 && s.player_marker <= 3 &&
+           s.player_marker >= 0 && s.player_marker <= 4 &&
+           s.pixel_rim_intensity >= 0 && s.pixel_rim_intensity <= 100 &&
            s.announcer >= 0 && s.announcer <= 3 && s.prompt_style >= 0 && s.prompt_style <= 3 &&
            s.difficulty >= 0 && s.difficulty <= 2 &&
            s.outfit[0] >= 0 && s.outfit[0] <= 15 && s.outfit[1] >= 0 && s.outfit[1] <= 15 &&
@@ -199,6 +200,7 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "announcer") { if (n < 0 || n > 3) return invalid(); candidate.announcer = n; }
         else if (key == "difficulty") { if (n < 0 || n > 2) return invalid(); candidate.difficulty = n; }
         else if (key == "player_marker") candidate.player_marker = n;
+        else if (key == "pixel_rim_intensity") candidate.pixel_rim_intensity = n;
         else if (key == "item_names") { if (n != 0 && n != 1) return invalid(); candidate.item_names = n != 0; }
         else if (key == "outfit_p1" || key == "outfit_p2") { if (n < 0 || n > 15) return invalid(); candidate.outfit[key == "outfit_p2"] = n; }
         else if (key == "button_prompts") { if (n < 0 || n > 3) return invalid(); candidate.prompt_style = n; }
@@ -338,6 +340,7 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\nannouncer=" << settings.announcer
            << "\ndifficulty=" << settings.difficulty
            << "\nplayer_marker=" << settings.player_marker
+           << "\npixel_rim_intensity=" << settings.pixel_rim_intensity
            << "\nitem_names=" << int(settings.item_names)
            << "\noutfit_p1=" << settings.outfit[0] << "\noutfit_p2=" << settings.outfit[1]
            << "\nbutton_prompts=" << settings.prompt_style

@@ -124,6 +124,7 @@ struct Backend {
  ComPtr<ID3D11ShaderResourceView> sourceView,lightView;
  ComPtr<ID3D11UnorderedAccessView> lightOut,outputView;
  int width{},height{};size_t tileCapacity{};
+ std::vector<uint32_t> tileCounts,tileOffsets,tiles;
  std::string failure;
  bool check(HRESULT hr,const char* what) {if(SUCCEEDED(hr))return true;failure=std::string(what)+" ("+std::to_string(uint32_t(hr))+")";return false;}
  bool init() {
@@ -140,7 +141,7 @@ struct Backend {
    auto& target=entry[0]=='i'?shade:compose;
    if(!check(device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&target),entry))return false;
   }
-  D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Params);cb.Usage=D3D11_USAGE_DEFAULT;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+  D3D11_BUFFER_DESC cb{};cb.ByteWidth=sizeof(Params);cb.Usage=D3D11_USAGE_DYNAMIC;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
   return check(device->CreateBuffer(&cb,nullptr,&constants),"effects constants");
  }
  bool resize(int w,int h) {
@@ -163,7 +164,9 @@ struct Backend {
   for(unsigned i=0;i<data.nboxes;i++){auto& b=boxes[i];data.boxes[2*i]={b.lo.x,b.lo.y,b.lo.z,0};data.boxes[2*i+1]={b.hi.x,b.hi.y,b.hi.z,0};}
   for(unsigned i=0;i<data.nlights;i++){auto& l=lights[i];data.lights[2*i]={l.position.x,l.position.y,l.position.z,l.radius};data.lights[2*i+1]={l.power,0,0,0};}
   std::copy_n(particles.begin(),data.count,data.particles);
-  unsigned rows=(h+15)/16;std::vector<std::vector<uint32_t>> bins(data.tileWidth*rows);
+  const unsigned rows=(h+15)/16;
+  const size_t numTiles=size_t(data.tileWidth)*rows;
+  tileCounts.assign(numTiles,0u);
   for(unsigned i=0;i<data.count;i++) {
    const auto& p=particles[i];
    int rx0=int(std::floor((p.x-p.size-1)/16)),rx1=int(std::floor((p.x+p.size+1)/16));
@@ -171,10 +174,22 @@ struct Backend {
    if(rx1<0||rx0>=int(data.tileWidth)||ry1<0||ry0>=int(rows))continue;
    int x0=std::max(0,rx0),x1=std::min(int(data.tileWidth)-1,rx1);
    int y0=std::max(0,ry0),y1=std::min(int(rows)-1,ry1);
-   for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++)bins[y*data.tileWidth+x].push_back(i);
+   for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++)++tileCounts[size_t(y)*data.tileWidth+size_t(x)];
   }
-  std::vector<uint32_t> tiles(bins.size()*2);
-  for(size_t i=0;i<bins.size();i++){tiles[2*i]=uint32_t(tiles.size());tiles[2*i+1]=uint32_t(bins[i].size());tiles.insert(tiles.end(),bins[i].begin(),bins[i].end());}
+  tileOffsets.resize(numTiles);
+  uint32_t cursor=uint32_t(numTiles*2);
+  for(size_t t=0;t<numTiles;t++){tileOffsets[t]=cursor;cursor+=tileCounts[t];}
+  tiles.resize(cursor);
+  for(size_t t=0;t<numTiles;t++){tiles[2*t]=tileOffsets[t];tiles[2*t+1]=tileCounts[t];}
+  for(unsigned i=0;i<data.count;i++) {
+   const auto& p=particles[i];
+   int rx0=int(std::floor((p.x-p.size-1)/16)),rx1=int(std::floor((p.x+p.size+1)/16));
+   int ry0=int(std::floor((p.y-p.size-1)/16)),ry1=int(std::floor((p.y+p.size+1)/16));
+   if(rx1<0||rx0>=int(data.tileWidth)||ry1<0||ry0>=int(rows))continue;
+   int x0=std::max(0,rx0),x1=std::min(int(data.tileWidth)-1,rx1);
+   int y0=std::max(0,ry0),y1=std::min(int(rows)-1,ry1);
+   for(int y=y0;y<=y1;y++)for(int x=x0;x<=x1;x++)tiles[tileOffsets[size_t(y)*data.tileWidth+size_t(x)]++]=i;
+  }
   if(tiles.size()>tileCapacity) {
    tileView.Reset();tileBuffer.Reset();tileCapacity=0;
    D3D11_BUFFER_DESC d{};d.ByteWidth=uint32_t(tiles.size()*4);d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=4;
@@ -184,7 +199,9 @@ struct Backend {
   D3D11_MAPPED_SUBRESOURCE mapped{};
   if(!check(context->Map(tileBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"tile upload"))return false;
   std::memcpy(mapped.pData,tiles.data(),tiles.size()*4);context->Unmap(tileBuffer.Get(),0);
-  context->UpdateSubresource(constants.Get(),0,nullptr,&data,0,0);context->UpdateSubresource(source.Get(),0,nullptr,pixels.data(),w*4,0);
+  if(!check(context->Map(constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"constants upload"))return false;
+  std::memcpy(mapped.pData,&data,sizeof(data));context->Unmap(constants.Get(),0);
+  context->UpdateSubresource(source.Get(),0,nullptr,pixels.data(),w*4,0);
   auto cb=constants.Get();context->CSSetConstantBuffers(0,1,&cb);
   ID3D11UnorderedAccessView* uavs[]={lightOut.Get(),nullptr};context->CSSetUnorderedAccessViews(0,2,uavs,nullptr);
   context->CSSetShader(shade.Get(),nullptr,0);context->Dispatch((w+7)/8,(h+7)/8,1);

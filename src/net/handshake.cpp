@@ -64,7 +64,8 @@ Fingerprint fingerprint(const stv::gsp::Machine& m) {
 }
 
 Handshake::Handshake(bool host, Fingerprint mine, std::vector<u16>& cmos, bool room_transfer)
-    : host_(host), room_transfer_(room_transfer), mine_(mine), cmos_(cmos), have_((cmos.size() + kChunkWords - 1) / kChunkWords, 0) {}
+    : host_(host), room_transfer_(room_transfer), mine_(mine), cmos_(cmos),
+      have_((cmos.size() + kChunkWords - 1) / kChunkWords, 0), retry_at_(host ? have_.size() : 0) {}
 
 bool Handshake::is_client_hello(const std::vector<u8>& packet) {
     std::size_t at = 0;
@@ -79,7 +80,7 @@ void Handshake::welcome(Transport& transport) const {
     transport.send(packet);
 }
 
-int Handshake::chunks_done() const { return int(std::count(have_.begin(), have_.end(), 1)); }
+int Handshake::chunks_done() const { return completed_; }
 
 Handshake::State Handshake::step(Transport& t) {
     ++tick_;
@@ -109,7 +110,10 @@ Handshake::State Handshake::step(Transport& t) {
                 }
             } else if (type == 'K' && state_ == State::Transferring) {
                 u16 idx = 0;
-                if (get(d, at, idx) && idx < nchunks) have_[idx] = 1;
+                if (get(d, at, idx) && at == d.size() && idx < nchunks && retry_at_[idx] && !have_[idx]) {
+                    have_[idx] = 1;
+                    ++completed_;
+                }
             } else if (type == 'R' && state_ == State::Transferring && chunks_done() == int(nchunks)) {
                 go_ = true;
             }
@@ -144,9 +148,12 @@ Handshake::State Handshake::step(Transport& t) {
                 u16 idx = 0;
                 if (!get(d, at, idx) || idx >= nchunks) continue;
                 const std::size_t words = std::min(kChunkWords, cmos_.size() - idx * kChunkWords);
-                if (d.size() - at < words * 2) continue;
-                std::memcpy(&cmos_[idx * kChunkWords], d.data() + at, words * 2);
-                have_[idx] = 1;
+                if (d.size() - at != words * 2) continue;
+                if (!have_[idx]) {
+                    std::memcpy(&cmos_[idx * kChunkWords], d.data() + at, words * 2);
+                    have_[idx] = 1;
+                    ++completed_;
+                }
                 auto k = header('K');
                 put(k, idx);
                 t.send(k);
@@ -157,11 +164,16 @@ Handshake::State Handshake::step(Transport& t) {
     }
     if (host_) {
         if (state_ == State::Transferring) {
-            // (re)send unacked chunks, a few per frame
+            // Walk the entire room image before retrying its first block. The
+            // old modulo scan repeatedly filled the budget with the same prefix.
             int sent = 0;
-            for (std::size_t i = 0; i < nchunks && sent < 32; ++i) {
-                if (have_[i] || (tick_ + i) % 6) continue;
+            for (std::size_t scanned = 0; scanned < nchunks && sent < 32 && completed_ < int(nchunks); ++scanned) {
+                const auto i = cursor_;
+                if (++cursor_ == nchunks) cursor_ = 0;
+                if (have_[i] || tick_ < retry_at_[i]) continue;
+                retry_at_[i] = tick_ + (nchunks > 32 ? 20 : 6);
                 auto c = header('C');
+                c.reserve(10 + 2 * kChunkWords);
                 put(c, u16(i));
                 const std::size_t words = std::min(kChunkWords, cmos_.size() - i * kChunkWords);
                 const u8* p = reinterpret_cast<const u8*>(&cmos_[i * kChunkWords]);

@@ -17,14 +17,16 @@
 
 namespace stv::host {
 
-// Viewing only. Rules 22 through 24 differ in companion AI. Check the
-// entire power-on history, including games before the displayed score.
+// Viewing only. Ruleset 30 changed the difficulty, companion and boss tables, so no earlier
+// Widescreen run replays here. (Rules 22 through 28 differ only in companion AI.)
 constexpr bool compatible_full_rules(int rules) {
-    return rules == kWidescreenRuleset || (kWidescreenRuleset == 26 && (rules == 24 || rules == 25));
+    return rules == kWidescreenRuleset;
 }
 
-constexpr bool compatible_solo_rules(int rules) {
-    return kWidescreenRuleset == 26 && (rules == 22 || rules == 23);
+// Earlier rules whose runs without companions still replay. Check the entire power-on
+// history, including games before the displayed score.
+constexpr bool compatible_solo_rules(int) {
+    return false;
 }
 
 inline bool can_watch_replay(const ReplayProof::Decoded& proof, bool wide) {

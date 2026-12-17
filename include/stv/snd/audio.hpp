@@ -23,9 +23,15 @@ namespace stv::snd {
 template <class T> class Fifo {
 public:
     void push_back(const T& v) { buf_.push_back(v); }
+    void clear() { buf_.clear(); head_ = 0; }
     void pop_front() {
         if (++head_ == buf_.size()) { buf_.clear(); head_ = 0; }
         else if (head_ >= 4096 && head_ * 2 >= buf_.size()) { buf_.erase(buf_.begin(), buf_.begin() + std::ptrdiff_t(head_)); head_ = 0; }
+    }
+    void drop(std::size_t n) {
+        if (n >= size()) { buf_.clear(); head_ = 0; return; }
+        head_ += n;
+        if (head_ >= 4096 && head_ * 2 >= buf_.size()) { buf_.erase(buf_.begin(), buf_.begin() + std::ptrdiff_t(head_)); head_ = 0; }
     }
     T& front() { return buf_[head_]; }
     const T& operator[](std::size_t i) const { return buf_[head_ + i]; }
@@ -74,6 +80,10 @@ public:
     // Render every output sample that lies completely before `known` (all chip
     // changes up to that time have been delivered). Appends mono floats in -1..1.
     void render_until(const Atto& known, std::vector<float>& out);
+    // Advance mixer state without rendering PCM (used during unseen boot/menu warmup).
+    void skip_until(const Atto& known, uint64_t ym_samples);
+    // Direct state copy without intermediate byte-stream serialization.
+    void copy_from(const Mixer& src);
 
     uint64_t ym_generated() const { return ym_base_ + ym_.size(); }
     // Host presentation only (never the live board's output): when set, every

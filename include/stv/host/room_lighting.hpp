@@ -116,7 +116,16 @@ class RoomLightRig {
         uint64_t frame{};
         bool valid{};
     };
+    struct ExposureCache {
+        uint32_t room{}, fwKey{}, fhKey{};
+        RoomExposure value{};
+        bool valid{};
+    };
     Snapshot current_, previous_;
     SwingState swing_;
+    ExposureCache exposureCache_{}, prevExposureCache_{};
+    uint32_t cachedLampsRoom_{};
+    const void *cachedLampsPtr_{};
+    bool cachedLampsValid_{};
 };
 } // namespace stv::host

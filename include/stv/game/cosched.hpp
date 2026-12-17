@@ -61,7 +61,7 @@ public:
     Atto next_foreign_timer() const override;
 
 private:
-    void abort_if_head(const Atto& t, bool dma_pending_counts);
+    void abort_if_head(u64 t_ps, bool dma_pending_counts);
     void start_slice();
     void end_slice_now();
     void sync_base_cache();
@@ -72,11 +72,13 @@ private:
     Atto base_{};
     u64 base_ps_{};
     Atto next_stream_{0, 20000000000000000LL};
+    u64 next_stream_ps_{20000000000ull};
     Atto target_{};
     u32 main_pc_{};
     u64 main_sync_ps_{~0ull};        // first queued main IRQ-line synchronization
     bool main_abort_{};
     bool stop_{};
+    bool dbg_enabled_{};
     std::vector<u64> fired_ps_;   // main timers the native core already fired but MAME's base has not reached
 };
 

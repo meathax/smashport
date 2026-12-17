@@ -49,14 +49,24 @@ public:
         SDL_PumpEvents();
         SDL_UpdateJoysticks();
         SDL_UpdateGamepads();
+        bool need_enum = !enumerated_once_;
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_EVENT_JOYSTICK_ADDED || ev.type == SDL_EVENT_GAMEPAD_ADDED)
+                need_enum = true;
+        }
+        const Uint64 now_ms = SDL_GetTicks();
         for (int n = 0; n < 2; ++n) {
             auto& device = devices_[n];
             const bool alive = device.pad ? SDL_GamepadConnected(device.pad)
                              : device.joystick ? SDL_JoystickConnected(device.joystick) : true;
             if (!alive) { notices_.push_back({PadNotice::Kind::Disconnected, n, device.name}); close(device); }
         }
-        check_battery();
+        check_battery(now_ms);
         if (devices_[0].id && devices_[1].id) return;
+        if (!need_enum && now_ms - last_enum_ms_ < 1500u) return;
+        enumerated_once_ = true;
+        last_enum_ms_ = now_ms;
         int count = 0;
         auto* ids = SDL_GetJoysticks(&count);
         for (int i = 0; ids && i < count; ++i) {
@@ -133,10 +143,10 @@ private:
         bool battery_warned = false;
     };
     // A wireless pad at or below 15% charge is reported once per connection;
-    // polled about every 4 s (refresh runs at the 125 Hz pad rate).
-    void check_battery() {
-        if (++battery_tick_ < 500) return;
-        battery_tick_ = 0;
+    // throttled to ~20 s using elapsed time.
+    void check_battery(Uint64 now_ms) {
+        if (now_ms - last_battery_ms_ < 20000u) return;
+        last_battery_ms_ = now_ms;
         for (int n = 0; n < 2; ++n) {
             auto& device = devices_[n];
             SDL_Joystick* joystick = device.pad ? SDL_GetGamepadJoystick(device.pad) : device.joystick;
@@ -213,6 +223,8 @@ private:
     std::array<Device, 2> devices_{};
     std::vector<SDL_JoystickID> rejected_;
     std::vector<PadNotice> notices_;
-    int battery_tick_ = 0;
+    bool enumerated_once_ = false;
+    Uint64 last_enum_ms_ = 0;
+    Uint64 last_battery_ms_ = 0;
 };
 } // namespace stv::host

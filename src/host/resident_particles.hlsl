@@ -34,6 +34,7 @@ Texture2D<uint> wetMass : register(t5);
 Texture2D<uint> cloudMass : register(t6);
 Texture2D<uint> radiantMass : register(t7);
 Texture2D<uint> fragments : register(t8);
+StructuredBuffer<uint> splatListRead : register(t9);
 RWTexture2D<float4> windWrite : register(u1);
 RWTexture2D<uint> redWrite : register(u2);
 RWTexture2D<uint> wetWrite : register(u3);
@@ -41,6 +42,8 @@ RWTexture2D<uint> cloudWrite : register(u4);
 RWTexture2D<uint> radiantWrite : register(u5);
 RWTexture2D<uint> fragmentsWrite : register(u6);
 RWTexture2D<unorm float4> colourWrite : register(u7);
+RWStructuredBuffer<uint> splatList : register(u7);
+RWBuffer<uint> splatArgsWrite : register(u0);
 SamplerState bilinear : register(s0);
 
 uint scramble(uint v) {
@@ -227,6 +230,7 @@ float pressure(int2 p) {
 }
 [numthreads(8,8,1)]
 void buildWind(uint3 id:SV_DispatchThreadID) {
+    if(id.x==0 && id.y==0)splatList[0]=0u;
     if(any(id.xy>=size))return;
     float2 p=id.xy+.5;
     int2 cell=int2(id.xy)-int2(shift);
@@ -264,98 +268,126 @@ void buildWind(uint3 id:SV_DispatchThreadID) {
 // contribute to the liquid pressure on the deck.
 RWTexture2D<uint> sprayWrite : register(u1);
 RWTexture2D<uint> glintWrite : register(u6);
+groupshared uint gsSplatCount;
+groupshared uint gsSplatBase;
 [numthreads(128,1,1)]
-void stepFine(uint index:SV_DispatchThreadID) {
-    if(index>=capacity)return;
-    Grain p=bank[index];
-    if(p.life<=0)return;
-    uint k=p.bits&7;
-    bool born=(p.bits&NEWBORN)!=0;
-    p.bits&=~NEWBORN;
-    bool accent=accentSpark(p.bits);
-    uint material=(p.bits>>3)&7;
-    float rnd=(accent?scramble(index^p.bits)>>16:p.bits>>16)/65536.;
-    float elapsed=born?min(.014,dt)*rnd:dt;
-    p.life-=elapsed;
-    if(p.life<=0 || (families&(1u<<k))==0){p.life=0;bank[index]=p;return;}
-    if(!born)p.pos.xy+=shift;
-    float2 prev=p.pos.xy;
-    float2 uv=(p.pos.xy-float2(0,p.pos.z))/float2(size);
-    bool gas=k==SMOKE || k==DUST;
-    bool liquid=k==LIQUID || k==BLOOD;
-    bool foil=k==FOIL;
-    float4 field=wind.SampleLevel(bilinear,saturate(uv),0);
-    float2 air=field.xy;
-    float kick=max(0.,length(air)-16.);
-    float t=clockTime+rnd*37.;
-    // Semi-implicit motion with bounded substeps for missed presentations.
-    uint steps=clamp((uint)ceil(elapsed*45.),1u,8u);
-    float h=elapsed/float(steps);
-    [loop]for(uint n=0;n<steps;n++){
-        if(gas || foil){
-            float drag=foil?2.4:k==SMOKE?3.1:2.2;
-            float swirl=sin(t*6.+p.pos.z*.16);
-            float2 drift=air+float2(swirl,cos(t*5.))*float2(foil?24.:9.,6.);
-            p.vel.xy=lerp(p.vel.xy,drift,saturate(h*drag));
-            float buoyancy=k==SMOKE?19.:foil?-51.:-4.;
-            p.vel.z=lerp(p.vel.z,buoyancy+kick*.42+swirl*7.,saturate(h*(foil?1.35:2.)));
-        }else{
-            float drag=k==SPARK?.010:k==CHIP?.004:.007;
-            p.vel/=1.+drag*length(p.vel)*h;
-            if(accent){
-                // Fire floats, frost tumbles, arcs kick sideways and viscous
-                // droplets fall hard. Material order matches EffectElement-1.
-                float gravity=material==0?38.:material==1?116.:material==3?316.:material==7?254.:164.;
-                p.vel.z-=h*gravity;
-                if(material==0)p.vel.xy+=h*(air*.62+float2(28.*sin(t*11.),0));
-                if(material==2 || material==5){
-                    float bend=material==2?sin(t*71.)*13.:sin(t*8.)*5.;
-                    p.vel.xy+=perpendicular(p.vel.xy)*h*bend;
+void stepFine(uint index:SV_DispatchThreadID, uint lane:SV_GroupIndex) {
+    if(lane==0)gsSplatCount=0u;
+    GroupMemoryBarrierWithGroupSync();
+    bool eligible=false;
+    uint localOff=0u;
+    if(index<capacity) {
+        Grain p=bank[index];
+        if(p.life>0) {
+            uint k=p.bits&7;
+            bool born=(p.bits&NEWBORN)!=0;
+            p.bits&=~NEWBORN;
+            bool accent=accentSpark(p.bits);
+            uint material=(p.bits>>3)&7;
+            float rnd=(accent?scramble(index^p.bits)>>16:p.bits>>16)/65536.;
+            float elapsed=born?min(.014,dt)*rnd:dt;
+            p.life-=elapsed;
+            if(p.life<=0 || (families&(1u<<k))==0){
+                p.life=0;bank[index]=p;
+            }else{
+                if(!born)p.pos.xy+=shift;
+                float2 prev=p.pos.xy;
+                float2 uv=(p.pos.xy-float2(0,p.pos.z))/float2(size);
+                bool gas=k==SMOKE || k==DUST;
+                bool liquid=k==LIQUID || k==BLOOD;
+                bool foil=k==FOIL;
+                float4 field=wind.SampleLevel(bilinear,saturate(uv),0);
+                float2 air=field.xy;
+                float kick=max(0.,length(air)-16.);
+                float t=clockTime+rnd*37.;
+                // Semi-implicit motion with bounded substeps for missed presentations.
+                uint steps=clamp((uint)ceil(elapsed*45.),1u,8u);
+                float h=elapsed/float(steps);
+                [loop]for(uint n=0;n<steps;n++){
+                    if(gas || foil){
+                        float drag=foil?2.4:k==SMOKE?3.1:2.2;
+                        float swirl=sin(t*6.+p.pos.z*.16);
+                        float2 drift=air+float2(swirl,cos(t*5.))*float2(foil?24.:9.,6.);
+                        p.vel.xy=lerp(p.vel.xy,drift,saturate(h*drag));
+                        float buoyancy=k==SMOKE?19.:foil?-51.:-4.;
+                        p.vel.z=lerp(p.vel.z,buoyancy+kick*.42+swirl*7.,saturate(h*(foil?1.35:2.)));
+                    }else{
+                        float drag=k==SPARK?.010:k==CHIP?.004:.007;
+                        p.vel/=1.+drag*length(p.vel)*h;
+                        if(accent){
+                            // Fire floats, frost tumbles, arcs kick sideways and viscous
+                            // droplets fall hard. Material order matches EffectElement-1.
+                            float gravity=material==0?38.:material==1?116.:material==3?316.:material==7?254.:164.;
+                            p.vel.z-=h*gravity;
+                            if(material==0)p.vel.xy+=h*(air*.62+float2(28.*sin(t*11.),0));
+                            if(material==2 || material==5){
+                                float bend=material==2?sin(t*71.)*13.:sin(t*8.)*5.;
+                                p.vel.xy+=perpendicular(p.vel.xy)*h*bend;
+                            }
+                        }else p.vel.z-=h*(k==SPARK?222.:k==CHIP?242.:275.);
+                        if(liquid && p.pos.z<.55){
+                            float2 slope=wind.Load(int3(int2(p.pos.xy),0)).zw;
+                            if(slope.x>-100.)p.vel.xy+=slope*h*4.2;
+                            p.vel.xy*=1./(1.+h*(k==BLOOD?17.:10.));
+                        }
+                        if(!born && kick>0.){
+                            p.vel.xy+=air*h*(liquid?4.6:2.5);
+                            p.vel.z+=kick*h*(liquid?3.4:1.6);
+                        }
+                    }
+                    p.pos+=p.vel*h;
+                    if(p.pos.z<0.){
+                        p.pos.z=0.;
+                        float restitution=k==CHIP?.52:k==SPARK?.4:liquid?.10:0.;
+                        p.vel.z=abs(p.vel.z)>9.?abs(p.vel.z)*restitution:0.;
+                        p.vel.xy*=liquid?.85:gas?.94:.75;
+                    }
+                    // Airborne debris can fly over the bevel. Only reflect motion into
+                    // a wall, never motion away from it as the particle falls.
+                    float ledge=min(24.,p.pos.z*1.6);
+                    float2 lo=deck.xy-ledge,hi=deck.zw+ledge;
+                    if((p.pos.x<lo.x && p.vel.x<0) || (p.pos.x>hi.x && p.vel.x>0))p.vel.x*=(-.46);
+                    if((p.pos.y<lo.y && p.vel.y<0) || (p.pos.y>hi.y && p.vel.y>0))p.vel.y*=(-.46);
+                    p.pos.xy=clamp(p.pos.xy,lo,hi);
                 }
-            }else p.vel.z-=h*(k==SPARK?222.:k==CHIP?242.:275.);
-            if(liquid && p.pos.z<.55){
-                float2 slope=wind.Load(int3(int2(p.pos.xy),0)).zw;
-                if(slope.x>-100.)p.vel.xy+=slope*h*4.2;
-                p.vel.xy*=1./(1.+h*(k==BLOOD?17.:10.));
-            }
-            if(!born && kick>0.){
-                p.vel.xy+=air*h*(liquid?4.6:2.5);
-                p.vel.z+=kick*h*(liquid?3.4:1.6);
+                if(p.pos.z<5 && wind.Load(int3(int2(p.pos.xy),0)).z<-100.){
+                    p.pos.xy=prev;p.vel.xy*=-.46;
+                }
+                bank[index]=p;
+                if(k!=SMOKE){
+                    uint sseed=scramble(index^(p.bits>>16));
+                    float chance=accent?.093:k==SPARK?.033:k==CHIP?.021:k==DUST?.009:
+                                 k==BLOOD?.020:k==LIQUID?.009:(p.bits&CELEBRATE)?.016:.023;
+                    if(float(sseed&65535u)<=chance*65536.*massScale){
+                        eligible=true;
+                        InterlockedAdd(gsSplatCount,1u,localOff);
+                    }
+                }
+                float2 screen=p.pos.xy-float2(0,p.pos.z);
+                if(!any(screen<0.) && !any(screen>=float2(size))){
+                    uint2 at=uint2(screen);
+                    float fade=saturate(p.life*3.3);
+                    if(liquid && p.pos.z<.6){
+                        if(k==BLOOD)InterlockedAdd(redWrite[at],uint(fade*64.));
+                        else InterlockedAdd(wetWrite[at],uint(fade*64.));
+                    }else if(gas)InterlockedAdd(cloudWrite[at],uint(fade*(k==SMOKE?38.:8.)));
+                    else if(accent)InterlockedAdd(glintWrite[at],uint(remaining(p)*fade*24.));
+                    else if(k==SPARK)InterlockedAdd(radiantWrite[at],uint(remaining(p)*fade*38.));
+                    else if(k==BLOOD)InterlockedAdd(sprayWrite[at],uint(fade*26.));
+                    else{
+                        float shine=k==FOIL?18.:k==LIQUID?22.:6.;
+                        InterlockedAdd(glintWrite[at],uint(fade*shine*(.3+1.4*rnd)));
+                    }
+                }
             }
         }
-        p.pos+=p.vel*h;
-        if(p.pos.z<0.){
-            p.pos.z=0.;
-            float restitution=k==CHIP?.52:k==SPARK?.4:liquid?.10:0.;
-            p.vel.z=abs(p.vel.z)>9.?abs(p.vel.z)*restitution:0.;
-            p.vel.xy*=liquid?.85:gas?.94:.75;
-        }
-        // Airborne debris can fly over the bevel. Only reflect motion into
-        // a wall, never motion away from it as the particle falls.
-        float ledge=min(24.,p.pos.z*1.6);
-        float2 lo=deck.xy-ledge,hi=deck.zw+ledge;
-        if((p.pos.x<lo.x && p.vel.x<0) || (p.pos.x>hi.x && p.vel.x>0))p.vel.x*=(-.46);
-        if((p.pos.y<lo.y && p.vel.y<0) || (p.pos.y>hi.y && p.vel.y>0))p.vel.y*=(-.46);
-        p.pos.xy=clamp(p.pos.xy,lo,hi);
     }
-    if(p.pos.z<5 && wind.Load(int3(int2(p.pos.xy),0)).z<-100.){
-        p.pos.xy=prev;p.vel.xy*=-.46;
-    }
-    bank[index]=p;
-    float2 screen=p.pos.xy-float2(0,p.pos.z);
-    if(any(screen<0.) || any(screen>=float2(size)))return;
-    uint2 at=uint2(screen);
-    float fade=saturate(p.life*3.3);
-    if(liquid && p.pos.z<.6){
-        if(k==BLOOD)InterlockedAdd(redWrite[at],uint(fade*64.));
-        else InterlockedAdd(wetWrite[at],uint(fade*64.));
-    }else if(gas)InterlockedAdd(cloudWrite[at],uint(fade*(k==SMOKE?38.:8.)));
-    else if(accent)InterlockedAdd(glintWrite[at],uint(remaining(p)*fade*24.));
-    else if(k==SPARK)InterlockedAdd(radiantWrite[at],uint(remaining(p)*fade*38.));
-    else if(k==BLOOD)InterlockedAdd(sprayWrite[at],uint(fade*26.));
-    else{
-        float shine=k==FOIL?18.:k==LIQUID?22.:6.;
-        InterlockedAdd(glintWrite[at],uint(fade*shine*(.3+1.4*rnd)));
+    GroupMemoryBarrierWithGroupSync();
+    if(lane==0 && gsSplatCount>0u)InterlockedAdd(splatList[0],gsSplatCount,gsSplatBase);
+    GroupMemoryBarrierWithGroupSync();
+    if(eligible){
+        uint dst=gsSplatBase+localOff;
+        if(dst<capacity)splatList[1u+dst]=index;
     }
 }
 
@@ -372,6 +404,12 @@ float2 suspended(int2 p){
 }
 [numthreads(8,8,1)]
 void shadeMist(uint3 id:SV_DispatchThreadID) {
+    if(id.x==0 && id.y==0){
+        uint cnt=min(splatListRead[0],capacity);
+        splatArgsWrite[0]=(cnt+127u)/128u;
+        splatArgsWrite[1]=1u;
+        splatArgsWrite[2]=1u;
+    }
     if(any(id.xy>=size))return;
     int2 p=int2(id.xy);
     float4 c=massAt(p),l=massAt(p-int2(1,0)),r=massAt(p+int2(1,0));
@@ -429,18 +467,17 @@ float3 tintOf(uint style) {
     return float3(1.,.36,.045);
 }
 [numthreads(128,1,1)]
-void splatFine(uint index:SV_DispatchThreadID) {
+void splatFine(uint tid:SV_DispatchThreadID) {
+    uint count=min(splatListRead[0],capacity);
+    if(tid>=count)return;
+    uint index=splatListRead[1u+tid];
     if(index>=capacity)return;
     Grain p=bank[index];
     uint k=p.bits&7;
     if(p.life<=0 || k==SMOKE || !(families&(1u<<k)))return;
     uint seed=scramble(index^(p.bits>>16));
-    // Stable per-grain thinning. The continuous densities above still
-    // include the full population. Do not re-roll eligibility per redraw.
+    // Eligibility was pre-filtered in stepFine with the identical chance test.
     bool accent=accentSpark(p.bits);
-    float chance=accent?.093:k==SPARK?.033:k==CHIP?.021:k==DUST?.009:
-                 k==BLOOD?.020:k==LIQUID?.009:(p.bits&CELEBRATE)?.016:.023;
-    if(float(seed&65535u)>chance*65536.*massScale)return;
     float life=remaining(p);
     float rnd=(seed>>16)/65536.;
     float2 velocity=p.vel.xy-float2(0,p.vel.z);

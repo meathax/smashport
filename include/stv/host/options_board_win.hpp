@@ -25,6 +25,7 @@ struct BoardRow {
     BoardIcon icon = BoardIcon::None;
     std::string tag;   // the original menu line, for row decorations (crosshair preview)
     bool hero = false; // headline action (gold hazard plate), e.g. Service "Restore factory settings"
+    int slider_percent = -1; // Negative for ordinary value pills
     bool good = false; // hero value state: true shows a green pill, false a red one
 };
 struct BoardView {
@@ -161,7 +162,18 @@ inline void draw_options_board(HDC dc, int cw, int ch, const ArcadeMenuFont& fon
                 for (int i = 0; i < a; ++i) fill(cx + (dir < 0 ? a - i : i), (pt + pb) / 2 - i, cx + (dir < 0 ? a - i : i) + 1, (pt + pb) / 2 + i + 1, on ? gold : dim);
             };
             if (on) { tri(pl + m / 2, -1); tri(pr - m / 2 - a, 1); }
-            text({pl + m + a, pt + (pb - pt) / 6, pr - m - a, pb - (pb - pt) / 6}, r.value, false, on ? white : gold, on ? RGB(60, 10, 12) : dark, DT_CENTER);
+            int value_left = pl + m + a;
+            const int span = pr - m - a - value_left;
+            if (r.slider_percent >= 0 && span >= 48) {
+                const int end = value_left + span * 3 / 5, cy = (pt + pb) / 2;
+                const int thumb = value_left + (end - value_left) * r.slider_percent / 100;
+                const int h = std::max(2, (pb - pt) / 5);
+                fill(value_left, cy - u, end, cy + u, RGB(48, 70, 84));
+                fill(value_left, cy - u, thumb, cy + u, cyan);
+                fill(thumb - u, cy - h, thumb + u, cy + h, on ? gold : white);
+                value_left = end + u;
+            }
+            text({value_left, pt + (pb - pt) / 6, pr - m - a, pb - (pb - pt) / 6}, r.value, false, on ? white : gold, on ? RGB(60, 10, 12) : dark, DT_CENTER);
         } else if (r.kind == BoardRow::Kind::Submenu) {  // chevron
             const int cx = rr - m * 2, cy = (t + b) / 2, a = std::max(3, row_h / 5);
             for (int i = 0; i < a; ++i) { fill(cx + i, cy - a + i, cx + i + u, cy - a + i + u, on ? gold : steel); fill(cx + i, cy + a - i, cx + i + u, cy + a - i + u, on ? gold : steel); }

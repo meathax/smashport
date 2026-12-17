@@ -55,8 +55,11 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // under its own rules.
 // Ruleset 23 changes deterministic companion targeting and squad movement.
 // Ruleset 24 accounts for crossing fire and wall-limited escape routes.
-// Rulesets 25 and 26 label the 1.0.25 and 1.0.26 boards. Gameplay is unchanged from 24.
-inline constexpr std::uint8_t kWidescreenRuleset = 26;
+// Rulesets 25 through 27 use separate boards with the same offline replay rules as 24.
+// Ruleset 28 gives companions independent movement and firing positions.
+// Ruleset 29 labels the 1.0.29 board with identical offline replay rules to 28.
+// Ruleset 30 (17 December 2026) sets NORMAL near Classic difficulty, halves the companion tax and sets boss endurance to Classic kill times (include/stv/gsp/difficulty.hpp).
+inline constexpr std::uint8_t kWidescreenRuleset = 30;
 
 class ReplayProof {
 public:

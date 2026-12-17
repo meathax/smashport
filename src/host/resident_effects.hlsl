@@ -29,9 +29,12 @@ cbuffer Params : register(b0) {
  float4 studioAim; // player or exit prize xy, room clear, accessibility flags
 };
 cbuffer CombatParams : register(b2) { uint combatCount,combatTileWidth,combatTileCapacity,combatPadding; };
+cbuffer SubframeParams : register(b3) { float subParticleLag; uint backPass; uint2 subPad; };
+cbuffer GiLevelParams : register(b4) { uint giCascadeLevel; uint3 giCascadeLevelPad; };
 struct CombatGlyph { float x,y,dx,dy,strength;uint kind,family,color; };
 StructuredBuffer<CombatGlyph> combatGlyphs : register(t16);
 StructuredBuffer<uint> combatTileGlyphs : register(t17);
+Texture2D<uint> motionTags : register(t22);
 Texture2D<uint> restingBrass : register(t8);
 Texture2D<uint> restingBodies : register(t14);
 Texture2D<uint> source : register(t0);
@@ -43,8 +46,8 @@ struct State {float4 pos;float4 vel;float4 color;float4 misc;};
 // motion data, resting pieces and every game-frame composite are unchanged.
 float3 drawnPosition(State s){
  uint k=(uint)s.misc.x;
- if(particleLag<=0 || s.pos.z<0 || k==6 || k==7 || (k==10 && s.color.z<.5) || k==15 || k==18 || k==19 || k==20)return s.pos.xyz;
- float3 p=s.pos.xyz-s.vel.xyz*particleLag;
+ if(subParticleLag<=0 || s.pos.z<0 || k==6 || k==7 || (k==10 && s.color.z<.5) || k==15 || k==18 || k==19 || k==20)return s.pos.xyz;
+ float3 p=s.pos.xyz-s.vel.xyz*subParticleLag;
  p.z=max(p.z,0);
  return p;
 }
@@ -1275,7 +1278,8 @@ float2 sampleLightGrad(uint2 p){
  float lD=dot(dxrDenoised.Load(int3(pD*int(scale),0)).rgb,lw);
  return float2(lR-lL,lD-lU);
 }
-float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float specBase,float specScale){
+float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float specBase,float specScale,
+                float3 giAvg,float2 giDir,inout float2 cachedLightGrad,inout bool hasLightGrad){
  float3 linAlbedo=srgbToLinear(rgb)*giAlbedoScale(p);
  float4 surf=surfaceMap.Load(int3(p,0));
  float2 mn=surf.xy;
@@ -1284,13 +1288,11 @@ float3 giGround(float3 rgb,uint2 p,float3 groundLight,float3 groundSpec,float sp
  // tile seams, blast craters, ripples and rivets catch 3D shading toward active lights.
  float3 gL=groundLight;
  if(dot(mn,mn)>1e-4){
-  float2 lightGrad=sampleLightGrad(p);
-  float relief=clamp(dot(mn,lightGrad)*2.8,-0.24,0.32);
+  if(!hasLightGrad){cachedLightGrad=sampleLightGrad(p);hasLightGrad=true;}
+  float relief=clamp(dot(mn,cachedLightGrad)*2.8,-0.24,0.32);
   gL*=1.0+relief;
  }
  // Directional Radiance Cascades GI: bounce light bump-maps floor micro-normals too!
- float3 giAvg;float2 giDir;
- giIrradianceDir(p,giAvg,giDir);
  float giRelief=dot(mn,mn)>1e-4 ? (1.0+clamp(dot(mn,giDir)*0.82,-0.24,0.48)) : 1.0;
  // Wetness & roughness-coupled specular: glossy crimson sheen on wet blood/oil without blowing out to white.
  float wetBoost=lerp(1.25,0.35,saturate(rough));
@@ -1507,6 +1509,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
 }
 [numthreads(8,8,1)] void composite(uint3 id:SV_DispatchThreadID) {
  if(id.x>=width||id.y>=height)return;
+ if(backPass && motionTags.Load(int3(id.xy,0))==0u)return;
  uint original=originalPixel(id.xy);
  if(sourceMode==2 && (id.x<68 || id.x>=478)) {
   outputImage[id.xy]=original;
@@ -1518,7 +1521,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  bool visibleSprite=(ink&4096)!=0;
  uint hudBits=hudCount?shadows[id.xy]:0;
  bool studio=(visualLevels&(1u<<14))!=0;
- bool protectedHud=(hudBits&8)!=0 || (studio && (hudBits&32)!=0);
+ bool protectedHud=(hudBits&8)!=0;
  bool scorePanel=(hudBits&32)!=0 && !protectedHud;
  // Hardware ray-traced room light (dxr_lighting.hlsl): HDR irradiance multiplies
  // the art; specular adds. Bright unmatched sprite pixels stay emissive.
@@ -1535,6 +1538,8 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  bool hasGroundLight=false;
  float3 spriteHdr=0;
  bool hasSpriteHdr=false;
+ float3 cachedGiAvg=0;float2 cachedGiDir=0;bool hasGi=false;
+ float2 cachedLightGrad=0;bool hasLightGrad=false;
  uint spriteBaseX=dxrHiRes()?1152u:1024u;
  uint spriteSpecY=dxrHiRes()?256u:512u;
  if(dxrOn){
@@ -1561,17 +1566,16 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
      shine+=dxrLight.Load(int3(at+int2(spriteBaseX,spriteSpecY),0)).rgb*w;
     }
     body.rgb=bodySum/max(weight,1e-4);shine/=max(weight,1e-4);
-    float3 giAvg;float2 giDir;
-    giIrradianceDir(id.xy,giAvg,giDir);
+    giIrradianceDir(id.xy,cachedGiAvg,cachedGiDir);hasGi=true;
     if(isTurret){
      // Turrets emit zero light/bloom: keep chassis and accents crisp strictly below the HDR bloom knee.
-     lit=min(inkColor*min(body.rgb+giAvg*giSpriteBounce*.25,float3(1.,1.,1.))*giKeep(giSpriteBounce),float3(.86,.86,.86));
+     lit=min(inkColor*min(body.rgb+cachedGiAvg*giSpriteBounce*.25,float3(1.,1.,1.))*giKeep(giSpriteBounce),float3(.86,.86,.86));
     }else{
      // Directional GI wrap on sprites: nearby fires & neon tint the facing silhouette edge!
      float2 sEdge=float2((spriteAtOutput(id.xy-uint2(1,0))?0.:-1.)+(spriteAtOutput(id.xy+uint2(1,0))?0.:1.),
                          (spriteAtOutput(id.xy-uint2(0,1))?0.:-1.)+(spriteAtOutput(id.xy+uint2(0,1))?0.:1.));
-     float giWrap=1.0+clamp(dot(sEdge,giDir)*0.55,-0.16,0.48);
-     lit=inkColor*(body.rgb+giAvg*giWrap*giSpriteBounce)*giKeep(giSpriteBounce)+shine*((tag&128)?.68:.28);
+     float giWrap=1.0+clamp(dot(sEdge,cachedGiDir)*0.55,-0.16,0.48);
+     lit=inkColor*(body.rgb+cachedGiAvg*giWrap*giSpriteBounce)*giKeep(giSpriteBounce)+shine*((tag&128)?.68:.28);
     }
    }else{
     groundLight=sampleGroundLight(id.xy,frontWall,roomFloor);
@@ -1581,7 +1585,8 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
     if(isTurret)lit=min(lit,float3(.86,.86,.86));
    }
    if(studio && !isTurret && tag && (tag&127)==1+palBank){
-    float2 key=clamp(sampleLightGrad(id.xy)*2.,-1.,1.)+float2(-.58,-.74);
+    cachedLightGrad=sampleLightGrad(id.xy);hasLightGrad=true;
+    float2 key=clamp(cachedLightGrad*2.,-1.,1.)+float2(-.58,-.74);
     lit=studioCel(lit,linearToSrgb(inkColor),int2(id.xy),ink,studioAccent(departing?oldMood:roomMood),key);
    }
    spriteHdr=lit;
@@ -1649,7 +1654,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  }
  float3 cinemaRgb=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
  uint pixelMood=departing?oldMood:roomMood;
- if(studio && !protectedHud && roomFloor.z>0 && roomFloor.w>0){
+ if(studio && !protectedHud && !scorePanel && roomFloor.z>0 && roomFloor.w>0){
   float2 xy=pixel-roomFloor.xy;
   if(!visibleSprite && all(xy>=0) && all(xy<roomFloor.zw))
    cinemaRgb=studioDeck(cinemaRgb,int2(id.xy),xy,roomFloor.zw,pixelMood,departing?oldPulse:cinemaPulse,departing?oldBoss:cinemaBoss,departing?oldDeath:cinemaDeath);
@@ -1659,7 +1664,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
    cinemaRgb=studioCel(cinemaRgb,cinemaRgb,int2(id.xy),ink,studioAccent(pixelMood),float2(-.58,-.74));
  }
  if(!testGfx){
-  cinemaRgb=roomCinema(cinemaRgb,id.xy,protectedHud || (visibleSprite && !scorePanel),departing);
+  cinemaRgb=roomCinema(cinemaRgb,id.xy,protectedHud || (studio && scorePanel) || (visibleSprite && !scorePanel),departing);
   uint3 cinema8=(uint3)(saturate(cinemaRgb)*255+.5);
   original=(cinema8.x<<16)|(cinema8.y<<8)|cinema8.z;
  }
@@ -1671,7 +1676,8 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  if(protectedSprite || protectedHud || mask==0 ||
     id.x<4||id.x>=width-4||id.y<4||id.y>=height-4){
   if(dxrOn && !visibleSprite){
-   float3 litHdr=giGround(float3((original>>16)&255,(original>>8)&255,original&255)/255.,id.xy,groundLight,groundSpec,.42,0);
+   if(!hasGi){giIrradianceDir(id.xy,cachedGiAvg,cachedGiDir);hasGi=true;}
+   float3 litHdr=giGround(float3((original>>16)&255,(original>>8)&255,original&255)/255.,id.xy,groundLight,groundSpec,.42,0,cachedGiAvg,cachedGiDir,cachedLightGrad,hasLightGrad);
    if(!combatProtected){
     float3 sdr=linearToSrgb(pbrNeutralTonemap(litHdr));
     applyCombatGlyphs(sdr,float2(id.xy)+.5);
@@ -1696,7 +1702,10 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  if(dxrOn && !hasGroundLight){
   groundLight=sampleGroundLight(id.xy,frontWall,roomFloor);
  }
- float3 sceneTint=dxrOn?min((groundLight+giIrradiance(id.xy))*giKeep(1),2.6):
+ if(dxrOn && !hasGi){
+  giIrradianceDir(id.xy,cachedGiAvg,cachedGiDir);hasGi=true;
+ }
+ float3 sceneTint=dxrOn?min((groundLight+cachedGiAvg)*giKeep(1),2.6):
                   hasNonDxrDyn?min(1.+nonDxrDiff,2.4):1;
  float3 rgb=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
  uint owner=casterCount?receiverMap[id.xy]:0;
@@ -1705,7 +1714,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  else if(owner)ground=casters[(owner-1)*2+1].w==4;
  float surface=-1; // computed once, only where a deposit exists
  float wetDeposit=0;
- if((mask&2048) && ground){
+ if((mask&2048) && ground && !scorePanel){
   // Fallen player (stampCorpse): the floor under the later blood and debris.
   // Clipped to the floor: retail draws the front wall over a body that falls into it.
   uint body=restingBodies.Load(int3(int2(id.xy)+floorOrigin,0));
@@ -1722,7 +1731,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  // produced light-blue outlines around characters on studio backdrops.
  if(!frontWall && !visibleSprite && !scorePanel && !testGfx && contactLevel && (shadows[id.xy]&16))
   rgb*=1-(.035+.025*contactLevel);
- if((mask&(2048|32768)) && ground){
+ if((mask&(2048|32768)) && ground && !scorePanel){
   int2 wallCell=int2(id.xy);bool doorway=!doorCell(wallCell);
   uint mark=doorway?0:stains.Load(int3(wallCell+floorOrigin,0));
   bool sideWall;float rise=(mask&2048)?wallRise(float2(id.xy),sideWall):0;
@@ -1802,7 +1811,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
    }
   }
  }
- if((mask&2048) && ground){
+ if((mask&2048) && ground && !scorePanel){
   int2 bodyCell=int2(id.xy)+floorOrigin;
   uint piece=restingBodies.Load(int3(bodyCell,0));
   if((piece>>24)>1){ // alpha 1 is a fallen player, drawn under the stains above
@@ -1832,7 +1841,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   rgb+=roomTint(pixelMood)*(.018+.012*materialLevel)*(ripple*.65+sheen)*wetDeposit*(.45+smoke*.55);
  }
  uint spillLevel=visualLevel(5);
- if(spillLevel && !visibleSprite) {
+ if(spillLevel && !visibleSprite && !(studio && scorePanel)) {
   uint roomCode=pixelMood>>8;
   float angle=float(roomCode%7)*.68+1.05;
   float2 direction=float2(cos(angle),sin(angle));
@@ -1881,9 +1890,9 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   }
  }
  if(dxrOn && !visibleSprite){
-  rgb=giGround(rgb,id.xy,groundLight,groundSpec,.28,.5);
+  rgb=giGround(rgb,id.xy,groundLight,groundSpec,.28,.5,cachedGiAvg,cachedGiDir,cachedLightGrad,hasLightGrad);
   if(smokeOpacity>0){
-   float3 litSmoke=srgbToLinear(smokeScatter)*(float3(.22,.23,.26)+groundLight*.95+giIrradiance(id.xy)*.55);
+   float3 litSmoke=srgbToLinear(smokeScatter)*(float3(.22,.23,.26)+groundLight*.95+cachedGiAvg*.55);
    rgb=lerp(rgb,litSmoke,smokeOpacity)+srgbToLinear(smokeFlash)*.85;
   }
  }
@@ -1898,7 +1907,8 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  }
  // In dxrOn mode, rgb is now linear HDR. Particle/fire/volumetric additions
  // below stay in linear HDR so blasts, sparks and shafts drive HDR bloom.
- float2 localLightGrad=dxrOn?sampleLightGrad(id.xy):float2(-0.35,-0.45);
+ if(dxrOn && !hasLightGrad){cachedLightGrad=sampleLightGrad(id.xy);hasLightGrad=true;}
+ float2 localLightGrad=dxrOn?cachedLightGrad:float2(-0.35,-0.45);
  float2 shadowProj=dxrOn?clamp(float2(.20,.14)-localLightGrad*.55,float2(-.35,-.20),float2(.45,.32)):float2(.22,.14);
  bool particleShadows=(dxrOn || visualLevel(2)>0) && ground && !visibleSprite && !scorePanel && floorPixel(id.xy);
  uint tileBase=tile*TileWords;
@@ -2106,7 +2116,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
     float3 flashCol=(fam==5||elem==2||elem==5)?float3(.42,.88,1.):elem==4?float3(.48,.96,.28):elem==6?float3(.86,.46,1.):elem==3?float3(1.,.86,.34):float3(1.,.66,.28);
     float flash=saturate(1.-age*6.)*wisp;
     if(dxrOn){
-     float3 lit=srgbToLinear(baseCol)*(float3(.24,.25,.28)+groundLight*.95+giIrradiance(id.xy)*.5);
+     float3 lit=srgbToLinear(baseCol)*(float3(.24,.25,.28)+groundLight*.95+cachedGiAvg*.5);
      rgb=lerp(rgb,lit,opacity)+srgbToLinear(flashCol)*flash*.38;
     }else{
      rgb=lerp(rgb,baseCol*sceneTint,opacity)+flashCol*flash*.34;
@@ -2310,7 +2320,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  // An overlay tile only selects particles to visit. Outside their actual
  // silhouettes, a sprite must match the protected-sprite fast path exactly.
  uint gradeLevel=testGfx?0:visualLevel(6);
- if(gradeLevel && !combatProtected) {
+ if(gradeLevel && !combatProtected && !(studio && scorePanel)) {
   float3 tint=roomTint(pixelMood);
   float roomSeed=hash(float2(pixelMood>>8,pixelMood&255))*2-1;
   float strength=(.022+.018*gradeLevel);
@@ -3474,7 +3484,7 @@ float2 giCameraPhase(uint level){
  return float2(uint2(giCamera)&((1u<<level)-1));
 }
 [numthreads(8,8,1)] void giCascade(uint3 id:SV_DispatchThreadID){
- uint level=giLevel;
+ uint level=giCascadeLevel;
  uint2 probes=giProbes(level);
  uint side=2u<<level;
  if(id.x>=probes.x*side||id.y>=probes.y*side)return;
@@ -3490,7 +3500,8 @@ float2 giCameraPhase(uint level){
  float stepLen=len/float(steps);
  float mip=max(0.,float(level)-1.);
  float2 size=float2(width,height);
- float h2=giFalloff*giFalloff,norm=2./(3.14159265*giFalloff);
+ float h2=giFalloff*giFalloff,bounceNum=stepLen*(2./(3.14159265*giFalloff))*h2;
+ float he=giEmitHeight,he2=he*he;
  float3 rad=0;float T=1;
  for(uint i=0;i<steps;++i){
   float t=t0+(float(i)+.5)*stepLen;
@@ -3501,32 +3512,32 @@ float2 giCameraPhase(uint level){
   float3 bo=giBounceField.SampleLevel(smokeSampler,uv,mip).rgb;
   // Diffuse bounce: an integrable falloff (unit integral) so uniformly lit
   // surroundings return their own colour instead of growing with ray length.
-  rad+=T*bo*(stepLen*norm*h2/(h2+t*t));
-  float a=1-exp(-em.a*stepLen);
-  // Emitters hang giEmitHeight above the floor: the flatland gather (source
-  // angle ~ size/t) times 2.83*h^2*max(t,.7h)/(h^2+t^2)^1.5 gives a raised point
-  // source's floor irradiance, a bright pool that falls off like a real lamp.
-  float he=giEmitHeight;
-  float lift=2.83*he*he*max(t,.7*he)/pow(he*he+t*t,1.5);
-  rad+=T*(em.a>1e-5?em.rgb/em.a:0)*a*lift;
-  T*=1-a;
-  if(T<.01){T=0;break;}
+  rad+=T*bo*(bounceNum/(h2+t*t));
+  if(em.a>1e-5){
+   float a=1.-exp(-em.a*stepLen);
+   // Emitters hang giEmitHeight above the floor: the flatland gather (source
+   // angle ~ size/t) times 2.83*h^2*max(t,.7h)/(h^2+t^2)^1.5 gives a raised point
+   // source's floor irradiance, a bright pool that falls off like a real lamp.
+   float u=he2+t*t;
+   float lift=2.83*he2*max(t,.7*he)*(rsqrt(u)/u);
+   rad+=T*(em.rgb/em.a)*(a*lift);
+   T*=1.-a;
+   if(T<.01){T=0;break;}
+  }
  }
  if(level+1<giLevels && T>0){
   uint up=level+1;
   uint2 pu=giProbes(up);
   uint sideU=2u<<up;
+  uint cw,ch;giCascadeRead.GetDimensions(cw,ch);
+  float2 invC=1./float2(cw,ch);
   float2 g=(origin+giCameraPhase(up))/(spacing*2)-.5;
-  int2 b=int2(floor(g));float2 f=g-float2(b);
+  float2 gc=clamp(g,float2(0,0),float2(pu)-1.)+.5;
   float3 acc=0;
   [unroll]for(uint k=0;k<4;++k){
    uint dc=d*4+k;uint2 dd=uint2(dc%sideU,dc/sideU);
-   [unroll]for(uint j=0;j<4;++j){
-    int2 o=int2(j&1,j>>1);
-    int2 q=clamp(b+o,int2(0,0),int2(pu)-1);
-    float w=(o.x?f.x:1-f.x)*(o.y?f.y:1-f.y);
-    acc+=giCascadeRead.Load(int3(int2(dd*pu)+q,0)).rgb*w;
-   }
+   float2 uv=(float2(dd*pu)+gc)*invC;
+   acc+=giCascadeRead.SampleLevel(smokeSampler,uv,0).rgb;
   }
   rad+=T*acc*.25;
  }
@@ -3543,7 +3554,6 @@ float2 giCameraPhase(uint level){
 // (s = xy - err + step * rem), so it needs the moving sprites that can reach
 // a pixel: its own tag first, then the nearest moving ones (8 at most, within
 // the 16-pixel step + 0.5-pixel sub-pixel overhang).
-Texture2D<uint> motionTags : register(t22);
 Texture2D<uint4> motionRows : register(t23);
 StructuredBuffer<float4> motionVectors : register(t24);
 RWTexture2D<uint4> motionCandidates : register(u0);
@@ -3807,30 +3817,45 @@ RWTexture2D<float2> rippleWrite : register(u0);
 // giPadB = input is raw dxrLight (1) vs previous denoised buffer (0).
 Texture2D<float4> denoiseIn : register(t25);
 RWTexture2D<float4> denoiseOut : register(u0);
-[numthreads(8,8,1)] void denoiseDxr(uint3 id:SV_DispatchThreadID){
+groupshared float4 gsDenoiseVal[12][12];
+groupshared float gsDenoiseClass[12][12];
+[numthreads(8,8,1)] void denoiseDxr(uint3 id:SV_DispatchThreadID,uint3 gtid:SV_GroupThreadID,uint3 gid:SV_GroupID){
  bool hi=dxrHiRes();
  uint2 dim=hi?uint2(width*2,height*2):uint2(width,height);
- if(id.x>=dim.x || id.y>=dim.y)return;
- int stride=max(1,int(giLevel));
+ int stride=clamp(int(giLevel),1,2);
  int yOff=giPadB?int(giPadA):0;
- int2 center=int2(id.xy);
- float4 cVal=giPadB?dxrLight.Load(int3(center+int2(0,yOff),0)):denoiseIn.Load(int3(center,0));
- uint2 nCoord=hi?id.xy/2:id.xy;
- float cClass=surfaceMap.Load(int3(min(nCoord,uint2(width-1,height-1)),0)).w;
+ uint lane=gtid.y*8u+gtid.x;
+ int2 tileOrigin=int2(gid.xy)*8-int2(2,2);
+ [unroll]for(uint passIdx=0u;passIdx<3u;++passIdx){
+  uint idx=lane+passIdx*64u;
+  if(idx<144u){
+   int ly=int(idx/12u),lx=int(idx%12u);
+   int2 q=clamp(tileOrigin+int2(lx,ly),int2(0,0),int2(dim)-1);
+   gsDenoiseVal[ly][lx]=giPadB?dxrLight.Load(int3(q+int2(0,yOff),0)):denoiseIn.Load(int3(q,0));
+   uint2 qn=hi?uint2(q)/2:uint2(q);
+   gsDenoiseClass[ly][lx]=surfaceMap.Load(int3(min(qn,uint2(width-1,height-1)),0)).w;
+  }
+ }
+ GroupMemoryBarrierWithGroupSync();
+ if(id.x>=dim.x || id.y>=dim.y)return;
+ int lx0=int(gtid.x)+2,ly0=int(gtid.y)+2;
+ float4 cVal=gsDenoiseVal[ly0][lx0];
+ float cClass=gsDenoiseClass[ly0][lx0];
  float cLum=dot(cVal.rgb,float3(.2126,.7152,.0722));
  float sigma=giPadA>1.?0.28:0.18;
- float4 sum=0;
- float wSum=0;
+ float invDenom=1./max(sigma*(0.25+cLum),0.04);
+ float4 sum=cVal*0.25;
+ float wSum=0.25;
  static const float kw[3]={0.25,0.5,0.25};
  [unroll]for(int dy=-1;dy<=1;++dy){
   [unroll]for(int dx=-1;dx<=1;++dx){
-   int2 q=clamp(center+int2(dx,dy)*stride,int2(0,0),int2(dim)-1);
-   uint2 qn=hi?uint2(q)/2:uint2(q);
-   float qClass=surfaceMap.Load(int3(min(qn,uint2(width-1,height-1)),0)).w;
+   if(dx==0 && dy==0)continue;
+   int tx=lx0+dx*stride,ty=ly0+dy*stride;
+   float qClass=gsDenoiseClass[ty][tx];
    float edgeW=(cClass<2.5 && qClass<2.5 && abs(cClass-qClass)>0.5)?0.0:1.0;
-   float4 qVal=giPadB?dxrLight.Load(int3(q+int2(0,yOff),0)):denoiseIn.Load(int3(q,0));
+   float4 qVal=gsDenoiseVal[ty][tx];
    float qLum=dot(qVal.rgb,float3(.2126,.7152,.0722));
-   float lumW=exp(-abs(qLum-cLum)/max(sigma*(0.25+cLum),0.04));
+   float lumW=exp(-abs(qLum-cLum)*invDenom);
    float w=kw[dx+1]*kw[dy+1]*edgeW*lumW;
    sum+=qVal*w;
    wSum+=w;

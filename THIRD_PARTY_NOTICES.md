@@ -20,7 +20,7 @@ BSD-3-Clause terms: redistribution in source or binary form must retain the copy
 
 ## ymfm (vendored, BSD-3-Clause)
 
-`third_party/ymfm` is an unmodified copy of ymfm from MAME 0.289 (`3rdparty/ymfm`), Copyright (c) 2021, Aaron Giles. Its licence is in `third_party/ymfm/LICENSE` and must accompany any binary that contains it (`SmashTV.exe` does). Provenance and file hashes: `third_party/ymfm/PROVENANCE.md`.
+`third_party/ymfm` is a copy of ymfm from MAME 0.289 (`3rdparty/ymfm`), Copyright (c) 2021, Aaron Giles, with one documented local change (`ymfm_fm.ipp`: saving state no longer invalidates the engine caches). Its licence is in `third_party/ymfm/LICENSE` and must accompany any binary that contains it (`SmashTV.exe` does). Provenance and file hashes: `third_party/ymfm/PROVENANCE.md`.
 
 ## Build and runtime dependencies
 

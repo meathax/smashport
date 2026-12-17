@@ -7,8 +7,8 @@ The x86-64 AppImage and extracted Linux kit use the same player and save locatio
 Run these commands in the folder containing the download, substituting your ZIP path.
 
 ```sh
-chmod +x SmashTV-1.0.26-Linux-x64.AppImage
-./SmashTV-1.0.26-Linux-x64.AppImage --rom="/path/to/smashtv.zip"
+chmod +x SmashTV-1.0.27-Linux-x64.AppImage
+./SmashTV-1.0.27-Linux-x64.AppImage --rom="/path/to/smashtv.zip"
 ```
 
 On later launches, open the AppImage directly. If FUSE mounting is unavailable, put `--appimage-extract-and-run` before the game options. For the tarball, extract it and use `./SmashTV` in place of the AppImage.

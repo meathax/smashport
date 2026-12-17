@@ -1872,33 +1872,19 @@ u32 Machine::variant_hook(u32 pc) {
             const bool is_razor = enhanced && so == 0x0b00;
             const bool target = enemy || is_razor;
             const unsigned otype = (so >> 8) & 0x1f;
-            // Widescreen progressive boss armour (Ruleset 19, 6 December 2026):
-            // 325 powerups + up to 8 auto-aiming turrets + faster fire & 360-degree aim
-            // dramatically out-damage retail, so a deterministic Bresenham accumulator
-            // keeps num/den of player/turret shot contacts by boss, player count, encore
-            // season (+25%/season) and active AI companions (+15%/bot). Shots are still consumed.
-            // Solo:  C1 Mutoid 1/2 (2.00x), C2 Scarface 4/9 (2.25x), C3 Cobra 2/5 (2.50x), C3 Final Mutoid 1/3 (3.00x).
-            // Co-op: C1 Mutoid 2/5 (2.50x), C2 Scarface 1/3 (3.00x), C3 Cobra 3/10 (3.33x), C3 Final Mutoid 1/4 (4.00x).
+            // Widescreen boss armour (Ruleset 30): an accumulator keeps 100 of every boss_armour_pct
+            // shot contacts, which offsets the faster fire and larger arsenal so a boss lasts about as
+            // long as in Classic (include/stv/gsp/difficulty.hpp). Shots are still consumed.
             if ((sid & 0xff00) == 0x4200 && enemy && bother && boss_type(otype) && enhanced) {
-                const bool coop = x.w(0x010ee600u) == 3;
-                const unsigned circuit = std::min<unsigned>(x.w(kCircuit), 2u);
-                const unsigned season = enhanced_season(*this);
-                const unsigned bots = unsigned(std::clamp(companions.active_count_for_players(x.w(0x010ee600u)), 0, kMaxCompanions));
-                unsigned num, den;
-                if (circuit == 0) { num = coop ? 2u : 1u; den = coop ? 5u : 2u; }
-                else if (circuit == 1) { num = coop ? 1u : 4u; den = coop ? 3u : 9u; }
-                else if (otype == 0x0au) { num = coop ? 3u : 2u; den = coop ? 10u : 5u; }   // C3 Cobra
-                else { num = 1u; den = coop ? 4u : 3u; }                                  // C3 Final Mutoid
-                if (season) den = (den * (4u + season) + 2u) / 4u;
-                // Ruleset 21: the difficulty's armour (NORMAL 115%, HARD 150%, INSANE 200%) and +15% per
-                // AI companion, applied exactly and then held to a u8 accumulator (denominator 240).
-                num *= 100u * 20u;
-                den *= difficulty_tuning(difficulty).boss_pct * (20u + 3u * bots);
-                if (den > 240u) { num = std::max<unsigned>(1u, unsigned((u64(num) * 240u + den / 2u) / den)); den = 240u; }
+                const u32 circuit = std::min<u32>(x.w(kCircuit), 2u);
+                const u32 which = circuit == 0 ? kBossMutoid : circuit == 1 ? kBossScarface : otype == 0x0au ? kBossCobra : kBossFinalMutoid;
+                const u32 pct = std::max<u32>(100u, boss_armour_pct(which, x.w(0x010ee600u) == 3, difficulty, enhanced_season(*this)));
+                constexpr u32 kDen = 240u;   // the accumulator is held below this, in a byte of the snapshot
+                const u32 num = std::max<u32>(1u, (100u * kDen + pct / 2u) / pct);
                 auto& acc = s.player[0].boss_armor;
-                const unsigned next = unsigned(acc) + num;
-                if (next >= den) acc = u8(next - den);
-                else { acc = u8(next); bother = 0; }
+                const u32 next = u32(acc) + num;
+                if (next >= kDen) acc = std::uint16_t(next - kDen);
+                else { acc = std::uint16_t(next); bother = 0; }
             }
             if ((sid & 0xff00) == 0x4200 && target) {
                 const int k = proc_slot(x.l(self + OPLINK));

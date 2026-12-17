@@ -17,6 +17,12 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define STV_HAS_SSE2 1
+#include <emmintrin.h>
+#else
+#define STV_HAS_SSE2 0
+#endif
 
 namespace stv::gsp {
 
@@ -111,19 +117,21 @@ void install(Machine& m, Chips& chips) {
     m.enhanced_data.clear();
     m.prog.assign(0x100000 / 2, 0);                 // maindata region, zero filled
     for (usize i = 0; i < 0x20000; ++i) m.prog[0xC0000 / 2 + i] = u16(chips[0][i] | (chips[1][i] << 8));
-    static const u32 off[9] = {0x000000, 0x020000, 0x040000, 0x200000, 0x220000, 0x240000, 0x400000, 0x420000, 0x440000};
-    std::vector<u8> region(0x800000, 0);
-    for (int k = 0; k < 9; ++k) {
-        const auto& part = chips[2 + k];
-        std::copy(part.begin(), part.end(), region.begin() + off[k]);
-    }
-    // MAME init_gfxrom(6): three 2-bit planes in chunks of region/4
+    // MAME init_gfxrom(6): three 2-bit planes (3 chips of 128 KB per plane) unpacked 4 pixels at a time
+    // directly into m.gfx without allocating an 8 MB intermediate region buffer.
     m.gfx.assign(0x800000, 0);
-    const usize chunk = m.gfx.size() / 4;
-    for (usize i = 0; i < m.gfx.size(); i += 2) {
-        auto bits = [&](int plane, usize px) { return (region[plane * chunk + px / 4] >> (2 * (px % 4))) & 3; };
-        m.gfx[i] = u8(bits(0, i) | (bits(1, i) << 2) | (bits(2, i) << 4));
-        m.gfx[i + 1] = u8(bits(0, i + 1) | (bits(1, i + 1) << 2) | (bits(2, i + 1) << 4));
+    for (int k = 0; k < 3; ++k) {
+        const u8* const p0 = chips[2 + k].data();
+        const u8* const p1 = chips[5 + k].data();
+        const u8* const p2 = chips[8 + k].data();
+        u8* const dst = m.gfx.data() + usize(k) * 0x80000u;
+        for (usize b = 0; b < 0x20000u; ++b) {
+            const u8 b0 = p0[b], b1 = p1[b], b2 = p2[b];
+            dst[b * 4 + 0] = u8((b0 & 3u) | ((b1 & 3u) << 2) | ((b2 & 3u) << 4));
+            dst[b * 4 + 1] = u8(((b0 >> 2) & 3u) | (((b1 >> 2) & 3u) << 2) | (((b2 >> 2) & 3u) << 4));
+            dst[b * 4 + 2] = u8(((b0 >> 4) & 3u) | (((b1 >> 4) & 3u) << 2) | (((b2 >> 4) & 3u) << 4));
+            dst[b * 4 + 3] = u8(((b0 >> 6) & 3u) | (((b1 >> 6) & 3u) << 2) | (((b2 >> 6) & 3u) << 4));
+        }
     }
     m.snd_u4 = std::move(chips[11]);
     m.snd_u19 = std::move(chips[12]);
@@ -224,6 +232,7 @@ u32 Machine::reset_vector() const {
 }
 
 void Machine::reset() {
+    crowd = false;
     if(!sprite_coverage.empty())enable_sprite_coverage();
     move_inputs.fill(0);
     aim_inputs.fill(0);
@@ -245,7 +254,11 @@ void Machine::reset() {
     std::fill(ram.begin(), ram.end(), 0);
     std::fill(vram.begin(), vram.end(), 0);
     if(!vram_tag.empty()){ std::fill(vram_tag.begin(),vram_tag.end(),u16(0)); std::fill(vram_back.begin(),vram_back.end(),u16(0)); clear_motion_layer(); }
-    if(!vram_depth.empty()){ std::fill(vram_depth.begin(),vram_depth.end(),kDepthBackground); std::fill(presentation_depth.begin(),presentation_depth.end(),kDepthBackground); std::fill(display_queue_depth.begin(),display_queue_depth.end(),kDepthBackground); }
+    if(!vram_depth.empty()){
+        std::fill_n(vram_depth.data(),vram_depth.size(),kDepthBackground);
+        std::fill_n(presentation_depth.data(),presentation_depth.size(),kDepthBackground);
+        std::fill_n(display_queue_depth.data(),display_queue_depth.size(),kDepthBackground);
+    }
     cmos_page = 0;
     videobank_select = false;
     autoerase_enable = false;
@@ -261,6 +274,8 @@ void Machine::reset() {
     frame_number = 0;
     frame_vis_extra = 0;
     stop = false;
+    refresh_scene_cache();
+    rebuild_ram_watch();
     recompute_next_event();
 }
 
@@ -297,7 +312,7 @@ void Machine::recompute_next_event() {
         next_event_cycle = check_requested ? 0 : run_until_cycle;
         return;
     }
-    u64 t = std::min({scan_next_ps, dma_done_ps, vblank_next_ps, vblank_end_ps});
+    u64 t = next_timer_ps();
     next_event_cycle = std::min(t / PS_PER_CYCLE, run_until_cycle);
 }
 
@@ -321,26 +336,81 @@ u16 display_pen(u16 pixel) {
     return u16(((pixel & 0xc000) >> 8) | (pixel & 0x0f3f));
 }
 
+inline void zero_u16(u16* dst, usize n) {
+    if (n) std::memset(dst, 0, n * sizeof(u16));
+}
+
+inline void fill_s32(s32* dst, usize n, s32 v) {
+#if STV_HAS_SSE2
+    const __m128i vv = _mm_set1_epi32(v);
+    usize i = 0;
+    for (; i + 8 <= n; i += 8) {
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), vv);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i + 4), vv);
+    }
+    for (; i + 4 <= n; i += 4)
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), vv);
+    for (; i < n; ++i) dst[i] = v;
+#else
+    std::fill_n(dst, n, v);
+#endif
+}
+
+#if STV_HAS_SSE2
+inline __m128i sse2_display_pen(__m128i v) {
+    const __m128i hi = _mm_srli_epi16(_mm_and_si128(v, _mm_set1_epi16(short(0xc000u))), 8);
+    const __m128i lo = _mm_and_si128(v, _mm_set1_epi16(0x0f3f));
+    return _mm_or_si128(hi, lo);
+}
+#endif
 
 }
+static_assert(L8_GAME_STATE == 0x010865a0u && L8_BACKGROUND_MODULES == 0x010dd4e0u);
+
+void Machine::refresh_scene_cache() {
+    const u16 state = game_scene_state(*this);
+    const u32 bg = scene_background(*this);
+    const bool not_fixed = !fixed_page_background(bg);
+    const bool live = (state == 0x10u || state == 0x18u || state == 0x50u) && not_fixed;
+    const bool combat = (state == 0x10u) && not_fixed;
+    u8 flags = 0;
+    if (live) flags |= kSceneLive;
+    if (combat) flags |= kSceneCombat;
+    if (enhanced && live) flags |= kSceneEnhanced;
+    if (enhanced && combat) flags |= kSceneEnhancedCombat;
+    if (crowd && enhanced && live) flags |= kSceneCrowd;
+    scene_flags = flags;
+}
+
 void Machine::enable_sprite_coverage() {
     if(!retail_shadow_pixels && !gfx.empty())
         retail_shadow_pixels=std::make_shared<const std::vector<u8>>(sprite_shadows::build(prog,gfx));
-    sprite_coverage.assign(vram.size(),0);
-    muzzle_markers.clear();visible_muzzles.clear();vanish_fx.clear();vanish_now.clear();display_queue_torso.assign(display_records,{});
-    display_queue_coverage.assign(display_records,0);
-    display_queue_blast.assign(display_records,0);
-    display_queue_depth.assign(display_records,kDepthBackground);
+    sprite_coverage.resize(vram.size());
+    std::memset(sprite_coverage.data(), 0, sprite_coverage.size());
+    muzzle_markers.clear();visible_muzzles.clear();vanish_fx.clear();vanish_now.clear();vanish_row_mask.fill(0);
+    display_queue_torso.assign(display_records,{});
+    display_queue_coverage.resize(display_records);
+    std::memset(display_queue_coverage.data(), 0, display_queue_coverage.size());
+    display_queue_blast.resize(display_records);
+    std::memset(display_queue_blast.data(), 0, display_queue_blast.size());
+    display_queue_depth.resize(display_records);
+    fill_s32(display_queue_depth.data(), display_queue_depth.size(), kDepthBackground);
     presentation_frame=frame;
-    shadow_underlay.assign(vram.size(),0);
+    shadow_underlay.resize(vram.size());
+    zero_u16(shadow_underlay.data(), shadow_underlay.size());
     presentation_without_blobs=frame;
-    vram_tag.assign(vram.size(),0);
+    vram_tag.resize(vram.size());
+    zero_u16(vram_tag.data(), vram_tag.size());
     vram_back=vram;
-    vram_depth.assign(vram.size(),kDepthBackground);
-    presentation_tag.assign(frame.size(),0);
+    vram_depth.resize(vram.size());
+    fill_s32(vram_depth.data(), vram_depth.size(), kDepthBackground);
+    presentation_tag.resize(frame.size());
+    zero_u16(presentation_tag.data(), presentation_tag.size());
     presentation_back=frame;
-    presentation_depth.assign(frame.size(),kDepthBackground);
+    presentation_depth.resize(frame.size());
+    fill_s32(presentation_depth.data(), presentation_depth.size(), kDepthBackground);
     clear_motion_layer();
+    rebuild_ram_watch();
 }
 
 void Machine::clear_motion_layer() {
@@ -533,7 +603,7 @@ void Machine::fire_timer(u64 t) {
 // (execute_run) then performs the slice-start interrupt check.
 void Machine::fire_timers_through(u64 ps) {
     for (;;) {
-        const u64 t = std::min({scan_next_ps, dma_done_ps, vblank_next_ps, vblank_end_ps});
+        const u64 t = next_timer_ps();
         if (t > ps) break;
         fire_timer(t);
     }
@@ -554,7 +624,7 @@ u32 Machine::boundary(u32 next) {
     }
     check_requested = false;
     for (;;) {
-        const u64 t = std::min({scan_next_ps, dma_done_ps, vblank_next_ps, vblank_end_ps});
+        const u64 t = next_timer_ps();
         if (t / PS_PER_CYCLE > c.cyc) break;
         fire_timer(t);
     }
@@ -645,8 +715,8 @@ void Machine::render_line(int scanline) {
     if (!enabled) {
         if (scanline == VIS_MINY) { scanned_page_camera = {}; scanned_vram_page = -1; }
         if (skip_pixels) return;
-        std::fill(dest, dest + vram_w, 0);
-        if(write_shown){std::fill_n(shown,vram_w,0);std::fill_n(clean,vram_w,0);std::fill_n(tagged,vram_w,0);std::fill_n(behind,vram_w,0);if(depth_out)std::fill_n(depth_out,vram_w,kDepthBackground);}
+        zero_u16(dest, vram_w);
+        if(write_shown){zero_u16(shown,vram_w);zero_u16(clean,vram_w);zero_u16(tagged,vram_w);zero_u16(behind,vram_w);if(depth_out)fill_s32(depth_out,vram_w,kDepthBackground);}
         return;
     }
     u16 dpyadr = io[DPYADR];
@@ -685,15 +755,16 @@ void Machine::render_line(int scanline) {
     const int last = std::clamp(hsblnk, first, int(vram_w));
     const bool write_frame = write_shown || !skip_frame_pixels;
     if (write_frame) {
-        std::fill(dest, dest + first, u16(0));
-        std::fill(dest + last, dest + vram_w, u16(0));
+        zero_u16(dest, usize(first));
+        zero_u16(dest + last, vram_w - usize(last));
     }
     if(write_shown){
-        std::fill(shown, shown + first, u16(0)); std::fill(shown + last, shown + vram_w, u16(0));
-        std::fill(clean, clean + first, u16(0)); std::fill(clean + last, clean + vram_w, u16(0));
-        std::fill(tagged, tagged + first, u16(0)); std::fill(tagged + last, tagged + vram_w, u16(0));
-        std::fill(behind, behind + first, u16(0)); std::fill(behind + last, behind + vram_w, u16(0));
-        if(depth_out){ std::fill(depth_out, depth_out + first, kDepthBackground); std::fill(depth_out + last, depth_out + vram_w, kDepthBackground); }
+        const usize tail = vram_w - usize(last);
+        zero_u16(shown, usize(first)); zero_u16(shown + last, tail);
+        zero_u16(clean, usize(first)); zero_u16(clean + last, tail);
+        zero_u16(tagged, usize(first)); zero_u16(tagged + last, tail);
+        zero_u16(behind, usize(first)); zero_u16(behind + last, tail);
+        if(depth_out){ fill_s32(depth_out, usize(first), kDepthBackground); fill_s32(depth_out + last, tail, kDepthBackground); }
     }
     const usize row_base=usize(rowaddr&511)*vram_w;
     // The displayed columns as wrap-free runs: `column` advances by one per pixel and wraps at
@@ -717,6 +788,18 @@ void Machine::render_line(int scanline) {
     const auto note_tags=[&](const u16* tags, usize n, u16 strip){
         u16 last_tag=0;
         usize i=0;
+#if STV_HAS_SSE2
+        const __m128i kZero = _mm_setzero_si128();
+        while(i+8<=n){
+            const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(tags+i));
+            if(_mm_movemask_epi8(_mm_cmpeq_epi8(v, kZero)) == 0xffff){ i+=8; continue; }
+            for(usize k=0;k<8;++k){
+                const u16 tag=u16(tags[i+k] & ~strip);
+                if(tag && tag!=last_tag){ last_tag=tag; scanned[tag-1]=history[tag-1][0].frame; }
+            }
+            i+=8;
+        }
+#endif
         while(i<n){
             if(i+4<=n){
                 u64 four; std::memcpy(&four,tags+i,sizeof four);
@@ -740,32 +823,76 @@ void Machine::render_line(int scanline) {
             u16* STV_RESTRICT const cl=clean+x;
             u16* STV_RESTRICT const tg=tagged+x;
             u16* STV_RESTRICT const bh=behind+x;
-            for(usize i=0;i<n;++i){
+            u16 any=0;
+            usize i=0;
+#if STV_HAS_SSE2
+            static_assert(has_shadow_underlay == 0x8000u);
+            const __m128i kZero = _mm_setzero_si128();
+            const __m128i kPenHi = _mm_set1_epi16(short(0xc000u));
+            const __m128i kPenLo = _mm_set1_epi16(0x0f3f);
+            const __m128i kNotUnder = _mm_set1_epi16(short(~has_shadow_underlay));
+            const __m128i kNotBlast = _mm_set1_epi16(short(~blast_tag_bit));
+            __m128i v_any = _mm_setzero_si128();
+            for(; i + 8 <= n; i += 8){
+                const __m128i v_in = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in + i));
+                const __m128i v_pen = _mm_or_si128(_mm_srli_epi16(_mm_and_si128(v_in, kPenHi), 8),
+                                                   _mm_and_si128(v_in, kPenLo));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), v_pen);
+
+                const __m128i v_cov8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(cov + i));
+                const __m128i v_cov16 = _mm_unpacklo_epi8(v_cov8, kZero);
+                const __m128i v_show = _mm_or_si128(v_pen, _mm_slli_epi16(v_cov16, 12));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(show + i), v_show);
+
+                const __m128i v_u = _mm_loadu_si128(reinterpret_cast<const __m128i*>(under + i));
+                const __m128i v_has_u = _mm_srai_epi16(v_u, 15);
+                const __m128i v_u_clean = _mm_and_si128(v_u, kNotUnder);
+                const __m128i v_cl = _mm_or_si128(_mm_and_si128(v_has_u, v_u_clean),
+                                                  _mm_andnot_si128(v_has_u, v_show));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(cl + i), v_cl);
+
+                const __m128i v_raw = _mm_loadu_si128(reinterpret_cast<const __m128i*>(tag_in + i));
+                v_any = _mm_or_si128(v_any, v_raw);
+                const __m128i v_tag = _mm_and_si128(v_raw, kNotBlast);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(tg + i), v_tag);
+
+                const __m128i v_is_zero = _mm_cmpeq_epi16(v_tag, kZero);
+                const __m128i v_back = _mm_loadu_si128(reinterpret_cast<const __m128i*>(back_in + i));
+                const __m128i v_bpen = _mm_or_si128(_mm_srli_epi16(_mm_and_si128(v_back, kPenHi), 8),
+                                                    _mm_and_si128(v_back, kPenLo));
+                const __m128i v_bh = _mm_or_si128(_mm_and_si128(v_is_zero, v_show),
+                                                  _mm_andnot_si128(v_is_zero, v_bpen));
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(bh + i), v_bh);
+            }
+            {
+                __m128i t = _mm_or_si128(v_any, _mm_srli_si128(v_any, 8));
+                t = _mm_or_si128(t, _mm_srli_si128(t, 4));
+                t = _mm_or_si128(t, _mm_srli_si128(t, 2));
+                any = u16(_mm_cvtsi128_si32(t));
+            }
+#endif
+            for(;i<n;++i){
                 const u16 pen=display_pen(in[i]);
                 out[i]=pen;
-                show[i]=u16(pen | (u16(cov[i])<<12));
-            }
-            for(usize i=0;i<n;++i){
+                const u16 sh=u16(pen | (u16(cov[i])<<12));
+                show[i]=sh;
                 const u16 u=under[i];
-                cl[i]=(u&has_shadow_underlay) ? u16(u&~has_shadow_underlay) : show[i];
-            }
-            u16 any=0;
-            for(usize i=0;i<n;++i){
+                cl[i]=(u&has_shadow_underlay) ? u16(u&~has_shadow_underlay) : sh;
                 const u16 raw_tag=tag_in[i];
                 any=u16(any|raw_tag);
                 const u16 tag=u16(raw_tag & ~blast_tag_bit);
                 tg[i]=tag;
                 // Background art keeps its own coverage; under a world sprite it is floor.
-                bh[i]=tag ? display_pen(back_in[i]) : show[i];
+                bh[i]=tag ? display_pen(back_in[i]) : sh;
             }
             if(depth_out) std::memcpy(depth_out+x, vram_depth.data()+row_base+column, n*sizeof(s32));
             if(hide_blasts && (any & blast_tag_bit)){
                 // Stock explosion disc: present the floor captured beneath it.
-                for(usize i=0;i<n;++i){
-                    if(!(tag_in[i] & blast_tag_bit))continue;
-                    const u16 floor=display_pen(back_in[i]);
-                    show[i]=cl[i]=bh[i]=floor; tg[i]=0;
-                    if(depth_out)depth_out[x+i]=kDepthBackground;
+                for(usize j=0;j<n;++j){
+                    if(!(tag_in[j] & blast_tag_bit))continue;
+                    const u16 floor=display_pen(back_in[j]);
+                    show[j]=cl[j]=bh[j]=floor; tg[j]=0;
+                    if(depth_out)depth_out[x+j]=kDepthBackground;
                 }
             }
             if(any) note_tags(tg, n, 0);
@@ -777,7 +904,13 @@ void Machine::render_line(int scanline) {
             if (write_frame) {
                 const u16* STV_RESTRICT const in=src+column;
                 u16* STV_RESTRICT const out=dest+x;
-                for(usize i=0;i<n;++i) out[i]=display_pen(in[i]);
+                usize i=0;
+#if STV_HAS_SSE2
+                for(;i+8<=n;i+=8)
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(out+i),
+                                     sse2_display_pen(_mm_loadu_si128(reinterpret_cast<const __m128i*>(in+i))));
+#endif
+                for(;i<n;++i) out[i]=display_pen(in[i]);
             }
             note_tags(vram_tag.data()+row_base+column, n, blast_tag_bit);
         });
@@ -785,20 +918,29 @@ void Machine::render_line(int scanline) {
         for_runs([&](usize x, usize column, usize n){
             const u16* STV_RESTRICT const in=src+column;
             u16* STV_RESTRICT const out=dest+x;
-            for(usize i=0;i<n;++i) out[i]=display_pen(in[i]);
+            usize i=0;
+#if STV_HAS_SSE2
+            for(;i+8<=n;i+=8)
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(out+i),
+                                 sse2_display_pen(_mm_loadu_si128(reinterpret_cast<const __m128i*>(in+i))));
+#endif
+            for(;i<n;++i) out[i]=display_pen(in[i]);
         });
     }
-    if (write_frame) {
-        for(const auto& p:vanish_now){   // missed-pickup vanish, over the composed line
-            if(p.y!=(rowaddr&511))continue;
-            const int x=heblnk+((int(p.x)-coladdr0)&wmask);
-            if(x<heblnk || x>=hsblnk || x>=int(vram_w))continue;
-            if(write_shown && (shown[x]>>12)==overlay_ink)continue;
-            dest[x]=p.pen;
-            if(write_shown){
-                const u16 pv=u16(p.pen|(u16(world_ink)<<12));
-                shown[x]=clean[x]=behind[x]=pv;
-                tagged[x]=static_foreground_tag;
+    if (write_frame && !vanish_now.empty()) {
+        const int vy = rowaddr & 511;
+        if ((vanish_row_mask[usize(vy >> 6)] >> (vy & 63)) & 1ull) {
+            for(const auto& p:vanish_now){   // missed-pickup vanish, over the composed line
+                if(p.y!=vy)continue;
+                const int x=heblnk+((int(p.x)-coladdr0)&wmask);
+                if(x<heblnk || x>=hsblnk || x>=int(vram_w))continue;
+                if(write_shown && (shown[x]>>12)==overlay_ink)continue;
+                dest[x]=p.pen;
+                if(write_shown){
+                    const u16 pv=u16(p.pen|(u16(world_ink)<<12));
+                    shown[x]=clean[x]=behind[x]=pv;
+                    tagged[x]=static_foreground_tag;
+                }
             }
         }
     }
@@ -822,12 +964,17 @@ void Machine::render_line(int scanline) {
 // a gold twinkle ring.
 void Machine::vanish_build_frame() {
     vanish_now.clear();
+    vanish_row_mask.fill(0);
     std::erase_if(vanish_fx,[&](const VanishFx& fx){ return frame_number<fx.start || frame_number-fx.start>=kVanishFrames; });
     static constexpr int dir16x[16]={0,38,71,92,100,92,71,38,0,-38,-71,-92,-100,-92,-71,-38};
     static constexpr int dir16y[16]={-100,-92,-71,-38,0,38,71,92,100,92,71,38,0,-38,-71,-92};
     for(const auto& fx:vanish_fx){
         const int a=int(frame_number-fx.start);
-        const auto put=[&](int x,int y,u16 pen){ vanish_now.push_back({s16((fx.page_x+x)&0x7fff),s16((fx.page_y+y)&511),pen}); };
+        const auto put=[&](int x,int y,u16 pen){
+            const int py=(fx.page_y+y)&511;
+            vanish_now.push_back({s16((fx.page_x+x)&0x7fff),s16(py),pen});
+            vanish_row_mask[usize(py>>6)]|=(1ull<<(py&63));
+        };
         constexpr int c=9, n=19;
         if(a<6){
             const int s=6-a;   // 6..1 sixths of the full height
@@ -890,11 +1037,11 @@ void Machine::vanish_build_frame() {
 
 void Machine::autoerase_line(int scanline) {
     if (autoerase_enable && scanline >= 0 && scanline < 510) {
-        if(!sprite_coverage.empty()){
-            std::fill_n(sprite_coverage.data()+usize(scanline)*vram_w,vram_w,0);
-            std::fill_n(shadow_underlay.data()+usize(scanline)*vram_w,vram_w,0);
-            std::fill_n(vram_tag.data()+usize(scanline)*vram_w,vram_w,u16(0));
-            if(!vram_depth.empty())std::fill_n(vram_depth.data()+usize(scanline)*vram_w,vram_w,kDepthBackground);
+        if(!skip_pixels && !sprite_coverage.empty()){
+            std::memset(sprite_coverage.data()+usize(scanline)*vram_w,0,vram_w);
+            zero_u16(shadow_underlay.data()+usize(scanline)*vram_w,vram_w);
+            zero_u16(vram_tag.data()+usize(scanline)*vram_w,vram_w);
+            if(!vram_depth.empty())fill_s32(vram_depth.data()+usize(scanline)*vram_w,vram_w,kDepthBackground);
         }
         const u16* src = &vram[usize(vram_w) * usize(510 + (scanline & 1))];
         u16* dest = &vram[usize(vram_w) * usize(scanline)];
@@ -909,7 +1056,7 @@ void Machine::autoerase_line(int scanline) {
         } else {
             std::copy_n(src, vram_w, dest);
         }
-        if(!vram_back.empty())std::copy_n(dest, vram_w, vram_back.data()+usize(scanline)*vram_w);
+        if(!skip_pixels && !vram_back.empty())std::copy_n(dest, vram_w, vram_back.data()+usize(scanline)*vram_w);
     }
 }
 
@@ -1053,7 +1200,8 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
             }
         }
     }
-    const auto* atlas=sprite_coverage.empty()?nullptr:retail_shadow_pixels.get();
+    const bool track_pres = !skip_pixels;
+    const auto* atlas=(track_pres && !sprite_coverage.empty())?retail_shadow_pixels.get():nullptr;
     // Hot loop: MSVC has no type-based alias analysis, so every pixel store
     // would reload these members and vector pointers. None of them changes
     // during a draw (variant_pen only touches its own cache): keep them local.
@@ -1067,14 +1215,15 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
     const usize gfx_size=source->size();
     const usize vw=vram_w;
     u16* const vram_px=vram.data();
-    u8* const cov_px=sprite_coverage.empty() ? nullptr : sprite_coverage.data();
+    u8* const cov_px=(track_pres && !sprite_coverage.empty()) ? sprite_coverage.data() : nullptr;
     u16* const under_px=cov_px ? shadow_underlay.data() : nullptr;
-    u16* const tag_px=vram_tag.empty() ? nullptr : vram_tag.data();
+    u16* const tag_px=(track_pres && !vram_tag.empty()) ? vram_tag.data() : nullptr;
     u16* const back_px=tag_px ? vram_back.data() : nullptr;
-    s32* const depth_px=vram_depth.empty() ? nullptr : vram_depth.data();
+    s32* const depth_px=(track_pres && !vram_depth.empty()) ? vram_depth.data() : nullptr;
     const u32 tint=dma_tint;
     const u16 object_tag=dma_object_tag;
     const s32 object_depth=dma_object_depth;
+    const u16 solid_color=(tint && (command==0x08 || command==0x0a || command>=0x0c)) ? variant_pen(color,tint) : color;
     // 16:9: an enemy (OID class 0x8000) queuing in a side gate is cut at the floor's side edge, so it
     // comes out from behind the wall instead of being drawn over the wall art.
     // ADDBLOCK stores a BAKBITS pointer in OPLINK and leaves the previous occupant's OID intact;
@@ -1195,7 +1344,27 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
                     const u8* const src_row = gfx_px + o;
                     if (dx == 1 && xpos >= 0 && xpos + width <= txmask + 1) {
                         u16* const d = dest + xpos;
-                        for (int x = 0; x < width; ++x)
+                        int x = 0;
+#if STV_HAS_SSE2
+                        const __m128i v_zero = _mm_setzero_si128();
+                        const __m128i v_pal = _mm_set1_epi16(short(pal));
+                        for (; x + 8 <= width; x += 8) {
+                            const __m128i p8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src_row + x));
+                            const __m128i v_z8 = _mm_cmpeq_epi8(p8, v_zero);
+                            const int zmask = _mm_movemask_epi8(v_z8) & 0xff;
+                            if (zmask == 0xff) continue;
+                            const __m128i v_w = _mm_or_si128(v_pal, _mm_unpacklo_epi8(p8, v_zero));
+                            if (zmask == 0) {
+                                _mm_storeu_si128(reinterpret_cast<__m128i*>(d + x), v_w);
+                            } else {
+                                const __m128i v_z16 = _mm_unpacklo_epi8(v_z8, v_z8);
+                                const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + x));
+                                _mm_storeu_si128(reinterpret_cast<__m128i*>(d + x),
+                                                 _mm_or_si128(_mm_and_si128(old, v_z16), _mm_andnot_si128(v_z16, v_w)));
+                            }
+                        }
+#endif
+                        for (; x < width; ++x)
                             if (const u8 p = src_row[x]) d[x] = u16(pal | p);
                     } else {
                         for (int x = 0; x < width; ++x, tx += dx)
@@ -1220,7 +1389,123 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
                     const u8* STV_RESTRICT const src_row = gfx_px + o;
                     const u8* const shadow_row = atlas_px && u64(o) + u64(width) <= atlas_size ? atlas_px + o : nullptr;
                     const bool hide_blasts = hide_stock_blasts;
-                    for (int i = i0; i < i1; ++i) {
+                    int i = i0;
+#if STV_HAS_SSE2
+                    if (cov_px && tag_px && depth_px && (!atlas_px || shadow_row != nullptr || o >= atlas_size)) {
+                        const __m128i v_zero = _mm_setzero_si128();
+                        const __m128i v_pal = _mm_set1_epi16(short(pal));
+                        const __m128i v_fg = _mm_set1_epi8(char(foreground));
+                        const __m128i v_tag = _mm_set1_epi16(short(object_tag));
+                        const __m128i v_depth = _mm_set1_epi32(object_depth);
+                        const __m128i v_sh = _mm_set1_epi8(char(sprite_shadows::Shadow));
+                        for (; i + 8 <= i1; i += 8) {
+                            const __m128i p8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src_row + i));
+                            const __m128i v_z8_raw = _mm_cmpeq_epi8(p8, v_zero);
+                            const int zmask = _mm_movemask_epi8(v_z8_raw) & 0xff;
+                            if (zmask == 0xff) continue;
+                            int smask = 0;
+                            if (shadow_row) {
+                                const __m128i s8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(shadow_row + i));
+                                smask = (_mm_movemask_epi8(_mm_cmpeq_epi8(s8, v_sh)) & 0xff) & ~zmask;
+                            }
+                            if (smask == 0) {
+                                const int x_lo = dx > 0 ? (xpos + i) : (xpos - i - 7);
+                                const usize cell_lo = row + usize(x_lo);
+                                __m128i v_w;
+                                if (!tint) {
+                                    v_w = _mm_or_si128(v_pal, _mm_unpacklo_epi8(p8, v_zero));
+                                } else {
+                                    alignas(16) u16 tw[8];
+                                    for (int k = 0; k < 8; ++k) {
+                                        const u8 p = src_row[i + k];
+                                        if (p) {
+                                            if (!tint_seen[p]) { tint_seen[p] = 1; tint_pen[p] = variant_pen(u16(pal | p), tint); }
+                                            tw[k] = tint_pen[p];
+                                        } else {
+                                            tw[k] = 0;
+                                        }
+                                    }
+                                    v_w = _mm_load_si128(reinterpret_cast<const __m128i*>(tw));
+                                }
+                                if (dx < 0) {
+                                    v_w = _mm_shufflelo_epi16(v_w, _MM_SHUFFLE(0, 1, 2, 3));
+                                    v_w = _mm_shufflehi_epi16(v_w, _MM_SHUFFLE(0, 1, 2, 3));
+                                    v_w = _mm_shuffle_epi32(v_w, _MM_SHUFFLE(1, 0, 3, 2));
+                                }
+                                if (zmask == 0) {
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(dest + x_lo), v_w);
+                                    _mm_storel_epi64(reinterpret_cast<__m128i*>(cov_px + cell_lo), v_fg);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(under_px + cell_lo), v_zero);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_px + cell_lo), v_tag);
+                                    if (!object_tag) _mm_storeu_si128(reinterpret_cast<__m128i*>(back_px + cell_lo), v_w);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo), v_depth);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo + 4), v_depth);
+                                } else {
+                                    __m128i v_z16 = _mm_unpacklo_epi8(v_z8_raw, v_z8_raw);
+                                    __m128i v_z8 = v_z8_raw;
+                                    if (dx < 0) {
+                                        v_z16 = _mm_shufflelo_epi16(v_z16, _MM_SHUFFLE(0, 1, 2, 3));
+                                        v_z16 = _mm_shufflehi_epi16(v_z16, _MM_SHUFFLE(0, 1, 2, 3));
+                                        v_z16 = _mm_shuffle_epi32(v_z16, _MM_SHUFFLE(1, 0, 3, 2));
+                                        v_z8 = _mm_packs_epi16(v_z16, v_zero);
+                                    }
+                                    auto blend16 = [&](u16* ptr, __m128i val) {
+                                        const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(ptr),
+                                                         _mm_or_si128(_mm_and_si128(old, v_z16), _mm_andnot_si128(v_z16, val)));
+                                    };
+                                    blend16(dest + x_lo, v_w);
+                                    {
+                                        const __m128i old_c = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(cov_px + cell_lo));
+                                        _mm_storel_epi64(reinterpret_cast<__m128i*>(cov_px + cell_lo),
+                                                         _mm_or_si128(_mm_and_si128(old_c, v_z8), _mm_andnot_si128(v_z8, v_fg)));
+                                    }
+                                    {
+                                        const __m128i old_u = _mm_loadu_si128(reinterpret_cast<const __m128i*>(under_px + cell_lo));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(under_px + cell_lo), _mm_and_si128(old_u, v_z16));
+                                    }
+                                    blend16(tag_px + cell_lo, v_tag);
+                                    if (!object_tag) blend16(back_px + cell_lo, v_w);
+                                    {
+                                        const __m128i v_z32_lo = _mm_unpacklo_epi16(v_z16, v_z16);
+                                        const __m128i v_z32_hi = _mm_unpackhi_epi16(v_z16, v_z16);
+                                        const __m128i old_d0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(depth_px + cell_lo));
+                                        const __m128i old_d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(depth_px + cell_lo + 4));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo),
+                                                         _mm_or_si128(_mm_and_si128(old_d0, v_z32_lo), _mm_andnot_si128(v_z32_lo, v_depth)));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo + 4),
+                                                         _mm_or_si128(_mm_and_si128(old_d1, v_z32_hi), _mm_andnot_si128(v_z32_hi, v_depth)));
+                                    }
+                                }
+                                continue;
+                            }
+                            for (int k = i; k < i + 8; ++k) {
+                                const u8 p = src_row[k];
+                                if (!p) continue;
+                                const int x = xpos + k * dx;
+                                const usize cell = row + usize(x);
+                                u16 w = u16(pal | p);
+                                if (tint) {
+                                    if (!tint_seen[p]) { tint_seen[p] = 1; tint_pen[p] = variant_pen(w, tint); }
+                                    w = tint_pen[p];
+                                }
+                                const bool blob = shadow_row[k] == sprite_shadows::Shadow;
+                                u16& under = under_px[cell];
+                                if (!blob) under = 0;
+                                else if (!under) {
+                                    const bool over_hidden_blast = hide_blasts && (tag_px[cell] & blast_tag_bit);
+                                    under = has_shadow_underlay | (over_hidden_blast ? display_pen(back_px[cell]) : u16(display_pen(dest[x]) | (u16(cov_px[cell]) << 12)));
+                                }
+                                cov_px[cell] = foreground;
+                                dest[x] = w;
+                                tag_px[cell] = object_tag;
+                                if (!object_tag) back_px[cell] = w;
+                                if (!blob) depth_px[cell] = object_depth;
+                            }
+                        }
+                    }
+#endif
+                    for (; i < i1; ++i) {
                         const u8 p = src_row[i];
                         if (!p) continue;
                         const int x = xpos + i * dx;
@@ -1260,9 +1545,198 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
         case 0x03: for (int x = 0; x < width; ++x, tx += dx,++o) put(u16(pal | px(o)),shadow_pixel(o)); break;
         case 0x04: case 0x05: for (int x = 0; x < width; ++x, tx += dx) if (px(o++) == 0) put(color); break;
         case 0x06: case 0x07: for (int x = 0; x < width; ++x, tx += dx,++o) { u8 p = px(o); put(p == 0 ? color : u16(pal | p),shadow_pixel(o)); } break;
-        case 0x08: case 0x0a: for (int x = 0; x < width; ++x, tx += dx,++o) { u8 p=px(o); if(p)put(color,shadow_pixel(o)); } break;
+        case 0x08: case 0x0a:
+            if (width > 0) {
+                const int lo = dx > 0 ? xpos : xpos - (width - 1);
+                if (lo >= 0 && lo + width - 1 <= txmask && u64(o) + u64(width) <= gfx_size) {
+                    int i0 = 0, i1 = width;
+                    if (dx > 0) { i0 = std::max(0, clip_x0 - xpos); i1 = std::min(width, clip_x1 - xpos + 1); }
+                    else { i0 = std::max(0, xpos - clip_x1); i1 = std::min(width, xpos - clip_x0 + 1); }
+                    const u8* STV_RESTRICT const src_row = gfx_px + o;
+                    const u8* const shadow_row = atlas_px && u64(o) + u64(width) <= atlas_size ? atlas_px + o : nullptr;
+                    const bool hide_blasts = hide_stock_blasts;
+                    int i = i0;
+#if STV_HAS_SSE2
+                    if (!cov_px && !tag_px && !depth_px) {
+                        const __m128i v_zero = _mm_setzero_si128();
+                        const __m128i v_w = _mm_set1_epi16(short(solid_color));
+                        for (; i + 8 <= i1; i += 8) {
+                            const __m128i p8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src_row + i));
+                            const __m128i v_z8_raw = _mm_cmpeq_epi8(p8, v_zero);
+                            const int zmask = _mm_movemask_epi8(v_z8_raw) & 0xff;
+                            if (zmask == 0xff) continue;
+                            const int x_lo = dx > 0 ? (xpos + i) : (xpos - i - 7);
+                            if (zmask == 0) {
+                                _mm_storeu_si128(reinterpret_cast<__m128i*>(dest + x_lo), v_w);
+                            } else {
+                                __m128i v_z16 = _mm_unpacklo_epi8(v_z8_raw, v_z8_raw);
+                                if (dx < 0) {
+                                    v_z16 = _mm_shufflelo_epi16(v_z16, _MM_SHUFFLE(0, 1, 2, 3));
+                                    v_z16 = _mm_shufflehi_epi16(v_z16, _MM_SHUFFLE(0, 1, 2, 3));
+                                    v_z16 = _mm_shuffle_epi32(v_z16, _MM_SHUFFLE(1, 0, 3, 2));
+                                }
+                                const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dest + x_lo));
+                                _mm_storeu_si128(reinterpret_cast<__m128i*>(dest + x_lo),
+                                                 _mm_or_si128(_mm_and_si128(old, v_z16), _mm_andnot_si128(v_z16, v_w)));
+                            }
+                        }
+                    } else if (cov_px && tag_px && depth_px && (!atlas_px || shadow_row != nullptr || o >= atlas_size)) {
+                        const __m128i v_zero = _mm_setzero_si128();
+                        const __m128i v_w = _mm_set1_epi16(short(solid_color));
+                        const __m128i v_fg = _mm_set1_epi8(char(foreground));
+                        const __m128i v_tag = _mm_set1_epi16(short(object_tag));
+                        const __m128i v_depth = _mm_set1_epi32(object_depth);
+                        const __m128i v_sh = _mm_set1_epi8(char(sprite_shadows::Shadow));
+                        for (; i + 8 <= i1; i += 8) {
+                            const __m128i p8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src_row + i));
+                            const __m128i v_z8_raw = _mm_cmpeq_epi8(p8, v_zero);
+                            const int zmask = _mm_movemask_epi8(v_z8_raw) & 0xff;
+                            if (zmask == 0xff) continue;
+                            int smask = 0;
+                            if (shadow_row) {
+                                const __m128i s8 = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(shadow_row + i));
+                                smask = (_mm_movemask_epi8(_mm_cmpeq_epi8(s8, v_sh)) & 0xff) & ~zmask;
+                            }
+                            if (smask == 0) {
+                                const int x_lo = dx > 0 ? (xpos + i) : (xpos - i - 7);
+                                const usize cell_lo = row + usize(x_lo);
+                                if (zmask == 0) {
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(dest + x_lo), v_w);
+                                    _mm_storel_epi64(reinterpret_cast<__m128i*>(cov_px + cell_lo), v_fg);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(under_px + cell_lo), v_zero);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_px + cell_lo), v_tag);
+                                    if (!object_tag) _mm_storeu_si128(reinterpret_cast<__m128i*>(back_px + cell_lo), v_w);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo), v_depth);
+                                    _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo + 4), v_depth);
+                                } else {
+                                    __m128i v_z16 = _mm_unpacklo_epi8(v_z8_raw, v_z8_raw);
+                                    __m128i v_z8 = v_z8_raw;
+                                    if (dx < 0) {
+                                        v_z16 = _mm_shufflelo_epi16(v_z16, _MM_SHUFFLE(0, 1, 2, 3));
+                                        v_z16 = _mm_shufflehi_epi16(v_z16, _MM_SHUFFLE(0, 1, 2, 3));
+                                        v_z16 = _mm_shuffle_epi32(v_z16, _MM_SHUFFLE(1, 0, 3, 2));
+                                        v_z8 = _mm_packs_epi16(v_z16, v_zero);
+                                    }
+                                    auto blend16 = [&](u16* ptr, __m128i val) {
+                                        const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ptr));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(ptr),
+                                                         _mm_or_si128(_mm_and_si128(old, v_z16), _mm_andnot_si128(v_z16, val)));
+                                    };
+                                    blend16(dest + x_lo, v_w);
+                                    {
+                                        const __m128i old_c = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(cov_px + cell_lo));
+                                        _mm_storel_epi64(reinterpret_cast<__m128i*>(cov_px + cell_lo),
+                                                         _mm_or_si128(_mm_and_si128(old_c, v_z8), _mm_andnot_si128(v_z8, v_fg)));
+                                    }
+                                    {
+                                        const __m128i old_u = _mm_loadu_si128(reinterpret_cast<const __m128i*>(under_px + cell_lo));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(under_px + cell_lo), _mm_and_si128(old_u, v_z16));
+                                    }
+                                    blend16(tag_px + cell_lo, v_tag);
+                                    if (!object_tag) blend16(back_px + cell_lo, v_w);
+                                    {
+                                        const __m128i v_z32_lo = _mm_unpacklo_epi16(v_z16, v_z16);
+                                        const __m128i v_z32_hi = _mm_unpackhi_epi16(v_z16, v_z16);
+                                        const __m128i old_d0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(depth_px + cell_lo));
+                                        const __m128i old_d1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(depth_px + cell_lo + 4));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo),
+                                                         _mm_or_si128(_mm_and_si128(old_d0, v_z32_lo), _mm_andnot_si128(v_z32_lo, v_depth)));
+                                        _mm_storeu_si128(reinterpret_cast<__m128i*>(depth_px + cell_lo + 4),
+                                                         _mm_or_si128(_mm_and_si128(old_d1, v_z32_hi), _mm_andnot_si128(v_z32_hi, v_depth)));
+                                    }
+                                }
+                                continue;
+                            }
+                            for (int k = i; k < i + 8; ++k) {
+                                if (!src_row[k]) continue;
+                                const int x = xpos + k * dx;
+                                const usize cell = row + usize(x);
+                                const bool blob = shadow_row[k] == sprite_shadows::Shadow;
+                                u16& under = under_px[cell];
+                                if (!blob) under = 0;
+                                else if (!under) {
+                                    const bool over_hidden_blast = hide_blasts && (tag_px[cell] & blast_tag_bit);
+                                    under = has_shadow_underlay | (over_hidden_blast ? display_pen(back_px[cell]) : u16(display_pen(dest[x]) | (u16(cov_px[cell]) << 12)));
+                                }
+                                cov_px[cell] = foreground;
+                                dest[x] = solid_color;
+                                tag_px[cell] = object_tag;
+                                if (!object_tag) back_px[cell] = solid_color;
+                                if (!blob) depth_px[cell] = object_depth;
+                            }
+                        }
+                    }
+#endif
+                    for (; i < i1; ++i) {
+                        if (!src_row[i]) continue;
+                        const int x = xpos + i * dx;
+                        const usize cell = row + usize(x);
+                        const bool blob = shadow_row ? shadow_row[i] == sprite_shadows::Shadow : shadow_pixel(o + u32(i));
+                        if (cov_px) {
+                            u16& under = under_px[cell];
+                            if (!blob) under = 0;
+                            else if (!under) {
+                                const bool over_hidden_blast = hide_blasts && tag_px && (tag_px[cell] & blast_tag_bit);
+                                under = has_shadow_underlay | (over_hidden_blast ? display_pen(back_px[cell]) : u16(display_pen(dest[x]) | (u16(cov_px[cell]) << 12)));
+                            }
+                            cov_px[cell] = foreground;
+                        }
+                        dest[x] = solid_color;
+                        if (tag_px) {
+                            tag_px[cell] = object_tag;
+                            if (!object_tag) back_px[cell] = solid_color;
+                        }
+                        if (depth_px && !blob) depth_px[cell] = object_depth;
+                    }
+                    break;
+                }
+            }
+            for (int x = 0; x < width; ++x, tx += dx, ++o) { u8 p = px(o); if (p) put(solid_color, shadow_pixel(o), true); }
+            break;
         case 0x09: case 0x0b: for (int x = 0; x < width; ++x, tx += dx,++o) { u8 p = px(o); put(p != 0 ? color : u16(pal | p),shadow_pixel(o)); } break;
-        default: for (int x = 0; x < width; ++x, tx += dx) put(color); break;
+        default:
+            if (width > 0) {
+                const int lo = dx > 0 ? xpos : xpos - (width - 1);
+                if (lo >= 0 && lo + width - 1 <= txmask) {
+                    const int x0 = std::max(lo, clip_x0);
+                    const int x1 = std::min(lo + width - 1, clip_x1);
+                    if (x0 <= x1) {
+                        const usize n = usize(x1 - x0 + 1);
+                        const usize cell0 = row + usize(x0);
+#if STV_HAS_SSE2
+                        const __m128i v_w = _mm_set1_epi16(short(solid_color));
+                        usize k = 0;
+                        for (; k + 8 <= n; k += 8) _mm_storeu_si128(reinterpret_cast<__m128i*>(dest + x0 + k), v_w);
+                        for (; k < n; ++k) dest[x0 + k] = solid_color;
+#else
+                        std::fill_n(dest + x0, n, solid_color);
+#endif
+                        if (cov_px) {
+                            std::memset(cov_px + cell0, foreground, n);
+                            zero_u16(under_px + cell0, n);
+                        }
+                        if (tag_px) {
+                            if (!object_tag) {
+                                zero_u16(tag_px + cell0, n);
+                                std::memcpy(back_px + cell0, dest + x0, n * sizeof(u16));
+                            } else {
+#if STV_HAS_SSE2
+                                const __m128i v_tag = _mm_set1_epi16(short(object_tag));
+                                usize k2 = 0;
+                                for (; k2 + 8 <= n; k2 += 8) _mm_storeu_si128(reinterpret_cast<__m128i*>(tag_px + cell0 + k2), v_tag);
+                                for (; k2 < n; ++k2) tag_px[cell0 + k2] = object_tag;
+#else
+                                std::fill_n(tag_px + cell0, n, object_tag);
+#endif
+                            }
+                        }
+                        if (depth_px) fill_s32(depth_px + cell0, n, object_depth);
+                    }
+                    break;
+                }
+            }
+            for (int x = 0; x < width; ++x, tx += dx) put(solid_color, false, true);
+            break;
         }
     }
     if(command==0x02 && dma_emblem && dma_emblem_grade>=1){
@@ -1282,11 +1756,11 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
             const int x=left+mx, yy=ypos+my;
             if(x<0 || x>txmask || yy<0 || yy>0x1ff)return;
             const auto cell=usize(yy)*vram_w+usize(x);
-            if(!sprite_coverage.empty() && sprite_coverage[cell]==overlay_ink)return;
-            if(!sprite_coverage.empty()){ shadow_underlay[cell]=0; sprite_coverage[cell]=foreground; }
+            if(track_pres && !sprite_coverage.empty() && sprite_coverage[cell]==overlay_ink)return;
+            if(track_pres && !sprite_coverage.empty()){ shadow_underlay[cell]=0; sprite_coverage[cell]=foreground; }
             vram[cell]=v;
-            if(!vram_tag.empty()){ vram_tag[cell]=dma_object_tag; if(!dma_object_tag)vram_back[cell]=v; }
-            if(!vram_depth.empty()) vram_depth[cell]=object_depth;
+            if(track_pres && !vram_tag.empty()){ vram_tag[cell]=dma_object_tag; if(!dma_object_tag)vram_back[cell]=v; }
+            if(track_pres && !vram_depth.empty()) vram_depth[cell]=object_depth;
         };
         // Effects frame the 16x16 face of a retail 20x19 icon box, not its drop shadow.
         const int face=emblem_frame_last(width)+1, fx0=dx<0 ? width-face : 0, fx1=fx0+face-1, fy1=face-1;
@@ -1598,7 +2072,10 @@ void Machine::ww_slow(u32 a, u16 v) {
                 if(q_idx<display_queue_depth.size())display_queue_depth[q_idx]=q_depth;
             }
         }
-        dst=v;return;
+        dst=v;
+        if (a == L8_GAME_STATE || a == L8_BACKGROUND_MODULES || a == L8_BACKGROUND_MODULES + 16u)
+            refresh_scene_cache();
+        return;
     }
     if (a < 0x00200000u) {
         const usize off = vidx(usize(a >> 4) * 2);
@@ -1656,12 +2133,12 @@ void Machine::ww_slow(u32 a, u16 v) {
 // Counting enemy processes as well ensures OBJSCRN / death bursts that unlink enemy objects
 // before their processes exit never drop out of crowd timing and starve the 60 Hz dispatch pass.
 void Machine::update_crowd() {
-    if (!enhanced) { crowd = false; return; }
+    if (!enhanced) { crowd = false; refresh_scene_cache(); return; }
     const unsigned threshold = crowd ? 28u : 44u;
     unsigned n = 0;
     for (u32 k = 0; k < object_slots; ++k) {
         const u32 o = object_pool_base + k * object_stride;
-        if ((rw(o + 0xb0) & 0x8000) && (rw(o + 0x150) & 0xe000) == 0x8000 && ++n >= threshold) { crowd = true; return; }
+        if ((rw(o + 0xb0) & 0x8000) && (rw(o + 0x150) & 0xe000) == 0x8000 && ++n >= threshold) { crowd = true; refresh_scene_cache(); return; }
     }
     constexpr u32 kProcBase = 0x01086790u, kProcStride = 0x5a0u, kProcSlots = 240u;
     unsigned pn = 0;
@@ -1669,11 +2146,12 @@ void Machine::update_crowd() {
     for (u32 g = 0; g < kProcSlots && p >= kProcBase && p < kProcBase + kProcSlots * kProcStride && (p - kProcBase) % kProcStride == 0; ++g) {
         const u16 pid = rw(p + 0x20u);
         if (pid == 236u || pid == 276u || pid == 284u || pid == 239u || pid == 246u || pid == 243u || pid == 229u) {
-            if (++pn >= threshold) { crowd = true; return; }
+            if (++pn >= threshold) { crowd = true; refresh_scene_cache(); return; }
         }
         p = u32(rw(p)) | (u32(rw(p + 16u)) << 16);
     }
     crowd = false;
+    refresh_scene_cache();
 }
 
 } // namespace stv::gsp

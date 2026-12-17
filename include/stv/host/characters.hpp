@@ -38,19 +38,39 @@ inline bool has_styles(int c) { return c == 0; }   // outfits recolour the retai
 inline int cycle(int c, int delta) { return ((std::clamp(c, 0, kCount - 1) + (delta < 0 ? kCount - 1 : 1)) % kCount); }
 
 inline std::uint32_t crc32(const std::uint8_t* p, std::size_t n) {
+    static const std::array<std::uint32_t, 256> kTable = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+            t[i] = c;
+        }
+        return t;
+    }();
     std::uint32_t c = 0xffffffffu;
-    for (std::size_t i = 0; i < n; ++i) {
-        c ^= p[i];
-        for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
-    }
+    for (std::size_t i = 0; i < n; ++i)
+        c = kTable[(c ^ p[i]) & 0xffu] ^ (c >> 8);
     return ~c;
 }
 
 // A contestant frame as the L8 ROM stores it: header fields and the gfx byte offset of row 0.
 struct RomFrame { int w = 0, h = 0, ax = 0, ay = 0, stride = 0; std::size_t off = 0; bool ok = false; };
 inline RomFrame rom_frame(const gsp::Machine& m, int f) {
+    if (f < 0 || f >= kPackFrames) return {};
+    struct Cache {
+        std::uint64_t revision = ~0ull;
+        std::size_t size = 0;
+        std::array<RomFrame, kPackFrames> frames{};
+        std::array<std::uint8_t, kPackFrames> valid{};
+    };
+    static Cache cache;
+    if (cache.revision != m.static_revision || cache.size != m.gfx.size()) {
+        cache.revision = m.static_revision;
+        cache.size = m.gfx.size();
+        cache.valid.fill(0);
+    }
+    if (cache.valid[std::size_t(f)]) return cache.frames[std::size_t(f)];
     RomFrame r;
-    if (f < 0 || f >= kPackFrames) return r;
     auto word = [&](std::uint32_t a) -> std::uint32_t {
         const std::uint32_t i = (a - 0xff800000u) >> 4;
         return a >= 0xff800000u && i < m.prog.size() ? m.prog[i] : 0u;
@@ -62,11 +82,15 @@ inline RomFrame rom_frame(const gsp::Machine& m, int f) {
     if (src >= 0x02000000u) src -= 0x02000000u;
     r.off = src >> 3;
     r.stride = (r.w + 3) & ~3;
-    if (r.w != pf.w || r.h != pf.h || r.off + std::size_t(r.stride) * std::size_t(r.h) > m.gfx.size()) return r;
-    std::vector<std::uint8_t> px(std::size_t(r.w) * std::size_t(r.h));
-    for (int y = 0; y < r.h; ++y)
-        std::copy_n(m.gfx.begin() + std::ptrdiff_t(r.off + std::size_t(y) * std::size_t(r.stride)), r.w, px.begin() + std::ptrdiff_t(y * r.w));
-    r.ok = crc32(px.data(), px.size()) == pf.crc;
+    if (r.w == pf.w && r.h == pf.h && r.off + std::size_t(r.stride) * std::size_t(r.h) <= m.gfx.size()) {
+        static std::vector<std::uint8_t> px;
+        px.resize(std::size_t(r.w) * std::size_t(r.h));
+        for (int y = 0; y < r.h; ++y)
+            std::copy_n(m.gfx.begin() + std::ptrdiff_t(r.off + std::size_t(y) * std::size_t(r.stride)), r.w, px.begin() + std::ptrdiff_t(y * r.w));
+        r.ok = crc32(px.data(), px.size()) == pf.crc;
+    }
+    cache.frames[std::size_t(f)] = r;
+    cache.valid[std::size_t(f)] = 1;
     return r;
 }
 

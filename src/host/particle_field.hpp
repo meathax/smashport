@@ -46,9 +46,9 @@ class ParticleField {
     struct Range { unsigned base{},capacity{},cursor{},written{}; };
     std::array<Range,Families> ranges{};
     std::array<Ptr<ID3D11ComputeShader>,Passes> shaders{};
-    Ptr<ID3D11Buffer> constants,bank,commands,counts,readback;
-    Ptr<ID3D11UnorderedAccessView> particles,counterView;
-    Ptr<ID3D11ShaderResourceView> commandView;
+    Ptr<ID3D11Buffer> constants,bank,commands,counts,readback,splatList,splatArgs;
+    Ptr<ID3D11UnorderedAccessView> particles,counterView,splatListUav,splatArgsUav;
+    Ptr<ID3D11ShaderResourceView> commandView,splatListSrv;
     Layer wind,red,wet,cloud,radiance,spray,glint,fragments,detail,mist;
     std::vector<Burst> bursts;
     unsigned groups{},room{},mode{};
@@ -81,13 +81,24 @@ class ParticleField {
             bursts.reserve(maxBursts);
             buffer(device,maxBursts,sizeof(Burst),D3D11_BIND_SHADER_RESOURCE,commands);
             require(device->CreateShaderResourceView(commands.Get(),nullptr,commandView.ReleaseAndGetAddressOf()),"Particle command view");
-            buffer(device,1,sizeof(Params),D3D11_BIND_CONSTANT_BUFFER,constants);
+            D3D11_BUFFER_DESC cb{};
+            cb.ByteWidth=sizeof(Params);cb.Usage=D3D11_USAGE_DYNAMIC;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;cb.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            require(device->CreateBuffer(&cb,nullptr,constants.ReleaseAndGetAddressOf()),"Particle constants");
+            D3D11_BUFFER_DESC ad{};
+            ad.ByteWidth=12;ad.Usage=D3D11_USAGE_DEFAULT;ad.BindFlags=D3D11_BIND_UNORDERED_ACCESS;ad.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+            require(device->CreateBuffer(&ad,nullptr,splatArgs.ReleaseAndGetAddressOf()),"Particle splat indirect args");
+            D3D11_UNORDERED_ACCESS_VIEW_DESC au{};
+            au.Format=DXGI_FORMAT_R32_UINT;au.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;au.Buffer.NumElements=3;
+            require(device->CreateUnorderedAccessView(splatArgs.Get(),&au,splatArgsUav.ReleaseAndGetAddressOf()),"Particle splat args UAV");
         }
         // No CPU mirror or initial upload of the 32 MB pool. First step
         // clears it with a single UAV clear. Allocate only at the chosen tier.
-        particles.Reset();
+        particles.Reset();splatListSrv.Reset();splatListUav.Reset();
         buffer(device,capacity,32,D3D11_BIND_UNORDERED_ACCESS,bank);
         require(device->CreateUnorderedAccessView(bank.Get(),nullptr,particles.ReleaseAndGetAddressOf()),"Particle pool view");
+        buffer(device,capacity+1,4,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,splatList);
+        require(device->CreateShaderResourceView(splatList.Get(),nullptr,splatListSrv.ReleaseAndGetAddressOf()),"Particle splat list SRV");
+        require(device->CreateUnorderedAccessView(splatList.Get(),nullptr,splatListUav.ReleaseAndGetAddressOf()),"Particle splat list UAV");
         auto layer=[&](Layer& dst,DXGI_FORMAT format,unsigned scale=1){
             dst={};
             D3D11_TEXTURE2D_DESC d{};
@@ -273,13 +284,17 @@ class ParticleField {
 
 
     static void detach(ID3D11DeviceContext* ctx){
-        ID3D11ShaderResourceView* srvs[9]{};
+        ID3D11ShaderResourceView* srvs[10]{};
         ID3D11UnorderedAccessView* uavs[8]{};
-        ctx->CSSetShaderResources(0,9,srvs);
+        ctx->CSSetShaderResources(0,10,srvs);
         ctx->CSSetUnorderedAccessViews(0,8,uavs,nullptr);
     }
     void bind(ID3D11DeviceContext* ctx){
-        ctx->UpdateSubresource(constants.Get(),0,nullptr,&params,0,0);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if(SUCCEEDED(ctx->Map(constants.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&m))){
+            std::memcpy(m.pData,&params,sizeof(params));
+            ctx->Unmap(constants.Get(),0);
+        }
         auto* cb=constants.Get();
         ctx->CSSetConstantBuffers(0,1,&cb);
     }
@@ -313,7 +328,7 @@ public:
             active=false;
             if(!capacity && ready){
                 // An explicit Off also gives the pool and its targets back.
-                particles.Reset();bank.Reset();
+                particles.Reset();bank.Reset();splatListSrv.Reset();splatListUav.Reset();splatList.Reset();
                 for(auto* layer:{&wind,&red,&wet,&cloud,&radiance,&spray,&glint,&fragments,&detail,&mist})*layer={};
                 ready=false;
             }
@@ -377,16 +392,19 @@ public:
         ctx->CSSetShaderResources(1,5,inputs);
         ctx->CSSetSamplers(0,1,&sampler);
         auto* field=wind.uav.Get();ctx->CSSetUnorderedAccessViews(1,1,&field,nullptr);
+        auto* listOut=splatListUav.Get();ctx->CSSetUnorderedAccessViews(7,1,&listOut,nullptr);
         grid(ctx,Wind);
         for(auto* layer:{&red,&wet,&cloud,&radiance,&spray,&glint})clear(ctx,layer->uav.Get());
         auto* air=wind.srv.Get();ctx->CSSetShaderResources(3,1,&air);
         ID3D11UnorderedAccessView* targets[]{particles.Get(),spray.uav.Get(),red.uav.Get(),wet.uav.Get(),
-                                             cloud.uav.Get(),radiance.uav.Get(),glint.uav.Get()};
-        ctx->CSSetUnorderedAccessViews(0,7,targets,nullptr);
+                                             cloud.uav.Get(),radiance.uav.Get(),glint.uav.Get(),splatListUav.Get()};
+        ctx->CSSetUnorderedAccessViews(0,8,targets,nullptr);
         dispatch(ctx,Step,(capacity+127)/128);
         ID3D11ShaderResourceView* density[]{spray.srv.Get(),glint.srv.Get(),nullptr,
                                             red.srv.Get(),wet.srv.Get(),cloud.srv.Get(),radiance.srv.Get()};
         ctx->CSSetShaderResources(1,7,density);
+        auto* listIn=splatListSrv.Get();ctx->CSSetShaderResources(9,1,&listIn);
+        auto* argsOut=splatArgsUav.Get();ctx->CSSetUnorderedAccessViews(0,1,&argsOut,nullptr);
         auto* out=mist.uav.Get();ctx->CSSetUnorderedAccessViews(7,1,&out,nullptr);
         grid(ctx,Mist);
     }
@@ -399,10 +417,13 @@ public:
         params.lag=lag*params.dt;
         bind(ctx);
         clear(ctx,fragments.uav.Get());
+        auto* listIn=splatListSrv.Get();ctx->CSSetShaderResources(9,1,&listIn);
         auto* pool=particles.Get();auto* dst=fragments.uav.Get();
         ctx->CSSetUnorderedAccessViews(0,1,&pool,nullptr);
         ctx->CSSetUnorderedAccessViews(6,1,&dst,nullptr);
-        dispatch(ctx,Splat,(params.capacity+127)/128);
+        ctx->CSSetShader(shaders[Splat].Get(),nullptr,0);
+        ctx->DispatchIndirect(splatArgs.Get(),0);
+        detach(ctx);
         auto* src=fragments.srv.Get();ctx->CSSetShaderResources(8,1,&src);
         auto* out=detail.uav.Get();ctx->CSSetUnorderedAccessViews(7,1,&out,nullptr);
         grid(ctx,Resolve,3);

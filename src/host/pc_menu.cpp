@@ -103,6 +103,7 @@ const char* PcMenu::title() const {
 
 std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
     std::vector<PcMenuRow> result;
+    result.reserve(48);
     auto add = [&](Item item, const char* label, Kind kind, bool allowed = true,
                    const char* reason = "", bool escape_route = false) {
         const bool enabled = escape_route || (allowed && context.is_available(item));
@@ -152,6 +153,9 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::WeaponVariants, "325 powerups & weapons", Kind::Adjustment, !context.online,
             context.online ? "Available offline" : "Widescreen only");
         add(Item::PlayerMarker, "Player markers", Kind::Adjustment, true, "Widescreen only");
+        add(Item::PixelRimIntensity, "Pixel rim intensity", Kind::Adjustment,
+            context.is_available(Item::PixelRimIntensity),
+            context.is_available(Item::PlayerMarker) ? "Select Pixel Rim" : "Widescreen only");
         add(Item::ItemNames, "Pickup name labels", Kind::Adjustment, true, "Widescreen only");
         add(Item::VariantNotify, "Pickup notification cards", Kind::Adjustment);
         add(Item::Announcer, "Announcer call-outs", Kind::Adjustment, true, "Widescreen only");

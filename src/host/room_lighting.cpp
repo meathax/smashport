@@ -4,6 +4,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <span>
 
 namespace stv::host {
 namespace {
@@ -627,10 +628,14 @@ namespace {
 // without visibility, gobo or specular).
 std::array<float, 3> lampIrradiance(const GpuLight &L, const float *P, const float *N) {
     float dx = L.x - P[0], dy = L.y - P[1], dz = L.z - P[2];
-    const float dist = std::max(std::sqrt(dx * dx + dy * dy + dz * dz), .25f);
-    dx /= dist; dy /= dist; dz /= dist;
-    const float x = dist / std::max(L.radius, 1e-3f);
+    const float r = std::max(L.radius, 1e-3f);
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 >= r * r) return {0, 0, 0};
+    const float dist = std::max(std::sqrt(d2), .25f);
+    const float x = dist / r;
     if (x >= 1) return {0, 0, 0};
+    const float invDist = 1.f / dist;
+    dx *= invDist; dy *= invDist; dz *= invDist;
     const float x2 = x * x, win = std::clamp(1 - x2 * x2, 0.f, 1.f);
     float att = L.intensity * win * win / (1 + x2 * 5);
     if (L.cosOuter > -1) {
@@ -654,19 +659,36 @@ RoomExposure room_exposure(uint32_t room, float fw, float fh) {
         if (auto it = cache.find(key); it != cache.end()) return it->second;
     }
     // Average the lamp animation over ~25 s of show time.
+    // Steady lamps are time-invariant: evaluate once and scale by Times.
     constexpr int Times = 16;
     const auto baseLamps = roomLamps(room);
-    std::vector<std::vector<GpuLight>> rigs;
-    rigs.reserve(Times);
-    for (int k = 0; k < Times; ++k) {
-        std::vector<GpuLight> rig;
-        rig.reserve(std::min<size_t>(baseLamps.size(), RoomLightRig::MaxRoomLights - RoomLightRig::MaxDynamic));
-        for (const auto &lamp : baseLamps) {
-            if (rig.size() >= RoomLightRig::MaxRoomLights - RoomLightRig::MaxDynamic) break;
-            auto g = realize(lamp, 0, 0, fw, fh, float(k) * 97.f);
-            if (g.intensity > .002f) rig.push_back(g);
+    const size_t maxStatic = RoomLightRig::MaxRoomLights - RoomLightRig::MaxDynamic;
+    std::vector<GpuLight> steadyRig;
+    steadyRig.reserve(std::min(baseLamps.size(), maxStatic));
+    std::vector<std::vector<GpuLight>> animRigs(Times);
+    std::array<size_t, Times> emitted{};
+    for (const auto &lamp : baseLamps) {
+        if (lamp.anim == Anim::Steady) {
+            auto g = realize(lamp, 0, 0, fw, fh, 0.f);
+            if (g.intensity > .002f) {
+                bool allFit = true;
+                for (int k = 0; k < Times; ++k) if (emitted[k] >= maxStatic) { allFit = false; break; }
+                if (allFit) {
+                    steadyRig.push_back(g);
+                    for (int k = 0; k < Times; ++k) ++emitted[k];
+                } else {
+                    for (int k = 0; k < Times; ++k) {
+                        if (emitted[k] < maxStatic) { animRigs[k].push_back(g); ++emitted[k]; }
+                    }
+                }
+            }
+        } else {
+            for (int k = 0; k < Times; ++k) {
+                if (emitted[k] >= maxStatic) continue;
+                auto g = realize(lamp, 0, 0, fw, fh, float(k) * 97.f);
+                if (g.intensity > .002f) { animRigs[k].push_back(g); ++emitted[k]; }
+            }
         }
-        rigs.push_back(std::move(rig));
     }
     auto mean = [&](auto &&point, int nu, int nv) {
         std::array<float, 3> sum{};
@@ -674,7 +696,11 @@ RoomExposure room_exposure(uint32_t room, float fw, float fh) {
             for (int u = 0; u < nu; ++u) {
                 float P[3], N[3];
                 point((float(u) + .5f) / float(nu), (float(v) + .5f) / float(nv), P, N);
-                for (const auto &rig : rigs)
+                for (const auto &L : steadyRig) {
+                    const auto e = lampIrradiance(L, P, N);
+                    for (int c = 0; c < 3; ++c) sum[c] += e[c] * float(Times);
+                }
+                for (const auto &rig : animRigs)
                     for (const auto &L : rig) {
                         const auto e = lampIrradiance(L, P, N);
                         for (int c = 0; c < 3; ++c) sum[c] += e[c];
@@ -812,13 +838,20 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         look.cinema.deathY += dy;
         return look;
     };
+    auto cachedExposure = [](ExposureCache &slot, uint32_t room, float fw, float fh) -> RoomExposure {
+        if (!(fw > 0) || !(fh > 0)) return {};
+        const uint32_t fwK = uint32_t(fw * 4), fhK = uint32_t(fh * 4);
+        if (!slot.valid || slot.room != room || slot.fwKey != fwK || slot.fhKey != fhK)
+            slot = {room, fwK, fhK, room_exposure(room, fw, fh), true};
+        return slot.value;
+    };
     // The selector can publish before WAVEYX. Keep the old rig through that
     // interval, then start the new rig once it has its own world position.
     if (pendingOrigin) {
         frame.floor = {anchor.x - float(p.camera_x) + float(offset),
                        anchor.y - float(p.camera_y), anchor.w, anchor.h};
         frame.mood = current_.mood;
-        frame.exposure = room_exposure(current_.anchor.room, current_.anchor.w, current_.anchor.h);
+        frame.exposure = cachedExposure(exposureCache_, current_.anchor.room, current_.anchor.w, current_.anchor.h);
         frame.gates = current_.gates;
         frame.leftGate = current_.leftGate;
         frame.doorLeft = current_.doorLeft;
@@ -832,7 +865,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
     }
     current_.anchor = {p.room, wx, wy, f.w, f.h, true};
     frame.floor = {wx - float(p.camera_x) + float(offset), wy - float(p.camera_y), f.w, f.h};
-    frame.exposure = room_exposure(p.room, f.w, f.h);
+    frame.exposure = cachedExposure(exposureCache_, p.room, f.w, f.h);
     // Blast-driven pendulum swing on the overhead studio lighting rig: strong
     // explosions perturb the hanging gantry so shadows sway and settle naturally.
     // Advances only on forward frame steps so repeated renders stay deterministic.
@@ -863,7 +896,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
     const float swingX = swing_.x, swingY = swing_.y;
     const float t = float(p.frame);
     const float W = float(width), H = 256.f;
-    auto emit = [&](const std::vector<Lamp> &lamps, const Anchor &a, unsigned &counter) {
+    auto emit = [&](std::span<const Lamp> lamps, const Anchor &a, unsigned &counter) {
         const float sx = a.x - float(p.camera_x) + float(offset), sy = a.y - float(p.camera_y);
         for (const auto &lamp : lamps) {
             if (frame.lights.size() >= MaxRoomLights - MaxDynamic) return;
@@ -886,7 +919,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             ++counter;
         }
     };
-    const auto& cachedRoomLamps = [](uint32_t room) -> const std::vector<Lamp>& {
+    const auto &cachedRoomLamps = [](uint32_t room) -> const std::vector<Lamp> & {
         static std::mutex mu;
         static std::map<uint32_t, std::vector<Lamp>> cache;
         std::lock_guard<std::mutex> lk(mu);
@@ -894,19 +927,27 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         if (it == cache.end()) it = cache.emplace(room, roomLamps(room)).first;
         return it->second;
     };
-    emit(cachedRoomLamps(p.room), current_.anchor, frame.staticLights);
+    if (!cachedLampsValid_ || cachedLampsRoom_ != p.room) {
+        cachedLampsPtr_ = &cachedRoomLamps(p.room);
+        cachedLampsRoom_ = p.room;
+        cachedLampsValid_ = true;
+    }
+    emit(*static_cast<const std::vector<Lamp> *>(cachedLampsPtr_), current_.anchor, frame.staticLights);
     if ((p.room & 0xffff) == 1) {
         static const std::vector<Lamp> baseStudio = studioLamps();
-        auto studio = baseStudio;
+        std::array<Lamp, 8> studio{};
+        const size_t n = std::min(baseStudio.size(), studio.size());
         const auto &profile = room_lighting_profile(p.room);
-        for (auto &lamp : studio) {
+        for (size_t i = 0; i < n; ++i) {
+            Lamp lamp = baseStudio[i];
             lamp.r = lamp.r * .8f + profile.accent[0] * .2f;
             lamp.g = lamp.g * .8f + profile.accent[1] * .2f;
             lamp.b = lamp.b * .8f + profile.accent[2] * .2f;
             lamp.intensity *= profile.intensity;
             lamp.phase += profile.phase;
+            studio[i] = lamp;
         }
-        emit(studio, current_.anchor, frame.studioLights);
+        emit(std::span<const Lamp>(studio.data(), n), current_.anchor, frame.studioLights);
     }
     add_boss_lights(frame, p, offset);
     // Explosions outrank boss-room shot spill; retain slots for cinema cues.
@@ -1054,7 +1095,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         if (sx + old.w + 30 > 0 && sx - 30 < W && sy + old.h + 15 > 0 && sy - 44 < H) {
             frame.previousFloor = {sx, sy, old.w, old.h};
             frame.previousMood = previous_.mood;
-            frame.previousExposure = room_exposure(old.room, old.w, old.h);
+            frame.previousExposure = cachedExposure(prevExposureCache_, old.room, old.w, old.h);
             frame.previousGates = previous_.gates;
             frame.previousLeftGate = previous_.leftGate;
             frame.previousDoorLeft = previous_.doorLeft;

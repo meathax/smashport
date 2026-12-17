@@ -25,10 +25,49 @@ constexpr char kCompanionTag[4] = {'C', 'M', 'P', '1'};
 constexpr char kCombatWaveTag[4] = {'C', 'W', 'V', '1'};
 // Widescreen difficulty above NORMAL (one byte). NORMAL writes nothing: its snapshots keep the previous layout.
 constexpr char kDifficultyTag[4] = {'D', 'I', 'F', '1'};
+// Crowd timing has hysteresis. Death facing changes the display queue in RAM.
+// Neither latch can be reconstructed from the current enemy/player positions.
+constexpr char kLatchTag[4] = {'L', 'T', 'C', '1'};
+template<class Writer> void write_latches(Writer& w, const Machine& m) {
+    if (!m.crowd && !m.death_mirror[0] && !m.death_mirror[1]) return;
+    w.raw(kLatchTag, sizeof kLatchTag);
+    w.pod(m.crowd);
+    w.pod(m.death_mirror);
+}
+template<class Reader> void read_latches(Reader& r, bool& crowd, std::array<u8,2>& facing) {
+    if (!r.ok || r.b.size() - r.at < sizeof kLatchTag ||
+        std::memcmp(r.b.data() + r.at, kLatchTag, sizeof kLatchTag)) return;
+    r.at += sizeof kLatchTag;
+    r.pod(crowd);
+    r.pod(facing);
+    if (facing[0] > 2 || facing[1] > 2) r.ok = false;
+}
 static_assert(std::is_trivially_copyable_v<VariantState>);
 static_assert(std::is_trivially_copyable_v<TurretState>);
 static_assert(std::is_trivially_copyable_v<CompanionState>);
 static_assert(std::is_trivially_copyable_v<Machine::CombatWaveState>);
+
+bool valid_turrets(const TurretState& ts) {
+    for (const auto& t : ts.turrets) {
+        if (t.active && (t.type >= kTurretTypeCount || t.owner >= 2)) return false;
+    }
+    return true;
+}
+bool valid_companions(const CompanionState& cs) {
+    for (const auto& cfg : cs.config) {
+        if (cfg.char_id >= kCompanionCharacterCount) return false;
+    }
+    for (const auto& a : cs.actors) {
+        if (a.aggro_guard >= 2) return false;
+    }
+    for (const auto& b : cs.beams) {
+        if (b.active && b.slot >= kMaxCompanions) return false;
+    }
+    for (const auto& l : cs.lobs) {
+        if (l.active && (l.slot >= kMaxCompanions || l.char_id >= kCompanionCharacterCount || l.owner >= 2)) return false;
+    }
+    return true;
+}
 
 struct SizeCalc {
     std::size_t n = 0;
@@ -37,10 +76,12 @@ struct SizeCalc {
     template <class T> void vec(const std::vector<T>& v) { n += sizeof(u64) + v.size() * sizeof(T); }
 };
 struct Out {
-    std::vector<u8>& b;
-    void raw(const void* p, std::size_t n) { const u8* q = static_cast<const u8*>(p); b.insert(b.end(), q, q + n); }
+    u8* p;
+    void raw(const void* src, std::size_t n) {
+        if (n) { std::memcpy(p, src, n); p += n; }
+    }
     template <class T> void pod(const T& v) { raw(&v, sizeof v); }
-    template <class T> void vec(const std::vector<T>& v) { const u64 n = v.size(); pod(n); raw(v.data(), n * sizeof(T)); }
+    template <class T> void vec(const std::vector<T>& v) { const u64 n = v.size(); pod(n); raw(v.data(), std::size_t(n) * sizeof(T)); }
 };
 struct In {
     const std::vector<u8>& b;
@@ -128,7 +169,6 @@ template <class S, class M> void fields(S& s, M& m, bool with_prog) {
 }  // namespace
 
 void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
-    out.clear();
     SizeCalc sz;
     sz.raw(kMagic, sizeof kMagic);
     sz.pod(pc);
@@ -143,9 +183,10 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         if (!companions.empty()) { sz.raw(kCompanionTag, sizeof kCompanionTag); sz.pod(companions); }
         if (!combat_wave.empty()) { sz.raw(kCombatWaveTag, sizeof kCombatWaveTag); sz.pod(combat_wave); }
         if (difficulty) { sz.raw(kDifficultyTag, sizeof kDifficultyTag); sz.pod(difficulty); }
+        write_latches(sz, *this);
     }
-    out.reserve(sz.n);
-    Out o{out};
+    out.resize(sz.n);
+    Out o{out.data()};
     o.raw(kMagic, sizeof kMagic);
     o.pod(pc);
     o.pod(flags);
@@ -159,6 +200,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         if (!companions.empty()) { o.raw(kCompanionTag, sizeof kCompanionTag); o.pod(companions); }
         if (!combat_wave.empty()) { o.raw(kCombatWaveTag, sizeof kCombatWaveTag); o.pod(combat_wave); }
         if (difficulty) { o.raw(kDifficultyTag, sizeof kDifficultyTag); o.pod(difficulty); }
+        write_latches(o, *this);
     }
 }
 
@@ -203,6 +245,8 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             vw != vram_w || ve != vis_extra || enh != enhanced ||
             cp > 0x3000 || (cp & 0xfff) || ps < 0 || ps > 4)
             return false;
+        bool saved_crowd = false;
+        std::array<u8,2> saved_facing{};
         if (enh && chk.at < in.size()) {
             chk.skip(sizeof(aim_inputs) + sizeof(shot_aim));
             if (chk.ok && chk.at < in.size()) chk.skip(sizeof(shot_muzzles));
@@ -225,12 +269,16 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             if (chk.ok && in.size() - chk.at >= sizeof kTurretTag + sizeof(turrets) &&
                 std::memcmp(in.data() + chk.at, kTurretTag, sizeof kTurretTag) == 0) {
                 chk.at += sizeof kTurretTag;
-                chk.skip(sizeof(turrets));
+                TurretState ts{};
+                chk.pod(ts);
+                if (!chk.ok || !valid_turrets(ts)) return false;
             }
             if (chk.ok && in.size() - chk.at >= sizeof kCompanionTag + sizeof(companions) &&
                 std::memcmp(in.data() + chk.at, kCompanionTag, sizeof kCompanionTag) == 0) {
                 chk.at += sizeof kCompanionTag;
-                chk.skip(sizeof(companions));
+                CompanionState cs{};
+                chk.pod(cs);
+                if (!chk.ok || !valid_companions(cs)) return false;
             }
             if (chk.ok && in.size() - chk.at >= sizeof kCombatWaveTag + sizeof(combat_wave) &&
                 std::memcmp(in.data() + chk.at, kCombatWaveTag, sizeof kCombatWaveTag) == 0) {
@@ -244,69 +292,83 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 chk.pod(level);
                 if (level == 0 || level >= kDifficultyCount) return false;
             }
+            read_latches(chk, saved_crowd, saved_facing);
             if (chk.ok && in.size() - chk.at == 24) chk.at += 24;
         }
         if (!chk.ok || chk.at != in.size()) return false;
         // Validation passed: decode once in-place (zero allocations).
         fields(i, *this, false);
-        aim_inputs = {}; shot_aim = {}; shot_muzzles = {}; move_inputs = {};
-        // Assign from static empties: a VariantState{} temporary is 22.5 KB of stack
-        // in a frame that already holds the slow path's Machine (stack overflow).
+        // Assign from static empties only when the corresponding trailer tag is absent:
+        // a VariantState{} temporary is 22.5 KB of stack in a frame that already holds the
+        // slow path's Machine (stack overflow), and avoiding redundant copies saves ~30 KB/rollback.
         static const VariantState kNoVariants{};
         static const EnhancedScore kNoSkill{};
         static const TurretState kNoTurrets{};
         static const CompanionState kNoCompanions{};
         static const CombatWaveState kNoCombatWave{};
-        variants = kNoVariants;
-        skill = kNoSkill;
-        turrets = kNoTurrets;
-        companions = kNoCompanions;
-        combat_wave = kNoCombatWave;
-        difficulty = 0;
+        bool has_var = false, has_skl = false, has_tur = false, has_cmp = false, has_cwv = false, has_dif = false;
         if (enhanced && i.at < in.size()) {
             i.pod(aim_inputs); i.pod(shot_aim);
-            if (i.at < in.size()) i.pod(shot_muzzles);
-            if (i.at < in.size()) i.pod(move_inputs);
+            if (i.at < in.size()) i.pod(shot_muzzles); else shot_muzzles = {};
+            if (i.at < in.size()) i.pod(move_inputs); else move_inputs = {};
             if (i.ok && in.size() - i.at >= sizeof kVariantTag + sizeof(VariantState) &&
                 std::memcmp(in.data() + i.at, kVariantTag, sizeof kVariantTag) == 0) {
                 i.at += sizeof kVariantTag;
                 i.pod(variants);
+                has_var = true;
             }
             if (i.ok && in.size() - i.at >= sizeof kSkillTag + sizeof(skill) &&
                 std::memcmp(in.data() + i.at, kSkillTag, sizeof kSkillTag) == 0) {
                 i.at += sizeof kSkillTag;
                 i.pod(skill);
+                has_skl = true;
             }
             if (i.ok && in.size() - i.at >= sizeof kTurretTag + sizeof(turrets) &&
                 std::memcmp(in.data() + i.at, kTurretTag, sizeof kTurretTag) == 0) {
                 i.at += sizeof kTurretTag;
                 i.pod(turrets);
+                has_tur = true;
             }
             if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof(companions) &&
                 std::memcmp(in.data() + i.at, kCompanionTag, sizeof kCompanionTag) == 0) {
                 i.at += sizeof kCompanionTag;
                 i.pod(companions);
+                has_cmp = true;
             }
             if (i.ok && in.size() - i.at >= sizeof kCombatWaveTag + sizeof(combat_wave) &&
                 std::memcmp(in.data() + i.at, kCombatWaveTag, sizeof kCombatWaveTag) == 0) {
                 i.at += sizeof kCombatWaveTag;
                 i.pod(combat_wave);
+                has_cwv = true;
             }
             if (i.ok && in.size() - i.at >= sizeof kDifficultyTag + sizeof(difficulty) &&
                 std::memcmp(in.data() + i.at, kDifficultyTag, sizeof kDifficultyTag) == 0) {
                 i.at += sizeof kDifficultyTag;
                 i.pod(difficulty);
+                has_dif = true;
             }
+        } else {
+            aim_inputs = {}; shot_aim = {}; shot_muzzles = {}; move_inputs = {};
         }
+        if (!has_var) variants = kNoVariants;
+        if (!has_skl) skill = kNoSkill;
+        if (!has_tur) turrets = kNoTurrets;
+        if (!has_cmp) companions = kNoCompanions;
+        if (!has_cwv) combat_wave = kNoCombatWave;
+        if (!has_dif) difficulty = 0;
+        crowd = saved_crowd;
+        death_mirror = saved_facing;
         ++palette_epoch;
         if (!sprite_coverage.empty()) {
             enable_sprite_coverage();
         } else {
             muzzle_markers.clear(); visible_muzzles.clear();
-            vanish_fx.clear(); vanish_now.clear();
+            vanish_fx.clear(); vanish_now.clear(); vanish_row_mask.fill(0);
             clear_motion_layer();
         }
         icon_capture_ok.clear();
+        refresh_scene_cache();
+        rebuild_ram_watch();
         pc = next_pc;
         run_until_cycle = ~0ull;
         return true;
@@ -336,11 +398,13 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 std::memcmp(in.data() + i.at, kTurretTag, sizeof kTurretTag) == 0) {
                 i.at += sizeof kTurretTag;
                 i.pod(staged.turrets);
+                if (i.ok && !valid_turrets(staged.turrets)) return false;
             }
             if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof staged.companions &&
                 std::memcmp(in.data() + i.at, kCompanionTag, sizeof kCompanionTag) == 0) {
                 i.at += sizeof kCompanionTag;
                 i.pod(staged.companions);
+                if (i.ok && !valid_companions(staged.companions)) return false;
             }
             if (i.ok && in.size() - i.at >= sizeof kCombatWaveTag + sizeof staged.combat_wave &&
                 std::memcmp(in.data() + i.at, kCombatWaveTag, sizeof kCombatWaveTag) == 0) {
@@ -353,6 +417,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.pod(staged.difficulty);
                 if (i.ok && (staged.difficulty == 0 || staged.difficulty >= kDifficultyCount)) return false;
             }
+            read_latches(i, staged.crowd, staged.death_mirror);
             // Older widescreen snapshots appended two 12-byte movement records.
             if (i.ok && in.size() - i.at == 24) i.at += 24;
         }
@@ -367,7 +432,8 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             return false;
         if (!flags && (staged.vram_w != vram_w || staged.vis_extra != vis_extra || staged.enhanced != enhanced))
             return false;
-        if (flags && ((!staged.prog.empty() && staged.prog.size() != 0x80000) ||
+        if (flags && ((!prog.empty() && staged.prog.empty()) ||
+                      (!staged.prog.empty() && staged.prog.size() != 0x80000) ||
                       (!staged.enhanced_data.empty() && staged.enhanced_data.size() != 0x80000) ||
                       ((!staged.prog.empty() || !staged.gfx.empty()) && staged.gfx.size() < 0x800000))) return false;
         if(!sprite_coverage.empty())staged.enable_sprite_coverage();
@@ -392,6 +458,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         ++palette_epoch;
         sprite_coverage.swap(staged.sprite_coverage);
         display_queue_coverage.swap(staged.display_queue_coverage);
+        display_queue_blast.swap(staged.display_queue_blast);
         display_queue_torso.swap(staged.display_queue_torso);
         display_queue_depth.swap(staged.display_queue_depth);
         presentation_frame.swap(staged.presentation_frame);
@@ -400,12 +467,15 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         vram_tag.swap(staged.vram_tag); vram_back.swap(staged.vram_back); vram_depth.swap(staged.vram_depth);
         presentation_tag.swap(staged.presentation_tag); presentation_back.swap(staged.presentation_back); presentation_depth.swap(staged.presentation_depth);
         muzzle_markers.clear(); visible_muzzles.clear();
-        vanish_fx.clear(); vanish_now.clear();
+        vanish_fx.clear(); vanish_now.clear(); vanish_row_mask.fill(0);
         icon_capture_ok.clear();
         clear_motion_layer();
         pc = next_pc;
         run_until_cycle = ~0ull;
-        update_crowd();
+        crowd = staged.crowd;
+        death_mirror = staged.death_mirror;
+        refresh_scene_cache();
+        rebuild_ram_watch();
         return true;
     } catch (const std::bad_alloc&) {
         return false;

@@ -31,6 +31,7 @@
 namespace stv::snd {
 
 class YmChip;
+struct MixTables;
 
 class HiResFm {
 public:
@@ -58,7 +59,7 @@ private:
     Op ops_[32];
     float fb_[8][2 * kOs]{};    // operator-1 history per channel (sub-samples)
     int fb_pos_{};
-    std::vector<float> hist_;   // decimator ring: stereo sub-samples
+    float hist_[kDecimTaps * 2 * 2]{};   // mirrored decimator ring: stereo sub-samples
     std::size_t hist_pos_{};
     int silent_subs_{kDecimTaps};
     float width_{0.6f};
@@ -90,7 +91,7 @@ public:
     // False (nothing appended) when the board or mixer moved under it (reset,
     // snapshot, new mixer): re-attach.
     bool render_to(const Mixer& retail, uint64_t ym_next, std::vector<float>& lr);
-    uint64_t fm_end() const { return fm_base_ + fm_.size() / 2; }
+    uint64_t fm_end() const { return fm_base_ + (fm_.size() / 2 - fm_head_); }
 
 private:
     struct Step { double t; float delta; };
@@ -100,9 +101,11 @@ private:
 
     uint32_t rate_;
     int latency_;
+    const MixTables* mt_{};
     bool attached_{};
     uint64_t out_index_{};
     std::vector<float> fm_;            // stereo FM stream from fm_base_
+    std::size_t fm_head_{};
     uint64_t fm_base_{};
     uint64_t fm_last_loud_{};          // last FM index with a non-zero sample (+1)
     std::vector<Step> dac_, cvsd_;
@@ -130,8 +133,11 @@ private:
     std::vector<float> delay_;          // stereo delay line
     std::vector<float> need_;           // required gain per sample (window)
     std::vector<float> smooth_;         // window-min history for the box average
+    std::vector<uint64_t> dq_idx_;      // monotonic deque sample indices
+    std::vector<float> dq_val_;         // monotonic deque gain values
+    std::size_t dq_head_{}, dq_tail_{}, dq_size_{}, dq_mask_{};
+    uint64_t sample_idx_{};
     std::size_t pos_{};
-    std::size_t active_need_{};         // count of need_ entries < 1.0f
     double box_sum_{};
     float gain_{1.0f};
     bool configured_{};
