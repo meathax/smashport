@@ -1393,8 +1393,8 @@ u32 player_data_of(int p) { return p ? kP2Data : kP1Data; }
 // reach different rooms, so only like-for-like rooms may be compared.
 //   inflow  percent of the solo enemy arrival rate: gang sizes, mega-swarm sizes and odds,
 //           release cadence and the opening grace. Keeps the floor as crowded per gun.
-//   bots    Ruleset 21: 0-4 AI companions in every difficulty. Enemy counts +15/25/32/40%, arrival
-//           +30/45/55/65, armour +15% each, and a room pays 80/70/62/55% of its score
+//   bots    Ruleset 30: 0-4 AI companions in every difficulty. Enemy counts +7/12/16/20%, arrival
+//           +15/23/28/33, armour +7.5% each, and a room pays 80/70/62/55% of its score
 //           (include/stv/gsp/difficulty.hpp). The difficulty sets the solo arrival rate.
 struct TeamScale {
     bool coop = false;
@@ -1519,8 +1519,8 @@ u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data) {
     // the 4.33x enemy populations.
     // Ruleset 20: the extra enemies a companion brings pay proportionally less, so the score
     // (and its extra lives) keeps the same pace as the same team without companions.
-    // Ruleset 21: the award is the difficulty's (NORMAL 19% solo / 16% co-op over 1.15x the
-    // enemies, HARD 22/18% over 1.5x, INSANE 18/15% over 2x: a room pays about 1 / 1.5 / 1.65x),
+    // The award is the difficulty's (Ruleset 30: NORMAL 36% solo / 30% co-op over 0.6x the
+    // enemies, HARD 33/28% over 1x, INSANE 25/21% over 1.45x: a room pays about 1 / 1.5 / 1.6x),
     // and a team with AI companions keeps kCompanionScorePct of a room's score.
     const TeamScale team = team_scale(m);
     u32 paid = v * difficulty_tuning(m.difficulty).award_pct[team.coop ? 1 : 0] / 100u;
@@ -1891,7 +1891,7 @@ void enhanced_wave_start(Machine& m) {
         u32 tnk_hp = u32(kHitTnk[diff]) * (circuit == 0u ? 145u : circuit == 1u ? 165u : 190u) / 100u;
         if (coop)   { fat_hp = fat_hp * 5u / 4u; tnk_hp = tnk_hp * 5u / 4u; }
         if (season) { fat_hp = fat_hp * (5u + season) / 5u; tnk_hp = tnk_hp * (5u + season) / 5u; }
-        // Ruleset 21: the difficulty's armour (110 / 135 / 160%), then +15% per AI companion.
+        // Ruleset 21: the difficulty's armour (80 / 88 / 96%), then +7.5% per AI companion.
         fat_hp = (fat_hp * tune.hp_pct + 50u) / 100u; tnk_hp = (tnk_hp * tune.hp_pct + 50u) / 100u;
         fat_hp = team.armour(fat_hp); tnk_hp = team.armour(tnk_hp);
         m.ww(0x010de360u, u16(std::clamp<u32>(fat_hp, 1u, insane ? 48u : 42u)));  // FATHITS
@@ -1906,7 +1906,7 @@ void enhanced_wave_start(Machine& m) {
                           circuit == 1u ? 3u :
                           ((wave == 1u || wave == 11u) ? 5u : 4u);
             if (coop) ++max_tnk;
-            if (season > 0u || bots >= 2u) ++max_tnk;
+            if (season > 0u || bots >= 3u) ++max_tnk;
             if (hard) ++max_tnk;
             if (insane) max_tnk = std::min<u32>(max_tnk * 2u + 2u, 10u);
             wb(m, 0x010ee908u, u8(std::min<u32>(max_tnk, insane ? 10u : hard ? 7u : 6u))); // MAXTNK
@@ -1914,7 +1914,7 @@ void enhanced_wave_start(Machine& m) {
                 const u32 cur_fat = rb(m, 0x010ee958u);
                 const u32 boosted = insane
                     ? std::min<u32>(28u, std::max<u32>(cur_fat * 2u, 18u))
-                    : std::min<u32>(hard ? 20u : 18u, std::max<u32>(cur_fat, 12u) + (hard ? 3u : 0u) + (coop ? 2u : 0u) + season + bots);
+                    : std::min<u32>(hard ? 20u : 18u, std::max<u32>(cur_fat, 12u) + (hard ? 3u : 0u) + (coop ? 2u : 0u) + season + bots / 2u);
                 wb(m, 0x010ee958u, u8(boosted)); // MAXFAT
             }
         }
@@ -1933,18 +1933,18 @@ void enhanced_wave_start(Machine& m) {
             // Ruleset 19: co-op scales ordinary & Galaga squads x1.50 and tanks/Shrapnel x1.35;
             // each encore season adds +25%. Both ROBOTS.ASM:929 and SNAKE.ASM:392 are widened
             // to 0x7fff in Widescreen so counts scale cleanly past 1023.
-            // Ruleset 21: the difficulty's budget (NORMAL 115% from room 3, HARD 150%, INSANE 200% of
-            // the Ruleset 20 tables), then AI companions add 15/25/32/40% for 1-4; the arrival
+            // Ruleset 30: the difficulty's budget (NORMAL 50% in rooms 1-2 then 60%, HARD 100%, INSANE
+            // 145% of the stage tables), then AI companions add 7/12/16/20% for 1-4; the arrival
             // rate scales separately (TeamScale::inflow).
             const u32 num = coop ? (specialist ? 27u : 30u) : 20u;
             n = n * num / 20u * (4u + season) / 4u;
-            n = n * difficulty_budget_pct(m.difficulty, circuit, wave, season) / 100u;
+            n = scaled_count(n, difficulty_budget_pct(m.difficulty, circuit, wave, season));
             n = team.with_bots(n);
             n = std::min<u32>(n, 0x7fffu);
             m.ww(rec + 16, u16(n));
         }
-        if (team.inflow > 100u) {
-            // Ruleset 20: a bigger team is fed faster (shorter release cycle), co-op included.
+        if (team.inflow != 100u) {
+            // A bigger team or a harder difficulty is fed faster (shorter release cycle); NORMAL solo slower.
             const u32 rate = m.rw(rec + 48);
             const u32 min_rate = (type == 16u) ? 5u : 2u;
             if (rate > min_rate) {
@@ -2046,11 +2046,11 @@ void enhanced_wave_start(Machine& m) {
                 ch_first = u16(std::max<u32>(20u, u32(ch_first) / 2u));
                 ch_interval = u16(std::max<u32>(25u, u32(ch_interval) / 2u));
             }
-            if (bots) {   // +1 razor per companion, a little sooner
-                ch_budget = u8(std::min<u32>(u32(ch_budget) + bots, 28u));
-                ch_max = u8(std::min<u32>(u32(ch_max) + (bots + 1u) / 2u, insane ? 8u : 6u));
-                ch_first = u16(std::max<u32>(30u, u32(ch_first) * 6u / (6u + bots)));
-                ch_interval = u16(std::max<u32>(40u, u32(ch_interval) * 6u / (6u + bots)));
+            if (bots) {   // +1 razor per two companions, a little sooner
+                ch_budget = u8(std::min<u32>(u32(ch_budget) + (bots + 1u) / 2u, 28u));
+                ch_max = u8(std::min<u32>(u32(ch_max) + bots / 2u, insane ? 8u : 6u));
+                ch_first = u16(std::max<u32>(30u, u32(ch_first) * 12u / (12u + bots)));
+                ch_interval = u16(std::max<u32>(40u, u32(ch_interval) * 12u / (12u + bots)));
             }
             m.combat_wave.chasers_budget = ch_budget;
             m.combat_wave.chasers_max_active = ch_max;
@@ -2278,8 +2278,8 @@ u16 chaser_max_hp(Machine& m, bool combat) {
     u32 hp = (circuit == 0u ? 16u : circuit == 1u ? 22u : 28u) + season * 3u;
     hp = std::min<u32>(hp, 38u);
     if (coop) hp = std::min<u32>((hp * 5u + 2u) / 4u, 46u);                        // +25% co-op
-    hp = std::min<u32>((hp * difficulty_tuning(m.difficulty).razor_hp_pct + 50u) / 100u, 52u);   // HARD +25%, INSANE +50%
-    if (bots) hp = std::min<u32>(companion_armour(hp, bots), 60u);                 // +15% per AI companion
+    hp = std::min<u32>((hp * difficulty_tuning(m.difficulty).razor_hp_pct + 50u) / 100u, 52u);   // 80 / 88 / 96%
+    if (bots) hp = std::min<u32>(companion_armour(hp, bots), 60u);                 // +7.5% per AI companion
     return u16(hp);
 }
 struct FloorBounds { s32 x0, y0, x1, y1; };
@@ -2497,9 +2497,9 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
         // A thin floor (132+ free processes: under ~70 enemies) refills faster for everyone,
         // so the crowd's low points rise without raising its pool-bound peaks.
         const u32 scale = team.inflow + ((fp >= 132u && fo >= 236u) ? 25u : 0u);
-        if (scale > 100u && fp >= 76u && fo >= 124u && lo <= hi && hi <= 64u) {
-            const u32 big = (hi * scale + 50u) / 100u;
-            if (avail_rem >= big + 8u) { lo = (lo * scale + 50u) / 100u; hi = big; }
+        if (scale != 100u && fp >= 76u && fo >= 124u && lo <= hi && hi <= 64u) {
+            const u32 big = std::max<u32>(1u, (hi * scale + 50u) / 100u);
+            if (scale < 100u || avail_rem >= big + 8u) { lo = std::min<u32>(std::max<u32>(1u, (lo * scale + 50u) / 100u), big); hi = big; }
         }
         // HARD and INSANE release gangs far more often, so they start throttling earlier: 26 and 32
         // free processes (trials: HARD solo frames under 12 free fell from 22-113 to 0-26 per 80,000;
@@ -2519,7 +2519,8 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
     const u32 roll = next_swarm_rng(m) % 100u;
     const u32 base_chance = (kind == 16u) ? 36u : (kind == 6u) ? 34u : 30u;
     const DifficultyTuning& tune = difficulty_tuning(m.difficulty);
-    const u32 chance = tune.mega_chance ? tune.mega_chance : std::min<u32>(85u, base_chance + (team.inflow - 100u) / 4u);   // INSANE 95
+    const u32 extra = team.inflow > 100u ? team.inflow - 100u : 0u;
+    const u32 chance = tune.mega_chance ? tune.mega_chance : std::min<u32>(85u, base_chance + extra / 4u);
     if (roll >= chance) return;
     // Escalate RANGRAND(B0, B1) into a massive swarm wave (scaled by the team's inflow, strictly pool-capped)!
     u32 lo = 34u, hi = 52u;
@@ -2528,7 +2529,7 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
     lo = (lo * team.inflow + 50u) / 100u;
     hi = (hi * team.inflow + 50u) / 100u;
     const u32 pool_cap = std::min<u32>(fp > 44u ? fp - 44u : 0u, fo > 76u ? (fo - 76u) / 2u : 0u);
-    const u32 ceiling = tune.mega_ceiling ? tune.mega_ceiling : std::min<u32>(96u, 64u + (team.inflow - 100u) / 2u);
+    const u32 ceiling = tune.mega_ceiling ? tune.mega_ceiling : std::min<u32>(96u, 64u + extra / 2u);
     const u32 max_safe = std::min<u32>({avail_rem, pool_cap, ceiling});
     if (max_safe <= m.c.b[1]) return;
     lo = std::min<u32>(lo, max_safe);
@@ -2570,7 +2571,7 @@ void enhanced_swarm_boost(Machine& m, unsigned kind) {
             }
             if (door_ready) {
                 const u32 flank_headroom = std::min<u32>({avail_rem - hi, fp > 60u ? fp - 60u : 0u, fo > 100u ? (fo - 100u) / 2u : 0u});
-                const u32 want = tune.pincer_lo + (next_swarm_rng(m) % tune.pincer_span);   // 12..22 / 16..28 / 22..38
+                const u32 want = tune.pincer_lo + (next_swarm_rng(m) % tune.pincer_span);   // 8..14 / 10..18 / 14..25
                 const u32 flank_n = std::min<u32>(want, flank_headroom);
                 const u16 pid = (kind == 6u) ? 236u : 276u;                         // HULKPID / RBTAPID
                 const u32 gang_pc = (kind == 6u) ? 0xffe3beb0u : 0xfff2d1c0u;       // GHULK / GRBTA
@@ -2593,8 +2594,8 @@ void enhanced_enemy_speed(Machine& m) {
     const u32 season = enhanced_season(m);
     const u32 proc = m.c.a[13];
     const bool is_tank = valid_proc(proc) && m.rw(proc + 0x20u) == 239u; // TNKPID
-    // Ruleset 21 by difficulty: NORMAL +22/28/32% (cap 1.80 / 1.92 px/f), HARD +27/33/37%
-    // (1.90 / 2.00), INSANE +38/41/43% (2.15); tanks about half of that. The player walks 1.78.
+    // Ruleset 30 by difficulty: NORMAL +8/11/14% (cap 1.65 / 1.74 px/f), HARD +10/13/16%
+    // (1.68 / 1.77), INSANE +13/16/19% (1.72 / 1.82); tanks about half of that. The player walks 1.78.
     const DifficultyTuning& tune = difficulty_tuning(m.difficulty);
     const u32 boost = is_tank ? (tune.tank_speed_pct[circuit] + std::min<u32>(season * 2u, 8u))
                               : (tune.speed_pct[circuit] + std::min<u32>(season * 3u, 8u));
@@ -3040,7 +3041,7 @@ void enhanced_chaser_tune_vel(Machine& m) {
     if (combat) {
         const u32 circuit = std::min<u32>(m.rw(kCircuitWord), 2u);
         const u32 season = enhanced_season(m);
-        const s32 pct = s32(difficulty_tuning(m.difficulty).razor_speed_pct);   // HARD +5%, INSANE +12%
+        const s32 pct = s32(difficulty_tuning(m.difficulty).razor_speed_pct);   // 95 / 97 / 100%
         speed = ((circuit == 0u ? 98304 : circuit == 1u ? 107479 : 116654) + s32(season) * 3932) * pct / 100;
         if (speed > 128450 * pct / 100) speed = 128450 * pct / 100;
         if (enraged) speed = std::min<s32>(speed * 118 / 100, 144179 * pct / 100);
