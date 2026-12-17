@@ -59,7 +59,8 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // Ruleset 28 gives companions independent movement and firing positions.
 // Ruleset 29 labels the 1.0.29 board with identical offline replay rules to 28.
 // Ruleset 30 (17 December 2026) sets NORMAL near Classic difficulty, halves the companion tax and sets boss endurance to Classic kill times (include/stv/gsp/difficulty.hpp).
-inline constexpr std::uint8_t kWidescreenRuleset = 30;
+// Ruleset 31 labels the 1.0.31 board with identical offline replay rules to 30.
+inline constexpr std::uint8_t kWidescreenRuleset = 31;
 
 class ReplayProof {
 public:

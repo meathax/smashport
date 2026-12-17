@@ -1,10 +1,11 @@
 // SmashTV.exe: the one file a player downloads and runs.
 //
-// First run: unpack the private build kit (embedded, no game data) to
-// %LOCALAPPDATA%\Programs\SmashTV\<kit hash>, add a Start menu shortcut, ask
-// for the player's own retail L8 ROM ZIP and build the native game from it
-// (progress window, no console). Every later run verifies the built game and
-// starts it directly: no Python, no hashing of the kit, no prompts.
+// First run: add a Start menu shortcut, ask for the player's own retail L8 ROM
+// ZIP and build the native game from it (progress window, no console). The
+// private build kit (embedded, no game data) is unpacked to
+// %LOCALAPPDATA%\Programs\SmashTV\<kit hash> for the build only and removed
+// afterwards, together with anything earlier releases left (RemoveLeftovers). Every later run
+// verifies the built game and starts it directly: no unpacking, Python or prompts.
 // A new SmashTV.exe rebuilds from the ROM already imported, without asking.
 // Hold Shift while starting (or pass --select-rom) to choose a different ROM.
 // A portable.txt beside SmashTV.exe (or --portable) keeps everything in a
@@ -60,7 +61,8 @@ internal static class PlayerSetup {
         try {
             using (var mutex = new Mutex(false, "Local\\SmashTV-Launcher")) {
                 try { mutex.WaitOne(); } catch (AbandonedMutexException) {}
-                try { return Run(args); } finally { mutex.ReleaseMutex(); }
+                // The game has its own copy of everything it needs, so no exit leaves build files behind.
+                try { return Run(args); } finally { RemoveLeftovers(); mutex.ReleaseMutex(); }
             }
         } catch (Exception e) {
             if (IsRecompLauncher()) {
@@ -133,17 +135,16 @@ internal static class PlayerSetup {
                 CopySaves(LegacyData, PortableData);
             }
         }
-        string kit = ExtractKit(InstallParent);
-        if (PortableData == null) InstallLauncher(kit);
+        if (PortableData == null) InstallLauncher();
         Directory.CreateDirectory(State);
-        if (migrate != null && Build(kit, migrate.Rom, "Setting up portable Smash T.V. from your imported ROM...")) {
+        if (migrate != null && Build(migrate.Rom, "Setting up portable Smash T.V. from your imported ROM...")) {
             var built = Player.Load(State);
             if (built != null && built.Verify()) return Launch(built);
         }
-        string kitId = Sha256(Path.Combine(kit, "manifest.json"));
+        string kitId = EmbeddedKitId();
         bool choose = Array.IndexOf(args, "--select-rom") >= 0 || (Control.ModifierKeys & Keys.Shift) != 0;
         if (dropped != null) {
-            if (Build(kit, dropped, "Building Smash T.V. from your ROM...")) {
+            if (Build(dropped, "Building Smash T.V. from your ROM...")) {
                 var built = Player.Load(State);
                 if (built != null && built.Verify()) return Launch(built);
             }
@@ -160,7 +161,7 @@ internal static class PlayerSetup {
             string previous = Path.Combine(Path.GetTempPath(), "SmashTV-" + Guid.NewGuid().ToString("N") + ".zip");
             File.Copy(player.Rom, previous);
             try {
-                if (Build(kit, previous, "Updating Smash T.V. for this version...")) {
+                if (Build(previous, "Updating Smash T.V. for this version...")) {
                     player = Player.Load(State);
                     if (player != null && player.Verify()) return Launch(player);
                 }
@@ -171,7 +172,7 @@ internal static class PlayerSetup {
             picker.Title = "Smash T.V. - choose your retail L8 ROM ZIP";
             picker.Filter = "ROM archives (*.zip)|*.zip";
             while (picker.ShowDialog() == DialogResult.OK) {
-                if (Build(kit, picker.FileName, "Building Smash T.V. from your ROM...")) {
+                if (Build(picker.FileName, "Building Smash T.V. from your ROM...")) {
                     player = Player.Load(State);
                     if (player != null && player.Verify()) return Launch(player);
                 }
@@ -193,13 +194,12 @@ internal static class PlayerSetup {
         data = Path.GetFullPath(data);
         Directory.CreateDirectory(data);
         string state = Path.Combine(data, "native-player");
-        string kitRoot = Path.Combine(data, "cache", "kits");
-        Directory.CreateDirectory(state);
-        string kit = ExtractKit(kitRoot, false);
+        InstallParent = Path.Combine(data, "cache", "kits");
+        Directory.CreateDirectory(State = state);
         if (prepare) {
             string rom = Argument(args, "--rom") ?? Argument(args, "--game");
             if (!string.IsNullOrEmpty(rom) && (File.Exists(rom) || Directory.Exists(rom)))
-                return BuildHeadless(kit, state, Path.GetFullPath(rom)) ? 0 : ExitPrepare;
+                return BuildHeadless(state, Path.GetFullPath(rom)) ? 0 : ExitPrepare;
             // prepare.keeps_copy: the launcher reruns this step without the copy.
             // Rebuild from the normalized L8 set kept by the previous build.
             var kept = Player.Load(state);
@@ -209,18 +209,18 @@ internal static class PlayerSetup {
             }
             string previous = Path.Combine(Path.GetTempPath(), "SmashTV-" + Guid.NewGuid().ToString("N") + ".zip");
             File.Copy(kept.Rom, previous);
-            try { return BuildHeadless(kit, state, previous) ? 0 : ExitPrepare; }
+            try { return BuildHeadless(state, previous) ? 0 : ExitPrepare; }
             finally { try { File.Delete(previous); } catch (IOException) {} }
         }
         var player = Player.Load(state);
         // A newer SmashTV.exe than the one that built this player: rebuild from the
         // retail copy kept by the last setup, so an update never asks for setup again.
         // If the rebuild fails, keep playing the verified older build.
-        if (player != null && player.Kit != Sha256(Path.Combine(kit, "manifest.json")) && player.RomIntact()) {
+        if (player != null && player.Kit != EmbeddedKitId() && player.RomIntact()) {
             string previous = Path.Combine(Path.GetTempPath(), "SmashTV-" + Guid.NewGuid().ToString("N") + ".zip");
             File.Copy(player.Rom, previous);
             try {
-                if (BuildHeadless(kit, state, previous)) player = Player.Load(state);
+                if (BuildHeadless(state, previous)) player = Player.Load(state);
                 else Console.Error.WriteLine("Updating the player failed; starting the previous build. See logs/setup.log.");
             } finally { try { File.Delete(previous); } catch (IOException) {} }
         }
@@ -228,6 +228,7 @@ internal static class PlayerSetup {
             Console.Error.WriteLine("The prepared Smash T.V. player is missing or incomplete.");
             return ExitPlayer;
         }
+        RemoveLeftovers();    // before play: this process waits for the game to exit
         return LaunchAndWait(player, data, PassThrough(args));
     }
 
@@ -364,6 +365,37 @@ internal static class PlayerSetup {
     const uint GenericWrite = 0x40000000;
     const uint CreateAlways = 2;
     const uint FileAttributeNormal = 0x80;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct FindData {
+        public uint Attributes, Created0, Created1, Accessed0, Accessed1, Written0, Written1,
+                    SizeHigh, SizeLow, Reserved0, Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string ShortName;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr FindFirstFileW(string pattern, out FindData data);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool FindNextFileW(IntPtr find, out FindData data);
+
+    [DllImport("kernel32.dll")]
+    static extern bool FindClose(IntPtr find);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool DeleteFileW(string path);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool RemoveDirectoryW(string path);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetFileAttributesW(string path, uint attributes);
+
+    const uint FileAttributeReadOnly = 0x1;
+    const uint FileAttributeDirectory = 0x10;
+    const uint FileAttributeReparsePoint = 0x400;
+
     static bool WinExists(string path) {
         return GetFileAttributesW(LongPath(path)) != InvalidFileAttributes;
     }
@@ -380,6 +412,33 @@ internal static class PlayerSetup {
         if (!CreateDirectoryW(LongPath(path), IntPtr.Zero) &&
             Marshal.GetLastWin32Error() != 183)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not create " + path);
+    }
+
+    static System.Collections.Generic.List<FindData> WinList(string folder) {
+        var found = new System.Collections.Generic.List<FindData>();
+        FindData data;
+        IntPtr find = FindFirstFileW(LongPath(folder) + @"\*", out data);
+        if (find == new IntPtr(-1)) return found;
+        try {
+            do {
+                if (data.Name != "." && data.Name != "..") found.Add(data);
+            } while (FindNextFileW(find, out data));
+        } finally { FindClose(find); }
+        return found;
+    }
+
+    // Kit paths can pass MAX_PATH, which Directory.Delete cannot handle here.
+    // Links are removed, never followed. Files in use stay for a later run.
+    static void WinDeleteTree(string folder) {
+        foreach (var item in WinList(folder)) {
+            string path = LongPath(folder + @"\" + item.Name);
+            bool link = (item.Attributes & FileAttributeReparsePoint) != 0;
+            if ((item.Attributes & FileAttributeReadOnly) != 0) SetFileAttributesW(path, FileAttributeNormal);
+            if ((item.Attributes & FileAttributeDirectory) == 0) DeleteFileW(path);
+            else if (link) RemoveDirectoryW(path);
+            else WinDeleteTree(path);
+        }
+        RemoveDirectoryW(LongPath(folder));
     }
 
     static Stream WinCreateFile(string path) {
@@ -402,6 +461,61 @@ internal static class PlayerSetup {
         return Path.Combine(root, relative);
     }
 
+    // The kit's identity as recorded in player.json, read without unpacking it.
+    static string EmbeddedKitId() {
+        using (Stream zip = Assembly.GetExecutingAssembly().GetManifestResourceStream("player.zip")) {
+            if (zip == null) throw new InvalidDataException("This SmashTV.exe has no player kit.");
+            using (var archive = new ZipArchive(zip, ZipArchiveMode.Read))
+            using (var sha = SHA256.Create()) {
+                var manifest = archive.GetEntry("manifest.json");
+                if (manifest == null) throw new InvalidDataException("The player kit has no manifest.");
+                using (Stream stream = manifest.Open())
+                    return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            }
+        }
+    }
+
+    // Renaming first means a half-removed folder is never mistaken for a complete
+    // one, and a folder still in use (a running older game) is left whole.
+    static void RemoveFolder(string parent, string name) {
+        string tmp = Path.Combine(parent, "tmp-" + Guid.NewGuid().ToString("N"));
+        if (MoveFileExW(LongPath(Path.Combine(parent, name)), LongPath(tmp), 0)) WinDeleteTree(tmp);
+    }
+
+    static System.Collections.Generic.IEnumerable<string> Folders(string parent) {
+        return WinList(parent).Where(item => (item.Attributes & FileAttributeDirectory) != 0 &&
+                                             (item.Attributes & FileAttributeReparsePoint) == 0)
+                              .Select(item => item.Name);
+    }
+
+    // Leave only the current player, saves, settings and logs on disk. Removes:
+    // - every unpacked kit, including those each earlier release left behind;
+    // - built players that player.json no longer names;
+    // - what an interrupted setup left: work folders and temporary ROM copies.
+    // Only names this program creates are touched (the installed SmashTV.exe and
+    // anything the player put there stay). No setup runs meanwhile: the caller
+    // holds the launcher mutex. Failures only postpone this to the next run.
+    static void RemoveLeftovers() {
+        try {
+            foreach (string name in Folders(InstallParent)) {
+                if (Regex.IsMatch(name, "^[0-9A-F]{24}$")) RemoveFolder(InstallParent, name);
+                else if (Regex.IsMatch(name, "^tmp-[0-9a-f]{32}$")) WinDeleteTree(Path.Combine(InstallParent, name));
+            }
+            var player = Player.Load(State);
+            string current = player != null && File.Exists(player.Exe)
+                ? Path.GetFileName(Path.GetDirectoryName(player.Exe)) : null;
+            foreach (string name in Folders(State)) {
+                Guid id;
+                if (Regex.IsMatch(name, "^tmp(-[0-9a-f]{32}|[a-z0-9_]{8})$")) WinDeleteTree(Path.Combine(State, name));
+                else if (current != null && Guid.TryParseExact(name, "D", out id) &&
+                         !string.Equals(name, current, StringComparison.OrdinalIgnoreCase)) RemoveFolder(State, name);
+            }
+            string temp = Path.GetTempPath();
+            foreach (string file in Directory.GetFiles(temp, "SmashTV-*.zip"))
+                if (Regex.IsMatch(Path.GetFileName(file), "^SmashTV-[0-9a-f]{32}\\.zip$")) DeleteFileW(LongPath(file));
+        } catch (Exception) {}    // cleanup must never stop the game
+    }
+
     static string ExtractKit(string installParent, bool showProgress = true) {
         using (Stream zip = Assembly.GetExecutingAssembly().GetManifestResourceStream("player.zip")) {
             if (zip == null) throw new InvalidDataException("This SmashTV.exe has no player kit.");
@@ -409,6 +523,7 @@ internal static class PlayerSetup {
             using (var sha = SHA256.Create()) id = BitConverter.ToString(sha.ComputeHash(zip)).Replace("-", "").Substring(0, 24);
             string dest = Path.Combine(installParent, id);
             if (WinExists(Path.Combine(dest, "manifest.json"))) return dest;
+            if (WinExists(dest)) WinDeleteTree(dest);    // incomplete: no manifest
             WinCreateDirectory(installParent);
             zip.Position = 0;
             string tmp = Path.Combine(installParent, "tmp-" + Guid.NewGuid().ToString("N"));
@@ -433,7 +548,7 @@ internal static class PlayerSetup {
                     if (!MoveFileExW(LongPath(tmp), LongPath(dest), 0))
                         throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not finish extracting the player kit");
                 } finally {
-                    try { Directory.Delete(tmp, true); } catch (Exception) {}
+                    WinDeleteTree(tmp);
                 }
             }
             return dest;
@@ -441,10 +556,11 @@ internal static class PlayerSetup {
     }
 
     // A stable copy of this launcher plus a Start menu shortcut to it.
-    static void InstallLauncher(string kit) {
+    static void InstallLauncher() {
         string self = Assembly.GetExecutingAssembly().Location;
         string installed = Path.Combine(InstallParent, "SmashTV.exe");
         try {
+            Directory.CreateDirectory(InstallParent);
             if (!string.Equals(Path.GetFullPath(self), Path.GetFullPath(installed), StringComparison.OrdinalIgnoreCase) &&
                 (!File.Exists(installed) || Sha256(installed) != Sha256(self)))
                 File.Copy(self, installed, true);
@@ -468,7 +584,8 @@ internal static class PlayerSetup {
     }
 
     // ---- build ---------------------------------------------------------------
-    static bool Build(string kit, string rom, string message) {
+    static bool Build(string rom, string message) {
+        string kit = ExtractKit(InstallParent);
         var start = new ProcessStartInfo(Path.Combine(kit, "python", "python.exe"),
             "-I -B \"" + Path.Combine(kit, "player_setup.py") + "\" --state \"" + State + "\" --rom \"" + rom + "\" --prepare-only") {
             WorkingDirectory = kit,
@@ -499,7 +616,9 @@ internal static class PlayerSetup {
         }
     }
 
-    static bool BuildHeadless(string kit, string state, string rom) {
+    static bool BuildHeadless(string state, string rom) {
+        Console.WriteLine("progress 0.02 Unpacking the build tools");
+        string kit = ExtractKit(InstallParent, false);
         Console.WriteLine("progress 0.05 Verifying the selected retail L8 ROM set");
         var start = new ProcessStartInfo(Path.Combine(kit, "python", "python.exe"),
             "-I -B \"" + Path.Combine(kit, "player_setup.py") + "\" --state \"" + state +

@@ -153,12 +153,17 @@ def main():
             target.rename(state / generation)
             os.replace(temp / "player.json", marker)
         # Each setup writes a complete player, imported ROM and runtime. Remove
-        # generations the marker no longer names. A still-running older player
-        # keeps its files; a later setup removes them.
+        # generations the marker no longer names. Renaming fails for a player that
+        # is still running, which keeps all its files; SmashTV.exe removes it later.
         for child in state.iterdir():
             stale = child.is_dir() and is_uuid(child.name) and child.name != generation
             if stale:
-                shutil.rmtree(child, ignore_errors=True)
+                old = state / ("tmp-" + new_uuid().replace("-", ""))
+                try:
+                    child.rename(old)
+                except OSError:
+                    continue
+                shutil.rmtree(old, ignore_errors=True)
         exe, rom = state / generation / exe.name, state / generation / rom.name
     else:
         sys.exit(2)
