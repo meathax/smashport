@@ -71,6 +71,7 @@ HOST_HEADERS_EXPLICIT = [
     "include/stv/host/character_calls.hpp",
     "include/stv/host/bonus_skip.hpp",
     "include/stv/host/drop_player.hpp",
+    "include/stv/host/operator_settings.hpp",
     "include/stv/host/scale.hpp",
     "src/gsp/sprite_shadows.hpp",
     "src/snd/ym_chip.hpp",
