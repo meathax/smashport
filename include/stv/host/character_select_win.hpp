@@ -1,8 +1,7 @@
 #pragma once
 // PLAY setup (and the pause menu) > CHARACTER: pick each player's contestant and style, fighting-game style.
-// A 320x180 pixel stage (integer-scaled): rotating studio sunburst, chasing marquee bulbs, a
-// clean single-screen 100-character roster wall (13x8 grid with subtle per-character signature
-// backlights, diagonal wave deal-in, and '?' random tile), and compact spotlit hero podiums on either side with 8-way turntables and comic typewriter catchphrase
+// The full-body lineup uses a finer pixel grid than the 320x180 studio stage, so the original
+// sprite details survive at desktop resolutions. Side podiums show the same front view with
 // speech bubbles. Choices apply immediately; game state, RAM, replays and netplay hashes never change.
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -88,59 +87,74 @@ public:
         Up, Down, Left, Right, Home, End, Confirm, Random, Style, Done, Back
     };
 
-    void open() {
+    void open(bool wide = true) {
+        wide_ = wide;
+        swap_ms_ = style_ms_ = lock_ms_ = {};
         accepted_ = false;
         open_ = true;
         active_ = 0;
-        joined_ = {true, false};
-        locked_ = {false, false};
+        joined_ = {true, false, false, false};
+        locked_ = {};
         opened_ = 0;
-        on_random_ = {false, false};
+        on_random_ = {};
     }
     void close() { open_ = false; }
     bool is_open() const { return open_; }
     // How the page was left: true = the contestants were accepted (Done), false = backed out.
     bool accepted() const { return accepted_; }
-    bool player_joined(int player) const { return joined_[std::size_t(player & 1)]; }
+    bool player_joined(int player) const { return joined_[std::size_t(player & 3)]; }
+    // Every player who joined the page (P1 always; P2-P4 by touching their controls) is locked in.
+    bool all_locked() const {
+        for (std::size_t p = 0; p < joined_.size(); ++p) if (joined_[p] && !locked_[p]) return false;
+        return true;
+    }
 
-    // 13x8 grid inside the centre glass panel: 100 characters + '?' RANDOM + 3 corner trim tiles.
     static constexpr int kPanelX0 = 56, kPanelX1 = 264, kPanelY0 = 20, kPanelY1 = 166;
-    static constexpr int kCols = 13, kRows = 8, kCell = 14, kGap = 1, kPitch = kCell + kGap;
-    static constexpr int kGridW = kCols * kPitch - kGap;   // 194 px
-    static constexpr int kGridH = kRows * kPitch - kGap;   // 119 px
-    static constexpr int kGridX = kPanelX0 + (kPanelX1 - kPanelX0 - kGridW) / 2;   // 63
-    static constexpr int kGridY = 26;
+    static constexpr int kCols = 15, kRows = 7;
+    static_assert(character::kCount < kCols * kRows && character::kCount >= kCols * (kRows - 1),
+                  "Keep the entire lineup and the random pick on one page");
 
     // Returns character id, or -1 when landing on the '?' RANDOM tile.
     static int step_grid(int cur_slot, int dx, int dy) {
         const auto& order = roster_order();
         const int n = int(order.size());
         if (n <= 0) return 0;
-        const bool has_rand = n < kCols * kRows;
-        const int total = n + (has_rand ? 1 : 0);
+        const int total = n + 1;
         const int idx = std::clamp(cur_slot, 0, total - 1);
         int col = idx % kCols, row = idx / kCols;
         if (dx) {
             const int len = row == kRows - 1 ? total - row * kCols : kCols;
             col = (col + dx + len) % len;
         }
-        if (dy) {
-            do { row = (row + dy + kRows) % kRows; } while (row * kCols + col >= total);
-        }
+        // Random occupies the full remaining width of the last row.
+        if (dy) row = (row + dy + kRows) % kRows;
         const int next = row * kCols + col;
-        return (has_rand && next == n) ? -1 : order[std::size_t(next)];
+        return next >= n ? -1 : order[std::size_t(next)];
     }
 
-    // Independent per-player controls (player 0 = P1, player 1 = P2):
+    // Independent per-player controls (player 0-3 = P1-P4; P3/P4 are the Widescreen players 3/4 on pads 3/4):
     //   P1 controls ONLY select P1's character; P2 controls ONLY select P2's character.
     //   If P2 never presses a control, P2 stays at default.
-    bool input(int player, Action act, std::array<int, 2>& chr, std::array<int, 2>& style, unsigned long long ms) {
+    bool input(int player, Action act, std::array<int, 4>& chr, std::array<int, 4>& style, unsigned long long ms) {
+        if (!open_ || player < 0 || player >= (wide_ ? 4 : 2)) return false;
+        const std::size_t p = std::size_t(player);
+        if (player >= 2) {
+            // A guest can change their mind without dismissing everyone else's picks.
+            if (act == Action::Done) return false;
+            if (act == Action::Back) {
+                if (locked_[p]) locked_[p] = false;
+                else {
+                    joined_[p] = on_random_[p] = false;
+                    if (active_ == player) active_ = 0;
+                }
+                return false;
+            }
+        }
         if (act == Action::Done || act == Action::Back) {
             open_ = false;
             accepted_ = act == Action::Done;
             return false;
         }
-        const std::size_t p = std::size_t(player & 1);
         active_ = int(p);
         joined_[p] = true;
         const int n_styles = int(outfit::kOutfits.size());
@@ -191,8 +205,7 @@ public:
             break;
         case Action::Confirm: {
             if (on_random_[p]) { roll_random(); break; }
-            const bool all_ready = locked_[0] && (!joined_[1] || locked_[1]);
-            if (all_ready) { open_ = false; accepted_ = true; break; }
+            if (player < 2 && all_locked()) { open_ = false; accepted_ = true; break; }
             if (!locked_[p]) {
                 locked_[p] = true;
                 lock_ms_[p] = swap_ms_[p] = ms ? ms : 1;
@@ -208,18 +221,22 @@ public:
     }
 
     void draw(HDC dc, int cw, int ch, const ArcadeMenuFont* font, const gsp::Machine& m,
-              const std::array<int, 2>& chr, const std::array<int, 2>& style, unsigned long long ms,
+              const std::array<int, 4>& chr, const std::array<int, 4>& style, unsigned long long ms,
               const std::map<std::string, std::uint64_t>* kills = nullptr) {
         if (!open_ || cw < 320 || ch < 180) return;
         if (!opened_) opened_ = ms ? ms : 1;
         const unsigned long long t = ms >= opened_ ? ms - opened_ : 0;
-        const int k = std::max(1, std::min(cw / kW, ch / kH));
-        const int ox = (cw - kW * k) / 2, oy = (ch - kH * k) / 2;
+        const int w = std::min(cw, ch * kW / kH), h = std::min(ch, cw * kH / kW);
+        const Viewport view{(cw - w) / 2, (ch - h) / 2, w, h};
         canvas_.assign(std::size_t(kW) * kH, 0);
         stage(chr, t);
-        roster(m, chr, style, t, ms);
-        for (int p = 0; p < 2; ++p) podium(m, p, chr[std::size_t(p)], style[std::size_t(p)], t, ms);
-        celebration_fx(t, ms);
+        roster(chr, style, m, t);
+        if (four_mode()) {
+            for (int p = 0; p < 4; ++p) card(m, p, chr[std::size_t(p)], style[std::size_t(p)], t, ms);
+        } else {
+            for (int p = 0; p < 2; ++p) podium(m, p, chr[std::size_t(p)], style[std::size_t(p)], t, ms);
+            celebration_fx(t, ms);
+        }
         RECT all{0, 0, cw, ch};
         SetDCBrushColor(dc, RGB(4, 2, 8));
         FillRect(dc, &all, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
@@ -228,12 +245,23 @@ public:
         bi.bmiHeader.biWidth = kW; bi.bmiHeader.biHeight = -kH;
         bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
         SetStretchBltMode(dc, COLORONCOLOR);
-        StretchDIBits(dc, ox, oy, kW * k, kH * k, 0, 0, kW, kH, canvas_.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
-        text_layer(dc, font, k, ox, oy, chr, style, t, ms, kills);
+        StretchDIBits(dc, view.x, view.y, w, h, 0, 0, kW, kH, canvas_.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+        bi.bmiHeader.biWidth = kGridW; bi.bmiHeader.biHeight = -kGridH;
+        const RECT grid = view(kGridX, kGridY, kGridX + kGridW / 3, kGridY + kGridH / 3);
+        StretchDIBits(dc, grid.left, grid.top, grid.right - grid.left, grid.bottom - grid.top,
+                      0, 0, kGridW, kGridH, grid_.pixels.data(), &bi, DIB_RGB_COLORS, SRCCOPY);
+        text_layer(dc, font, view, chr, style, t, ms, kills);
     }
 
 private:
-    friend class CompanionsSelect;   // shares the bubble word-wrap
+    struct Viewport {
+        int x, y, w, h;
+        RECT operator()(int l, int t, int r, int b) const {
+            return {x + MulDiv(l, w, kW), y + MulDiv(t, h, kH),
+                    x + MulDiv(r, w, kW), y + MulDiv(b, h, kH)};
+        }
+    };
+    friend class CompanionsSelect;   // shares the viewport, front views, roster tiles and quote layout
     std::vector<std::uint32_t> canvas_;
     void put(int x, int y, std::uint32_t c) { if (x >= 0 && y >= 0 && x < kW && y < kH) canvas_[std::size_t(y) * kW + x] = c; }
     void rect(int x0, int y0, int x1, int y1, std::uint32_t c) {
@@ -246,7 +274,13 @@ private:
     void blend(int x, int y, std::uint32_t c, int t256) {
         if (x >= 0 && y >= 0 && x < kW && y < kH) { auto& d = canvas_[std::size_t(y) * kW + x]; d = mix(d, c, t256); }
     }
-    static int podium_x(int p) { return p ? 290 : 30; }
+    static int podium_x(int p) { return (p & 1) ? 290 : 30; }
+    // Players 3/4 joined: each side bay holds two compact cards, P1 over P3 (left), P2 over P4 (right),
+    // the same sides as their in-game top-wall text.
+    bool four_mode() const { return joined_[2] || joined_[3]; }
+    static constexpr int kCardH = 79;
+    static int card_top(int p) { return p < 2 ? 7 : 88; }
+    static constexpr std::uint32_t kTeamRgb[4] = {0xff3030u, 0x3c78ffu, 0xff8c18u, 0xc070ffu};   // P3 orange, P4 violet
     static constexpr int kFloorY = 116;
 
     static COLORREF to_colorref(std::uint32_t rgb) {
@@ -260,10 +294,10 @@ private:
     }
 
     // ---- Smash TV studio: clean rotating sunburst subtly tinted by the active pick, floor, marquee
-    void stage(const std::array<int, 2>& chr, unsigned long long t) {
+    void stage(const std::array<int, 4>& chr, unsigned long long t) {
         const int active_c = std::clamp(chr[std::size_t(active_)], 0, character::kCount - 1);
-        const bool all_ready = locked_[0] && (!joined_[1] || locked_[1]);
-        const std::uint32_t team_accent = all_ready ? 0x38e078u : (active_ ? 0x3c78ffu : 0xff3848u);
+        const bool all_ready = all_locked();
+        const std::uint32_t team_accent = all_ready ? 0x38e078u : kTeamRgb[active_ & 3];
         const std::uint32_t accent = mix(team_accent, signature_colour(active_c), 72);
         const std::uint32_t ray_a = mix(0x360c34u, accent, 52);
         const std::uint32_t ray_b = mix(0x1b072eu, accent, 20);
@@ -304,8 +338,32 @@ private:
         for (int y = kH - 8; y > 2; y -= 6) bulb(1, y);
     }
 
-    // ---- one player's compact hero podium: character aura pillar, spotlight, comic speech bubble,
-    //      spinning turntable disc, 2x 8-way contestant, swap & lock-in FX
+    // Direction 6 is the front. The planted legs and torso share the ROM object anchor.
+    // The 16x24 silhouette is centred two source pixels left of it, with the sole at foot_row.
+    static void front_view(const gsp::Machine& m, int p, int c, int style, std::vector<std::uint32_t>& dst,
+                           int w, int h, int cx, int feet, int scale, int weapon = 0, int frame = 0) {
+        constexpr int dir = 6;
+        const int stance = character::find_frame(1, dir, 0);
+        const int legs = stance >= 0 ? stance : character::find_frame(0, dir, 0);
+        const int torso = character::find_frame(2, dir, weapon, frame);
+        const int x = cx / scale + 2, y = feet / scale - character::foot_row(m, dir);
+        const auto pal = character::palette(m, p & 1, c, style);
+        character::draw_frame(m, c, pal, legs, dst, w, h, x, y, scale, false, false);
+        character::draw_frame(m, c, pal, torso, dst, w, h, x, y, scale, false);
+    }
+
+    void preview(const gsp::Machine& m, int p, int c, int style, int cx, int feet, int scale,
+                 unsigned long long t, unsigned long long ms) {
+        const auto at = swap_ms_[p];
+        const auto since = at && ms >= at ? ms - at : t;
+        const int weapon = int(since / 9000 + p * 2) % character::kWeaponBlocks;
+        const int steps = std::max(1, character::torso_steps(6, weapon));
+        const auto beat = since % 9000;
+        const bool firing = (beat >= 1300 && beat < 2600) || (locked_[p] && ((since / 800) & 1) == 0);
+        layer_.assign(std::size_t(kW) * kH, kClear);
+        front_view(m, p, c, style, layer_, kW, kH, cx, feet, scale, weapon, firing ? int(since / 110) % steps : 0);
+    }
+
     void podium(const gsp::Machine& m, int p, int c, int s, unsigned long long t, unsigned long long ms) {
         const int px = podium_x(p);
         const int bay_x0 = p ? kPanelX1 : 4;
@@ -346,30 +404,7 @@ private:
             if (std::sin(ang) > -0.2) rect(bx, by, bx + 2, by + 1, ((a + int(t / 110)) & 3) == 0 ? 0xffffffu : 0xffb43cu);
         }
 
-        // 2x turntable contestant clipped cleanly inside the side bay.
-        static constexpr int kDir[8] = {6, 8, 9, 10, 12, 10, 9, 8};
-        static constexpr bool kMirror[8] = {false, false, false, false, false, true, true, true};
-        const unsigned long long since = swap_ms_[std::size_t(p)] && ms >= swap_ms_[std::size_t(p)] ? ms - swap_ms_[std::size_t(p)] : t;
-        const unsigned long long beat = since % 9000;
-        const int facing = beat < 4200 ? 0 : int((beat - 4200) / 600) % 8;
-        const int weapon = int(since / 9000 + std::size_t(p) * 2) % character::kWeaponBlocks;
-        const int dir = kDir[facing];
-        const int steps = std::max(1, character::run_steps(dir));
-        const int step = int(since / 75) % steps;
-        const auto pal = character::palette(m, p, c, s);
-        const int stance = character::find_frame(1, dir, 0);
-        const int legs = facing == 0 && stance >= 0 ? stance : character::find_frame(0, dir, 0, step);
-        const int tsteps = std::max(1, character::torso_steps(dir, weapon));
-        const bool firing = tsteps > 1 &&
-            ((beat >= 1300 && beat < 2600) ||
-             (beat >= 4200 && ((beat / 750) & 1) != 0) ||
-             (locked && ((since / 800) & 1) == 0));
-        const int torso = character::find_frame(2, dir, weapon, firing ? int(since / 110) % tsteps : 0);
-        const int X = px / 2, Y = (kFloorY + 2) / 2 - character::foot_row(m, dir);
-        const bool mirror = kMirror[facing];
-        layer_.assign(std::size_t(kW) * kH, kClear);
-        if (legs >= 0) character::draw_frame(m, c, pal, legs, layer_, kW, kH, X, Y, 2, mirror, false);
-        if (torso >= 0) character::draw_frame(m, c, pal, torso, layer_, kW, kH, X, Y, 2, mirror);
+        preview(m, p, c, s, px, kFloorY + 2, 2, t, ms);
         const std::uint32_t outline_c = locked ? 0x90ffb8u : mix(0xfff4c8u, sig, 64);
         for (int y = 46; y < kH - 1; ++y)
             for (int x = std::max(bay_x0, 1); x < std::min(bay_x1, kW - 1); ++x) {
@@ -437,6 +472,58 @@ private:
         put(px, by1 + 4, rim);
     }
 
+    // ---- compact four-player card: spotlit 1x contestant on a small turntable (no speech bubble)
+    void card(const gsp::Machine& m, int p, int c, int s, unsigned long long t, unsigned long long ms) {
+        const int cx = podium_x(p), top = card_top(p), floor = top + 52;
+        const int bay_x0 = (p & 1) ? kPanelX1 + 1 : 5, bay_x1 = (p & 1) ? kW - 5 : kPanelX0 - 1;
+        const bool on = joined_[std::size_t(p)], locked = locked_[std::size_t(p)];
+        const std::uint32_t team = kTeamRgb[p & 3];
+        const std::uint32_t sig = signature_colour(c);
+        // Card frame: team-tinted glass with a gold (locked: green) rim.
+        const std::uint32_t rim = locked ? 0x40e070u : on ? 0xffd24eu : mix(team, 0x302040u, 150);
+        rect(bay_x0, top, bay_x1, top + kCardH, rim);
+        for (int y = top + 1; y < top + kCardH - 1; ++y)
+            rect(bay_x0 + 1, y, bay_x1 - 1, y + 1, mix(mix(0x120a20u, team, on ? 46 : 18), 0x06030cu, (y - top) * 180 / kCardH));
+        if (!on && p >= 2) {   // an empty seat: a dim silhouette pad and the join prompt (text layer)
+            for (int y = -3; y <= 3; ++y)
+                for (int x = -14; x <= 14; ++x)
+                    if (x * x * 9 + y * y * 49 <= 14 * 14 * 9) blend(cx + x, floor + 3 + y, team, 60);
+            return;
+        }
+        // Signature backlight and spotlight.
+        const int pulse = 16 + int(8.0 * std::sin(double(t) / 260.0 + p * 1.57));
+        for (int y = top + 12; y < floor + 4; ++y)
+            for (int dx = -11; dx <= 11; ++dx)
+                blend(cx + dx, y, locked ? 0x40ff88u : sig, std::max(0, (11 - std::abs(dx)) * (on ? pulse + 14 : pulse) / 11));
+        // Turntable disc.
+        for (int y = -4; y <= 4; ++y)
+            for (int x = -16; x <= 16; ++x) {
+                const double e = double(x * x) / 256.0 + double(y * y) / 16.0;
+                if (e > 1.0) continue;
+                put(cx + x, floor + 3 + y, e > 0.66 ? (locked ? 0x58ff90u : 0xffd24eu) : mix(mix(team, sig, 64), 0x100810u, (y + 4) * 22));
+            }
+        const auto at = swap_ms_[std::size_t(p)];
+        preview(m, p, c, s, cx, floor + 1, 1, t, ms);
+        const std::uint32_t outline_c = locked ? 0x90ffb8u : mix(0xfff4c8u, sig, 64);
+        for (int y = top + 11; y < floor + 8; ++y)
+            for (int x = bay_x0 + 1; x < bay_x1 - 1; ++x) {
+                const std::size_t i = std::size_t(y) * kW + std::size_t(x);
+                if (layer_[i] != kClear) { canvas_[i] = on ? layer_[i] : mix(layer_[i], 0x20182cu, 120); continue; }
+                if (layer_[i - 1] != kClear || layer_[i + 1] != kClear || layer_[i - kW] != kClear || layer_[i + kW] != kClear)
+                    blend(x, y, outline_c, on ? 150 : 60);
+            }
+        // Swap / lock burst.
+        if (at && ms >= at && ms - at < 420) {
+            const int age = int(ms - at), r = 4 + age / 14;
+            for (int a = 0; a < 40; ++a) {
+                const double ang = a * 6.2831853 / 40;
+                const int fx = cx + int(r * std::cos(ang)), fy = floor - 16 + int(r * std::sin(ang) * 0.9);
+                if (fx > bay_x0 && fx < bay_x1 - 1 && fy > top && fy < top + kCardH - 1)
+                    blend(fx, fy, locked ? 0x60ff98u : mix(0xfffadcu, sig, 96), 255 - age * 255 / 420);
+            }
+        }
+    }
+
     // ---- dual-lock celebration fireworks over the stage wings when BOTH players are locked in!
     void celebration_fx(unsigned long long t, unsigned long long ms) {
         if (!locked_[0] || !locked_[1]) return;
@@ -458,25 +545,77 @@ private:
         }
     }
 
-    void glyphs(int x, int y, int p, std::uint32_t ink) {
-        static constexpr const char* kOne[5] = {".X.", "XX.", ".X.", ".X.", "XXX"};
-        static constexpr const char* kTwo[5] = {"XXX", "..X", "XXX", "X..", "XXX"};
-        static constexpr const char* kP[5] = {"XXX", "X.X", "XXX", "X..", "X.."};
-        for (int j = 0; j < 5; ++j)
-            for (int i = 0; i < 3; ++i) {
-                if ((p ? kTwo : kOne)[j][i] == 'X') put(x + i, y + j, ink);
-                if (kP[j][i] == 'X') put(x + 4 + i, y + j, ink);
-            }
-    }
+    // Three samples per stage pixel leave room for a 2x sprite, a rim and a gutter.
+    static constexpr int kGridX = 60, kGridY = 23, kTileW = 40, kTileH = 54;
+    static constexpr int kGridW = kCols * kTileW, kGridH = kRows * kTileH;
 
-    // ---- dazzling 100-character alphabetical roster wall (13x8 @ 14x14) with per-character
-    //      signature aura backlights, diagonal deal-in, sweeping sheen, and live studio VU tiles
-    void roster(const gsp::Machine& m, const std::array<int, 2>& chr, const std::array<int, 2>& style,
-                unsigned long long t, unsigned long long ms) {
+    // Both setup pages draw the same 2x front views in different arrangements.
+    struct RosterGrid {
+        std::vector<std::uint32_t> pixels;
+        int stride = 0, height = 0;
+
+        void reset(int w, int h) {
+            stride = w;
+            height = h;
+            pixels.assign(std::size_t(w) * h, 0x090617u);
+        }
+
+        void grid_rect(int x, int y, int w, int h, std::uint32_t colour) {
+            for (int j = y; j < y + h; ++j)
+                std::fill_n(pixels.data() + j * stride + x, w, colour);
+        }
+
+        // The corners are outside the head and boots even with all four players on one tile.
+        void badge(int p, int x, int y, int width, bool upper, std::uint32_t colour, bool locked) {
+            static constexpr int digits[4][7] = {
+                {4, 12, 20, 4, 4, 4, 31}, {14, 17, 1, 2, 4, 8, 31},
+                {30, 1, 1, 14, 1, 1, 30}, {2, 6, 10, 18, 31, 2, 2}
+            };
+            const int w = upper ? 8 : 10, h = upper ? 9 : 15;
+            if (p & 1) x += width - w;
+            if (!upper) y += kTileH - h - 1;
+            grid_rect(x, y, w, h, mix(colour, 0, 98));
+            for (int j = 0; j < h - 2; ++j)
+                for (int i = 0; i < w - 2; ++i)
+                    if (digits[p][j * 7 / (h - 2)] & (16 >> (i * 5 / (w - 2))))
+                        grid_rect(x + 1 + i, y + 1 + j, 1, 1, 0xffffffu);
+            grid_rect(x, y + h - 1, w, 1, locked ? 0x52ff96u : colour);
+        }
+
+        void tile(const gsp::Machine& m, int x, int y, int width, int cid, int p, int style,
+                  std::uint32_t light, bool selected, bool hot, bool locked, unsigned long long t) {
+            const auto sig = cid < 0 ? 0xbc58ffu : signature_colour(cid);
+            // Keep the spotlights behind the artwork. A moving highlight travels along the rims.
+            const int shine = std::max(0, 22 - std::abs(int(t % 4200) / 4 - 40 - x - y / 2));
+            const auto rim = !selected ? mix(0x39365au, sig, 38 + shine * 5)
+                           : hot ? mix(locked ? 0x58ff94u : 0xffd24eu, 0xffffffu,
+                                       95 + int(80 * std::sin(t / 145.0)))
+                                 : mix(light, 0xffffffu, 60);
+            const auto top = mix(0x161831u, light, !selected ? 18 : 140);
+            const auto base = mix(0x414a76u, light, !selected ? 42 : 205);
+            if (!selected) grid_rect(x, y, width - 1, kTileH - 2, rim);
+            else {
+                grid_rect(x, y, width, kTileH, rim);
+                grid_rect(x + 2, y + 2, width - 4, kTileH - 4, light);
+            }
+            const int edge = !selected ? 1 : 3;
+            for (int j = edge; j < kTileH - 2 - edge; ++j) {
+                const auto colour = mix(top, base, j * 256 / kTileH);
+                grid_rect(x + edge, y + j, width - 1 - 2 * edge, 1, colour);
+            }
+            if (cid < 0) return;   // the random tile has a text label
+            grid_rect(x + width / 2 - 15, y + 48, 30, 2, mix(base, 0x080416u, 174));
+            front_view(m, p, cid, style, pixels, stride, height, x + width / 2, y + 48, 2);
+        }
+    };
+    RosterGrid grid_;
+
+    void roster(const std::array<int, 4>& chr, const std::array<int, 4>& style,
+                const gsp::Machine& m, unsigned long long t) {
         const auto& order = roster_order();
         const int n = int(order.size());
-        const int active_c = std::clamp(chr[std::size_t(active_)], 0, character::kCount - 1);
-        const std::uint32_t accent = (locked_[0] && locked_[1]) ? 0x40e070u : mix(active_ ? 0x3c78ffu : 0xff3848u, signature_colour(active_c), 80);
+        const int active_c = std::clamp(chr[active_], 0, character::kCount - 1);
+        const std::uint32_t accent = all_locked() ? 0x40e070u : mix(kTeamRgb[active_], signature_colour(active_c), 80);
 
         // Outer gold frame + neon corner rivets + deep tinted glass interior.
         rect(kPanelX0, kPanelY0, kPanelX1, kPanelY1, 0xffd24eu);
@@ -489,118 +628,31 @@ private:
         // Clean gold divider above the bottom selection info bar.
         rect(kPanelX0 + 2, 149, kPanelX1 - 2, 150, mix(0xffd24eu, accent, 72));
 
-        const int f = character::find_frame(2, 6, 0);
-        const int sheen = int(t % 6800) / 3 - 60;
-        const int cur[2] = {std::clamp(chr[0], 0, character::kCount - 1), std::clamp(chr[1], 0, character::kCount - 1)};
-        const bool has_rand = n < kCols * kRows;
+        grid_.reset(kGridW, kGridH);
+        std::array<int, 4> slots{};
+        for (int p = 0; p < 4; ++p)
+            slots[p] = !joined_[p] ? -1 : on_random_[p] ? n : slot_of(std::clamp(chr[p], 0, character::kCount - 1));
 
-        for (int slot = 0; slot < kCols * kRows; ++slot) {
-            const int col = slot % kCols, row = slot / kCols;
-            const int x = kGridX + col * kPitch, y = kGridY + row * kPitch;
-            const unsigned long long born = std::uint64_t(col + row) * 12;
-            if (slot > n || (slot == n && !has_rand)) {
-                // Clean recessed studio trim in the 3 unused corner slots.
-                rect(x, y, x + kCell, y + kCell, 0x0a0614u);
-                for (int yy = 3; yy < kCell - 2; yy += 3)
-                    rect(x + 2, y + yy, x + kCell - 2, y + yy + 1, 0x161028u);
-                continue;
-            }
-            if (t < born) { rect(x, y, x + kCell, y + kCell, 0x0c0616u); continue; }
-            if (slot == n) {
-                // Classic '?' RANDOM mystery tile
-                const bool pulse = ((t / 260) & 1) != 0;
-                const std::uint32_t top = pulse ? 0x7630a8u : 0x421c68u;
-                for (int yy = 0; yy < kCell; ++yy) rect(x, y + yy, x + kCell, y + yy + 1, mix(top, 0x0c0618u, yy * 195 / kCell));
-                rect(x, y, x + kCell, y + 1, mix(top, 0xffffffu, 70));
-                static constexpr const char* kQ[7] = {".XXX.", "X...X", "...XX", "..XX.", "..X..", ".....", "..X.."};
-                const int qx = x + (kCell - 5) / 2, qy = y + (kCell - 7) / 2;
-                const std::uint32_t qcol = pulse ? 0xfff498u : 0xffd24eu;
-                for (int j = 0; j < 7; ++j)
-                    for (int i = 0; i < 5; ++i)
-                        if (kQ[j][i] == 'X') put(qx + i, qy + j, qcol);
-                continue;
-            }
-            const int cid = order[std::size_t(slot)];
-            const bool p1 = joined_[0] && !on_random_[0] && cur[0] == cid;
-            const bool p2 = joined_[1] && !on_random_[1] && cur[1] == cid;
-            const bool hot = !on_random_[std::size_t(active_)] && cur[active_] == cid;
-            // Subtle signature-colour tint behind each portrait so all 100 pop without visual clutter.
-            const std::uint32_t sig = signature_colour(cid);
-            const std::uint32_t idle_top = mix(0x261a44u, sig, 54);
-            const std::uint32_t top = p1 && p2 ? 0x943ab0u : p1 ? 0xa02838u : p2 ? 0x2846b8u : idle_top;
-            const std::uint32_t bot = mix(0x0c0718u, sig, 18);
-            for (int yy = 0; yy < kCell; ++yy) rect(x, y + yy, x + kCell, y + yy + 1, mix(top, bot, yy * 200 / kCell));
-            // Subtle glossy top edge highlight on every portrait cell.
-            rect(x, y, x + kCell, y + 1, mix(top, 0xffffffu, 45));
+        for (int slot = 0; slot <= n; ++slot) {
+            const int x = slot % kCols * kTileW, y = slot / kCols * kTileH;
+            const bool random = slot == n, hot = slots[active_] == slot;
+            const int width = random ? kGridW - x : kTileW;
+            const int cid = random ? 0 : order[slot];
+            int owner = -1;
+            for (int p = 0; p < 4; ++p)
+                if (slots[p] == slot && (owner < 0 || p == active_)) owner = p;
 
-            const int pal_p = (p2 && !p1) ? 1 : 0;
-            const auto pal = character::palette(m, pal_p, cid, cid == 0 ? style[std::size_t(pal_p)] : 0);
-            chip_canvas_.assign(std::size_t(kCell) * kCell, kClear);
-            if (f >= 0) character::draw_frame(m, cid, pal, f, chip_canvas_, kCell, kCell, kCell / 2 + 2, -27, 1, false);
-            for (int yy = 0; yy < kCell; ++yy)
-                for (int xx = 0; xx < kCell; ++xx) {
-                    const auto v = chip_canvas_[std::size_t(yy) * kCell + xx];
-                    if (v != kClear) put(x + xx, y + yy, v);
-                    const int d = (x + xx + y + yy) - sheen;
-                    if (d >= 0 && d < 6) blend(x + xx, y + yy, 0xffffffu, 36);
-                }
-            if (t < born + 120)
-                for (int yy = 0; yy < kCell; ++yy) for (int xx = 0; xx < kCell; ++xx)
-                    blend(x + xx, y + yy, 0xfffadcu, int(220 - (t - born) * 220 / 120));
-            if (hot) {
-                const auto at = swap_ms_[std::size_t(active_)];
-                if (at && ms >= at && ms - at < 170)
-                    for (int yy = 0; yy < kCell; ++yy) for (int xx = 0; xx < kCell; ++xx)
-                        blend(x + xx, y + yy, 0xffffffu, int(165 - (ms - at) * 165 / 170));
-            }
-        }
-
-        // High-visibility glowing P1 / P2 arcade cursors with orbiting corner sparks.
-        const bool flash = ((t / 190) & 1) != 0;
-        auto colour = [&](int p) -> std::uint32_t {
-            if (locked_[std::size_t(p)]) return 0x40e070u;
-            const std::uint32_t team = p ? 0x3c78ffu : 0xff3030u;
-            return active_ == p && flash ? 0xffffffu : team;
-        };
-        for (int pass = 0; pass < 2; ++pass) {
-            const int pl = pass ? active_ : active_ ^ 1;
-            if (!joined_[std::size_t(pl)]) continue;
-            const int slot = (on_random_[std::size_t(pl)] && has_rand) ? n : slot_of(cur[pl]);
-            if (slot < 0) continue;
-            const int x = kGridX + (slot % kCols) * kPitch, y = kGridY + (slot / kCols) * kPitch;
-            const bool shared = joined_[0] && joined_[1] && !on_random_[0] && !on_random_[1] && cur[0] == cur[1];
-            const std::uint32_t tl = colour(shared ? 0 : pl), br = colour(shared ? 1 : pl);
-            const int pad = 1;
-            if (pass) {
-                const std::uint32_t glow = locked_[std::size_t(pl)] ? 0x40e070u : pl ? 0x3c78ffu : 0xff3030u;
-                for (int r = 1; r <= 2; ++r) {
-                    const int a = r == 1 ? 135 : 55;
-                    const int x0 = x - pad - r, y0 = y - pad - r, x1 = x + kCell + pad - 1 + r, y1 = y + kCell + pad - 1 + r;
-                    for (int i = x0; i <= x1; ++i) { blend(i, y0, glow, a); blend(i, y1, glow, a); }
-                    for (int j = y0 + 1; j < y1; ++j) { blend(x0, j, glow, a); blend(x1, j, glow, a); }
-                }
-            }
-            rect(x - pad, y - pad, x + kCell + pad, y - pad + 2, tl);
-            rect(x - pad, y - pad, x - pad + 2, y + kCell + pad, tl);
-            rect(x - pad, y + kCell + pad - 2, x + kCell + pad, y + kCell + pad, br);
-            rect(x + kCell + pad - 2, y - pad, x + kCell + pad, y + kCell + pad, br);
-            // Compact 1P / 2P corner badge tucked cleanly at the bottom corner.
-            const int tx = pl ? x + kCell - 8 : x - 1, ty = y + kCell - 6;
-            rect(tx, ty, tx + 9, ty + 7, locked_[std::size_t(pl)] ? 0x1c8038u : pl ? 0x2a64e6u : 0xe62a2au);
-            glyphs(tx + 1, ty + 1, pl, 0xffffffu);
-            if (locked_[std::size_t(pl)]) {   // locked in: a tick stays on the portrait
-                static constexpr const char* kTick[4] = {"....X", "...X.", "X.X..", ".X..."};
-                const int bx = pl ? x - 2 : x + kCell - 6, by = y - 2;
-                rect(bx - 1, by - 1, bx + 8, by + 7, 0x0a2c14u);
-                rect(bx, by, bx + 7, by + 6, 0x24b050u);
-                for (int j = 0; j < 4; ++j)
-                    for (int i = 0; i < 5; ++i)
-                        if (kTick[j][i] == 'X') put(bx + 1 + i, by + 1 + j, 0xffffffu);
-            }
+            const int p = std::max(0, owner);
+            const bool locked = owner >= 0 && locked_[owner];
+            const auto light = owner < 0 ? (random ? 0xbc58ffu : signature_colour(cid))
+                                         : locked ? 0x48ff90u : kTeamRgb[owner];
+            grid_.tile(m, x, y, width, random ? -1 : cid, p, style[p], light, owner >= 0, hot, locked, t);
+            for (int q = 0; q < 4; ++q)
+                if (slots[q] == slot)
+                    grid_.badge(q, x, y, width, q >= 2 && slots[q - 2] == slot, kTeamRgb[q], locked_[q]);
         }
     }
 
-    // Balanced word-wrap for comic speech bubbles (1..3 lines).
     static std::vector<std::string> wrap_quote(const std::string& raw, int max_lines = 3) {
         const std::string s = "\"" + raw + "\"";
         if (s.size() <= 13) return {s};
@@ -644,10 +696,9 @@ private:
     }
 
     // ---- arcade-font marquee, typewriter catchphrase bubbles, showcase bar & footer
-    void text_layer(HDC dc, const ArcadeMenuFont* font, int k, int ox, int oy, const std::array<int, 2>& chr,
-                    const std::array<int, 2>& style, unsigned long long t, unsigned long long ms,
+    void text_layer(HDC dc, const ArcadeMenuFont* font, const Viewport& R, const std::array<int, 4>& chr,
+                    const std::array<int, 4>& style, unsigned long long t, unsigned long long ms,
                     const std::map<std::string, std::uint64_t>* kills) {
-        auto R = [&](int x0, int y0, int x1, int y1) { return RECT{ox + x0 * k, oy + y0 * k, ox + x1 * k, oy + y1 * k}; };
         auto fill = [&](RECT r, COLORREF c) { SetDCBrushColor(dc, c); FillRect(dc, &r, static_cast<HBRUSH>(GetStockObject(DC_BRUSH))); };
         auto text = [&](RECT r, const std::string& s, bool large, COLORREF ink, COLORREF paper, UINT align = DT_CENTER) {
             if (font) { font->draw(dc, r, s, large, ink, paper, align); return; }
@@ -658,20 +709,66 @@ private:
         const COLORREF red = RGB(127, 26, 28), gold = RGB(255, 212, 78), dark = RGB(14, 8, 22), white = RGB(240, 240, 232);
         const COLORREF hot = RGB(196, 40, 36), green = RGB(28, 128, 56), dim = RGB(60, 40, 70), hint = RGB(150, 200, 200);
         const bool flash = (t / 180) & 1;
-        const bool ready = locked_[0] && (!joined_[1] || locked_[1]);
-        const COLORREF team_of[2] = {RGB(230, 42, 42), RGB(42, 100, 230)};
+        const bool ready = all_locked();
+        const COLORREF team_of[4] = {RGB(230, 42, 42), RGB(42, 100, 230), RGB(220, 112, 16), RGB(140, 70, 210)};
 
         // Top marquee title banner aligned flush with the centre roster panel.
         RECT title = R(kPanelX0 + 2, 6, kPanelX1 - 2, 18);
         fill(R(kPanelX0, 5, kPanelX1, 19), ready && flash ? RGB(100, 255, 145) : gold);
         fill(title, ready ? green : red);
-        InflateRect(&title, -k * 2, -k);
-        const std::string headline = ready ? (joined_[1] ? "* BOTH PLAYERS READY! *" : "* PLAYER 1 READY! *")
-                                           : "* 100 CONTESTANTS! PICK YOUR FIGHTER! *";
+        title = R(kPanelX0 + 4, 7, kPanelX1 - 4, 17);
+        const int joined_n = int(joined_[0]) + int(joined_[1]) + int(joined_[2]) + int(joined_[3]);
+        const std::string headline = ready ? (joined_n > 2 ? "* " + std::to_string(joined_n) + " PLAYERS READY! *" : joined_n == 2 ? "* BOTH PLAYERS READY! *" : "* PLAYER 1 READY! *")
+                                           : "* " + std::to_string(character::kCount) + " CONTESTANTS! PICK YOUR FIGHTER! *";
         text(title, headline, true, ready && flash ? white : gold, ready ? green : red);
 
+        // The random pick fills the unused end of the last row.
+        const int rx = kGridX + (character::kCount % kCols) * kTileW / 3;
+        const int ry = kGridY + (kRows - 1) * kTileH / 3;
+        text(R(rx + 4, ry + 4, kPanelX1 - 8, ry + 13),
+             "? RANDOM ?", true, gold, RGB(69, 32, 110));
+
+        // Four-player cards: header, name plate and style / kills (no speech bubbles).
+        if (four_mode()) {
+            static constexpr COLORREF kDim[4] = {RGB(84, 24, 30), RGB(24, 40, 84), RGB(80, 44, 12), RGB(52, 30, 84)};
+            for (int p = 0; p < 4; ++p) {
+                const int cx = podium_x(p), top = card_top(p);
+                const bool on = joined_[std::size_t(p)], locked = locked_[std::size_t(p)];
+                const int c = std::clamp(chr[std::size_t(p)], 0, character::kCount - 1);
+                const std::string n = std::to_string(p + 1);
+                RECT tag = R(cx - 23, top + 2, cx + 23, top + 10);
+                const COLORREF tag_paper = locked ? green : on ? team_of[p] : kDim[p];
+                fill(R(cx - 24, top + 1, cx + 24, top + 11), on ? gold : dim);
+                fill(tag, tag_paper);
+                std::string label = on ? "PLAYER " + n : p == 1 ? "P2 DEFAULT" : "PLAYER " + n;
+                if (locked) label = "P" + n + " LOCKED!";
+                else if (on) label = flash ? "> " + label + " <" : ">  " + label + "  <";
+                text(tag, label, false, on || locked ? white : RGB(155, 155, 168), tag_paper);
+                if (!on && p >= 2) {   // an empty seat: how to take it
+                    RECT j1 = R(cx - 23, top + 30, cx + 23, top + 38), j2 = R(cx - 23, top + 40, cx + 23, top + 48);
+                    fill(j1, dark); fill(j2, dark);
+                    text(j1, "PAD " + n, false, hint, dark);
+                    text(j2, "PRESS {A}", false, flash ? gold : white, dark);
+                    continue;
+                }
+                RECT plate = R(cx - 23, top + 61, cx + 23, top + 69);
+                const COLORREF paper = locked ? green : on ? red : dark;
+                fill(R(cx - 24, top + 60, cx + 24, top + 70), locked || on ? gold : dim);
+                fill(plate, paper);
+                text(plate, on_random_[p] ? "RANDOM" : character::name(c), false, locked ? white : on ? gold : white, paper);
+                RECT info = R(cx - 23, top + 70, cx + 23, top + 77);   // a clear row between the text and the card's frame
+                fill(R(cx - 23, top + 70, cx + 23, top + 78), dark);
+                if (on_random_[p]) text(info, "{A} ROLL", false, hint, dark);
+                else if (character::has_styles(c))
+                    text(info, outfit::kOutfits[std::size_t(std::clamp(style[std::size_t(p)], 0, int(outfit::kOutfits.size()) - 1))].name, false, gold, dark);
+                else {
+                    const std::uint64_t kc = kill_count(kills, c);
+                    text(info, format_kills(kc), false, kc ? RGB(130, 232, 255) : RGB(120, 120, 138), dark);
+                }
+            }
+        }
         // Left (P1) & Right (P2) compact podium headers, typewriter catchphrase bubbles, and name/kill plates.
-        for (int p = 0; p < 2; ++p) {
+        for (int p = 0; p < (four_mode() ? 0 : 2); ++p) {
             const int cx = podium_x(p);
             const bool on = joined_[std::size_t(p)], locked = locked_[std::size_t(p)];
             const COLORREF team = team_of[p];
@@ -719,7 +816,7 @@ private:
             const COLORREF paper = locked ? green : on ? red : dark;
             fill(R(cx - 24, kFloorY + 12, cx + 24, kFloorY + 24), locked || on ? gold : dim);
             fill(plate, paper);
-            text(plate, character::name(c), false, locked ? white : on ? gold : white, paper);
+            text(plate, on_random_[p] ? "RANDOM" : character::name(c), false, locked ? white : on ? gold : white, paper);
 
             const std::uint64_t kc = kill_count(kills, c);
             if (character::has_styles(c)) {
@@ -736,15 +833,6 @@ private:
                 RECT rk = R(cx - 23, kFloorY + 37, cx + 23, kFloorY + 46);
                 fill(rk, dark);
                 text(rk, "#" + std::to_string(slot_of(c) + 1) + " OF " + std::to_string(character::kCount), false, to_colorref(mix(sig, 0xffe8a0u, 150)), dark);
-            }
-
-            if (locked) {
-                const unsigned long long age = lock_ms_[std::size_t(p)] && ms >= lock_ms_[std::size_t(p)] ? ms - lock_ms_[std::size_t(p)] : 1000;
-                const int drop = age < 200 ? int(200 - age) / 20 : 0;
-                RECT stamp = R(cx - 22, 68 - drop, cx + 22, 77 - drop);
-                fill(R(cx - 23, 67 - drop, cx + 23, 78 - drop), gold);
-                fill(stamp, green);
-                text(stamp, "LOCKED IN!", false, age < 400 && ((age / 80) & 1) ? gold : white, green);
             }
         }
 
@@ -765,7 +853,7 @@ private:
                 if (character::has_styles(c)) {
                     const std::string sname = outfit::kOutfits[std::size_t(std::clamp(style[p], 0, int(outfit::kOutfits.size()) - 1))].name;
                     const bool pop = style_ms_[p] && ms >= style_ms_[p] && ms - style_ms_[p] < 250;
-                    text(inner, std::string(character::name(c)) + " - {S} STYLE: " + sname, false, pop ? gold : white, paper);
+                    text(inner, std::string(character::name(c)) + (p == 1 ? " - {RB:P} STYLE " : " - {RB:S} STYLE ") + sname, false, pop ? gold : white, paper);
                 } else {
                     const std::uint64_t kc = kill_count(kills, c);
                     const int rank = slot_of(c) + 1;
@@ -782,22 +870,27 @@ private:
         fill(R(129, kH - 13, 191, kH - 4), gold);
         RECT done = R(130, kH - 12, 190, kH - 5);
         fill(done, dpaper);
-        text(done, ready ? "{A} DONE" : "{X:D} DONE", false, ready ? white : gold, dpaper);
+        text(done, four_mode() ? (ready ? "P1 {A} DONE" : "P1 {X:D} DONE") : ready ? "{A} DONE" : "{X:D} DONE", false, ready ? white : gold, dpaper);
         RECT back = R(194, kH - 12, 314, kH - 5);
         fill(back, dark);
-        text(back, "OWN PAD/KEYS  {B} BACK", false, hint, dark);
+        const char* hint_text = !wide_ ? "OWN PAD/KEYS  {B} BACK" :
+            !four_mode() ? "P3/P4 {A} JOIN  {B} BACK" :
+            ready ? "P3/P4 UNRANKED" : active_ < 2 ? "P3/P4 UNRANKED  {B} BACK" :
+            locked_[active_] ? "{B} UNLOCK" : "{B} DROP OUT";
+        text(back, hint_text, false, hint, dark);
     }
 
     bool open_ = false;
+    bool wide_ = true;
     bool accepted_ = false;
     int active_ = 0;
-    std::array<bool, 2> joined_{true, false};
-    std::array<bool, 2> locked_{}, on_random_{};
+    std::array<bool, 4> joined_{true, false, false, false};
+    std::array<bool, 4> locked_{}, on_random_{};
     unsigned long long opened_ = 0;
-    std::array<unsigned long long, 2> swap_ms_{}, style_ms_{}, lock_ms_{};
+    std::array<unsigned long long, 4> swap_ms_{}, style_ms_{}, lock_ms_{};
     std::uint64_t rng_ = 0x2545f4914f6cdd1dull;
     static constexpr std::uint32_t kClear = 0xff00ff01u;
-    std::vector<std::uint32_t> chip_canvas_, layer_;
+    std::vector<std::uint32_t> layer_;
 };
 
 }  // namespace stv::host

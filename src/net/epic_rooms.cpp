@@ -34,10 +34,15 @@ bool transient(EOS_EResult r) {
            r == EOS_EResult::EOS_TooManyRequests || r == EOS_EResult::EOS_ServiceFailure ||
            r == EOS_EResult::EOS_NetworkDisconnected;
 }
+struct Inbox {
+    Packet session;
+    std::vector<Packet> packets;
+};
 struct Route {
     EOS_ProductUserId user{};
     uint64_t seen{}, probe{};
     bool listed{};
+    std::weak_ptr<Inbox> game;
 };
 }
 struct EpicRooms::Impl {
@@ -159,7 +164,7 @@ struct EpicRooms::Impl {
         if (next_id >= 0xffffffffu) return 0;
         auto id = uint32_t(next_id++); routes[id] = {user,now}; return id;
     }
-    void update_directory() {
+    void update_directory(const Lobby* room = nullptr) {
         if (pending || !local || failed || now < retry_at) return;
         if ((!active || !host) && !lobby_id.empty()) {
             EOS_Lobby_DestroyLobbyOptions o{EOS_LOBBY_DESTROYLOBBY_API_LATEST,local,lobby_id.c_str()};
@@ -171,9 +176,9 @@ struct EpicRooms::Impl {
                 else if (transient(d->ResultCode)) { s.retry_at = s.now + s.backoff; s.backoff = std::min<uint64_t>(s.backoff * 2, 60000); }
                 else s.error("Close public listing", d->ResultCode);
             });
-        } else if (active && host && lobby_id.empty()) {
+        } else if (active && host && room && lobby_id.empty()) {
             EOS_Lobby_CreateLobbyOptions o{EOS_LOBBY_CREATELOBBY_API_LATEST};
-            o.LocalUserId = local; o.MaxLobbyMembers = 2;
+            o.LocalUserId = local; o.MaxLobbyMembers = room->seats();
             o.PermissionLevel = EOS_ELobbyPermissionLevel::EOS_LPL_PUBLICADVERTISED;
             o.BucketId = bucket; o.bDisableHostMigration = EOS_TRUE;
             pending = true; message = "Publishing room...";
@@ -193,7 +198,7 @@ struct EpicRooms::Impl {
     // main-menu census can count joinable shows without contacting any host.
     void publish_seats(Lobby* room) {
         if (!active || !host || !room || pending || lobby_id.empty() || failed || now < retry_at) return;
-        const int seats = room->state() == LobbyState::Hosting && room->peer_name().empty() ? 1 : 0;
+        const int seats = int(room->open_seats());
         if (seats == published_seats) return;
         EOS_HLobbyModification mod{};
         EOS_Lobby_UpdateLobbyModificationOptions m{EOS_LOBBY_UPDATELOBBYMODIFICATION_API_LATEST,local,lobby_id.c_str()};
@@ -384,26 +389,46 @@ struct EpicRooms::Impl {
             } else ++it;
         }
     }
+    // EOS receives by channel, not peer. Polling any link must preserve the
+    // other two links' transfers and inputs, even during simultaneous arrivals.
+    void receive_gameplay() {
+        drain(gameplay,[&](auto from, const Packet& packet) {
+            for (auto& [id,r] : routes) {
+                if (r.user != from) continue;
+                auto box = r.game.lock();
+                if (box && box->packets.size() < 256 && packet.size() > box->session.size() &&
+                    std::equal(box->session.begin(),box->session.end(),packet.begin()))
+                    box->packets.emplace_back(packet.begin()+box->session.size(),packet.end());
+                break;
+            }
+        });
+    }
     struct Game : Transport {
         Impl& owner;
         EOS_ProductUserId peer;
-        std::array<u8,16> session{};
-        Game(Impl& s, EOS_ProductUserId p, const LobbyHandoff& h) : owner(s),peer(p) {
+        std::shared_ptr<Inbox> box = std::make_shared<Inbox>();
+        Game(Impl& s, Route& route, const LobbyHandoff& h) : owner(s),peer(route.user) {
+            auto& session = box->session;
+            session.resize(h.membership ? 32 : 16);
             put64(session.data(),h.room_id); put64(session.data()+8,h.session_token);
+            if (h.membership) {
+                put64(session.data()+16,h.local_id);
+                put64(session.data()+24,h.membership);
+            }
+            route.game = box;
         }
         void send(const Packet& bytes) override {
-            Packet packet(session.begin(),session.end());
+            Packet packet = box->session;
             packet.insert(packet.end(),bytes.begin(),bytes.end()); owner.send(peer,gameplay,packet);
             // Let the SDK service input before rollback and confirmed audio,
             // even during a multi-tick catch-up. Keep bulk snapshot sends batched.
-            if (!bytes.empty() && bytes.front() == 'I') owner.flush_gameplay();
+            // Batch all three host sends in the frontend's per-frame flush.
+            if (!bytes.empty() && (bytes.front() == 'I' || (!owner.host && bytes.front() == 'D'))) owner.flush_gameplay();
         }
         std::vector<Packet> poll() override {
             std::vector<Packet> packets;
-            owner.drain(gameplay,[&](auto from,const Packet& p){
-                if (from==peer && p.size()>session.size() && std::equal(session.begin(),session.end(),p.begin()))
-                    packets.emplace_back(p.begin()+session.size(),p.end());
-            });
+            owner.receive_gameplay();
+            packets.swap(box->packets);
             return packets;
         }
     };
@@ -424,6 +449,8 @@ void EpicRooms::close() {
     if (!s.active) return;
     s.active=false;
     if (s.local) {
+        // Service the lobby's final LEAVE before closing the P2P socket.
+        EOS_Platform_Tick(s.platform);
         EOS_P2P_CloseConnectionsOptions o{EOS_P2P_CLOSECONNECTIONS_API_LATEST,s.local,&s.socket};
         EOS_P2P_CloseConnections(s.p2p,&o);
     }
@@ -432,7 +459,7 @@ void EpicRooms::close() {
 void EpicRooms::tick(Lobby* room,uint64_t now) {
     auto& s=*impl_;
     if (!s.platform) return;
-    s.now=now; EOS_Platform_Tick(s.platform); s.update_directory(); s.publish_seats(room);
+    s.now=now; EOS_Platform_Tick(s.platform); s.update_directory(room); s.publish_seats(room);
     s.census_tick();
     if (s.active && room && s.local && !s.failed) s.pump(*room);
 }
@@ -471,7 +498,17 @@ bool EpicRooms::published() const { return impl_->active && impl_->host && !impl
 const std::string& EpicRooms::status() const { return impl_->message; }
 std::unique_ptr<Transport> EpicRooms::transport(const LobbyHandoff& h) {
     auto it=impl_->routes.find(h.control.ip);
-    if (it==impl_->routes.end()) return {};
-    return std::make_unique<Impl::Game>(*impl_,it->second.user,h);
+    if (it==impl_->routes.end() || !it->second.game.expired()) return {};
+    return std::make_unique<Impl::Game>(*impl_,it->second,h);
+}
+std::unique_ptr<Transport> EpicRooms::transport(const Lobby& host,const LobbyHandoff::Guest& guest) {
+    if (!host.live() || !guest.membership) return {};
+    LobbyHandoff h;
+    h.control = guest.control;
+    h.room_id = host.room_id();
+    h.session_token = host.session_token();
+    h.local_id = guest.node_id;
+    h.membership = guest.membership;
+    return transport(h);
 }
 }

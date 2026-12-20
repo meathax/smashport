@@ -142,7 +142,7 @@ else()
  target_compile_options(stv_pc_frontend PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
-add_library(stv_gsp STATIC src/gsp/machine.cpp src/gsp/gfx.cpp src/gsp/run.cpp src/gsp/enhanced.cpp src/gsp/state.cpp src/gsp/variants.cpp src/gsp/companions.cpp src/gsp/turrets.cpp)
+add_library(stv_gsp STATIC src/gsp/machine.cpp src/gsp/gfx.cpp src/gsp/run.cpp src/gsp/enhanced.cpp src/gsp/state.cpp src/gsp/variants.cpp src/gsp/companions.cpp src/gsp/turrets.cpp src/gsp/extra_players.cpp)
 target_include_directories(stv_gsp PUBLIC include PRIVATE "${STV_GENERATED}/l8")
 target_link_libraries(stv_gsp PUBLIC stv_base)
 # ---- Translated sound program (PLAN P6): MC6809E code from the user's sound ROMs,

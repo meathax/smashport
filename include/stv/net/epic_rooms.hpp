@@ -4,7 +4,7 @@
 #include <filesystem>
 
 namespace stv::net {
-// The directory advertises hosts. The existing room protocol owns both seats,
+// The directory advertises hosts. The existing room protocol owns the seats,
 // compatibility, admission and handoff. EOS product user IDs identify packet senders.
 class EpicRooms {
 public:
@@ -18,6 +18,7 @@ public:
     void flush();   // put queued gameplay packets on the wire now
     const std::string& status() const;
     std::unique_ptr<Transport> transport(const LobbyHandoff& handoff);
+    std::unique_ptr<Transport> transport(const Lobby& host, const LobbyHandoff::Guest& guest);
     // Main-menu census: signs in and counts the directory every 15 s while
     // watched and no room is open. Hosts publish SEATS/BUILD attributes so a
     // census can tell live shows from ones with a seat this build can take.

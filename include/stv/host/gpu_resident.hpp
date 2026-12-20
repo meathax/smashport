@@ -28,7 +28,7 @@ public:
  // index 0 unused) and optional 4 floats of extended motion per tag
  // (Machine::presentation_motion_ext: {err_x, err_y, draw_order, depth}).
  // Empty spans turn the layer off.
- static constexpr size_t kMotionTagCapacity = 446;
+ static constexpr size_t kMotionTagCapacity = 448;   // Machine::motion_tag_count (6 companion bodies: AI roster + players 3/4)
  void set_motion_layer(std::span<const uint16_t> tags,std::span<const uint16_t> background,
                        std::span<const float> motion,std::span<const float> motion_ext={});
  // GPU-native game-show canvas (547x256 or 410x256 colour-keyed B8G8R8A8, uploaded

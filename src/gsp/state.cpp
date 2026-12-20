@@ -19,12 +19,14 @@ constexpr char kVariantTag[4] = {'V', 'A', 'R', '1'};
 constexpr char kSkillTag[4] = {'S', 'K', 'L', '1'};
 // Optional enhanced trailer: Widescreen deployable turrets (TurretState, non-empty only).
 constexpr char kTurretTag[4] = {'T', 'U', 'R', '1'};
-// Optional enhanced trailer: Widescreen local AI companions (CompanionState, non-empty only).
+// Optional enhanced trailer: Widescreen AI companions and the shared runtime P3/P4 bodies use (non-empty only).
 constexpr char kCompanionTag[4] = {'C', 'M', 'P', '1'};
 // Optional enhanced trailer: Widescreen combat wave director (CombatWaveState, non-empty only).
 constexpr char kCombatWaveTag[4] = {'C', 'W', 'V', '1'};
 // Widescreen difficulty above NORMAL (one byte). NORMAL writes nothing: its snapshots keep the previous layout.
 constexpr char kDifficultyTag[4] = {'D', 'I', 'F', '1'};
+// Optional enhanced trailer: Widescreen players 3 and 4 (ExtraPlayerState, non-empty only).
+constexpr char kExtraPlayersTag[4] = {'X', 'P', 'L', '1'};
 // Crowd timing has hysteresis. Death facing changes the display queue in RAM.
 // Neither latch can be reconstructed from the current enemy/player positions.
 constexpr char kLatchTag[4] = {'L', 'T', 'C', '1'};
@@ -46,6 +48,97 @@ static_assert(std::is_trivially_copyable_v<VariantState>);
 static_assert(std::is_trivially_copyable_v<TurretState>);
 static_assert(std::is_trivially_copyable_v<CompanionState>);
 static_assert(std::is_trivially_copyable_v<Machine::CombatWaveState>);
+// No padding: an uninitialized gap would put stack bytes in a snapshot (and its hash).
+static_assert(std::has_unique_object_representations_v<VariantState> && std::has_unique_object_representations_v<TurretState> &&
+              std::has_unique_object_representations_v<CompanionState> && std::has_unique_object_representations_v<ExtraPlayerState> &&
+              std::has_unique_object_representations_v<Machine::CombatWaveState>);
+static_assert(sizeof(kExtraPlayersTag) + sizeof(ExtraPlayerState) != 24, "must not look like the legacy 24-byte tail");
+bool valid_xplayers(const ExtraPlayerState& x) {
+    for (const auto& p : x.p)
+        if (p.joined > 1 || p.char_id >= kCompanionCharacterCount || p.outfit > 15 || p.played > 1 ||
+            p.msg >= u8(ExtraMessage::Count) || p.body.aggro_guard >= 2 || p.body.state > u8(CompanionPhase::RoomClearExit) ||
+            p.body_config.enabled > 1 || p.body_config.char_id >= kCompanionCharacterCount ||
+            (p.body_config.enabled && p.body_config.style != kCompanionHumanStyle)) return false;
+    for (const auto& k : x.marks)
+        if (k.player >= kExtraPlayers || k.obj > object_slots) return false;
+    return x.next_mark < ExtraPlayerState::kMarks && x.game <= 2 && x.team_seat <= 1 && x.any_joined <= 1 && x.bomb_by <= kExtraPlayers;
+}
+
+// CMP1 keeps its layout: the roster's slots 0..3 and the shared beams/lobs. Players 3/4's bodies
+// (slots 4/5) ride in XPL1 (ExtraPlayer::body), so games without them keep their bytes.
+struct CompanionStateV1 {
+    CompanionSlotConfig config[kMaxCompanions]{};
+    CompanionActor actors[kMaxCompanions]{};
+    CompanionBeam beams[CompanionState::kMaxBeams]{};
+    CompanionLob lobs[CompanionState::kMaxLobs]{};
+    u16 active_circuit{0xffffu}, active_wave{0xffffu}, last_gamestate{0}, door_open_ticks{0};
+    s16 prev_world_x{0}, prev_world_y{0};
+    u8 room1_entered{0}, had_prev_room{0}, trans_door{0}, room_flags{0};
+    u32 rng_state{0x434d5031u}, last_sfx_frame{0}, last_hurt_sfx_frame{0};
+};
+static_assert(std::is_trivially_copyable_v<CompanionStateV1>);
+static_assert(sizeof(CompanionStateV1) + (kCompanionSlots - kMaxCompanions) * (sizeof(CompanionSlotConfig) + sizeof(CompanionActor)) ==
+              sizeof(CompanionState), "CMP1 is CompanionState without the player 3/4 slots");
+CompanionStateV1 legacy_companions(const CompanionState& c) {
+    CompanionStateV1 v{};
+    std::memcpy(v.config, c.config, sizeof v.config);
+    std::memcpy(v.actors, c.actors, sizeof v.actors);
+    std::memcpy(v.beams, c.beams, sizeof v.beams);
+    std::memcpy(v.lobs, c.lobs, sizeof v.lobs);
+    v.active_circuit = c.active_circuit; v.active_wave = c.active_wave; v.last_gamestate = c.last_gamestate;
+    v.door_open_ticks = c.door_open_ticks; v.prev_world_x = c.prev_world_x; v.prev_world_y = c.prev_world_y;
+    v.room1_entered = c.room1_entered; v.had_prev_room = c.had_prev_room; v.trans_door = c.trans_door;
+    v.room_flags = c.room_flags; v.rng_state = c.rng_state; v.last_sfx_frame = c.last_sfx_frame;
+    v.last_hurt_sfx_frame = c.last_hurt_sfx_frame;
+    return v;
+}
+// Slots 0..3 and the shared state from CMP1; slots 4/5 cleared (restore_xplayer_bodies fills them).
+void set_legacy_companions(CompanionState& c, const CompanionStateV1& v) {
+    c = {};
+    std::memcpy(c.config, v.config, sizeof v.config);
+    std::memcpy(c.actors, v.actors, sizeof v.actors);
+    std::memcpy(c.beams, v.beams, sizeof v.beams);
+    std::memcpy(c.lobs, v.lobs, sizeof v.lobs);
+    c.active_circuit = v.active_circuit; c.active_wave = v.active_wave; c.last_gamestate = v.last_gamestate;
+    c.door_open_ticks = v.door_open_ticks; c.prev_world_x = v.prev_world_x; c.prev_world_y = v.prev_world_y;
+    c.room1_entered = v.room1_entered; c.had_prev_room = v.had_prev_room; c.trans_door = v.trans_door;
+    c.room_flags = v.room_flags; c.rng_state = v.rng_state; c.last_sfx_frame = v.last_sfx_frame;
+    c.last_hurt_sfx_frame = v.last_hurt_sfx_frame;
+}
+bool legacy_companions_empty(const CompanionState& c) {
+    for (int i = 0; i < kMaxCompanions; ++i)
+        if (c.config[i].enabled || c.actors[i].state != u8(CompanionPhase::Inactive)) return false;
+    for (const auto& b : c.beams) if (b.active) return false;
+    for (const auto& l : c.lobs) if (l.active) return false;
+    return true;
+}
+// CMP1 also carries the shared runtime scalars (room/wave tracking, RNG) that P3/P4's
+// bodies depend on, so it is written whenever either part is in use.
+bool companions_in_snapshot(const CompanionState& c) {
+    if (!legacy_companions_empty(c)) return true;
+    for (int i = kMaxCompanions; i < kCompanionSlots; ++i)
+        if (c.config[i].enabled || c.actors[i].state != u8(CompanionPhase::Inactive)) return true;
+    return false;
+}
+// XPL1 as written: the live players 3/4 plus their bodies.
+ExtraPlayerState xplayers_out(const Machine& m) {
+    ExtraPlayerState x = m.xplayers;
+    for (int k = 0; k < kExtraPlayers; ++k) {
+        x.p[k].body = m.companions.actors[extra_player_slot(k)];
+        x.p[k].body_config = m.companions.config[extra_player_slot(k)];
+    }
+    return x;
+}
+void restore_xplayer_bodies(CompanionState& c, ExtraPlayerState& x) {
+    for (int k = 0; k < kExtraPlayers; ++k) {
+        auto& p = x.p[k];
+        const int slot = extra_player_slot(k);
+        c.actors[slot] = p.body;
+        c.config[slot] = p.body_config;
+        p.body = {};
+        p.body_config = {};
+    }
+}
 
 bool valid_turrets(const TurretState& ts) {
     for (const auto& t : ts.turrets) {
@@ -61,10 +154,10 @@ bool valid_companions(const CompanionState& cs) {
         if (a.aggro_guard >= 2) return false;
     }
     for (const auto& b : cs.beams) {
-        if (b.active && b.slot >= kMaxCompanions) return false;
+        if (b.active && b.slot >= kCompanionSlots) return false;
     }
     for (const auto& l : cs.lobs) {
-        if (l.active && (l.slot >= kMaxCompanions || l.char_id >= kCompanionCharacterCount || l.owner >= 2)) return false;
+        if (l.active && (l.slot >= kCompanionSlots || l.char_id >= kCompanionCharacterCount || l.owner >= 2)) return false;
     }
     return true;
 }
@@ -175,14 +268,20 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
     const u8 flags = with_prog ? 1 : 0;
     sz.pod(flags);
     fields(sz, *this, with_prog);
+    const CompanionStateV1 cmp1 = enhanced ? legacy_companions(companions) : CompanionStateV1{};
+    const ExtraPlayerState xpl1 = enhanced ? xplayers_out(*this) : ExtraPlayerState{};
+    // Even with no remaining bodies, a continue reuses the room flags and RNG.
+    // Losing them on a rollback between last life and buy-in changes the entry door.
+    const bool keep_companions = enhanced && (xpl1.any_joined || companions_in_snapshot(companions));
     if (enhanced) {
         sz.pod(aim_inputs); sz.pod(shot_aim); sz.pod(shot_muzzles); sz.pod(move_inputs);
         if (variant_mode || !variant_state_empty()) { sz.raw(kVariantTag, sizeof kVariantTag); sz.pod(variants); }
         if (!skill.empty()) { sz.raw(kSkillTag, sizeof kSkillTag); sz.pod(skill); }
         if (!turrets.empty()) { sz.raw(kTurretTag, sizeof kTurretTag); sz.pod(turrets); }
-        if (!companions.empty()) { sz.raw(kCompanionTag, sizeof kCompanionTag); sz.pod(companions); }
+        if (keep_companions) { sz.raw(kCompanionTag, sizeof kCompanionTag); sz.pod(cmp1); }
         if (!combat_wave.empty()) { sz.raw(kCombatWaveTag, sizeof kCombatWaveTag); sz.pod(combat_wave); }
         if (difficulty) { sz.raw(kDifficultyTag, sizeof kDifficultyTag); sz.pod(difficulty); }
+        if (!xpl1.empty()) { sz.raw(kExtraPlayersTag, sizeof kExtraPlayersTag); sz.pod(xpl1); }
         write_latches(sz, *this);
     }
     out.resize(sz.n);
@@ -197,9 +296,10 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         if (variant_mode || !variant_state_empty()) { o.raw(kVariantTag, sizeof kVariantTag); o.pod(variants); }
         if (!skill.empty()) { o.raw(kSkillTag, sizeof kSkillTag); o.pod(skill); }
         if (!turrets.empty()) { o.raw(kTurretTag, sizeof kTurretTag); o.pod(turrets); }
-        if (!companions.empty()) { o.raw(kCompanionTag, sizeof kCompanionTag); o.pod(companions); }
+        if (keep_companions) { o.raw(kCompanionTag, sizeof kCompanionTag); o.pod(cmp1); }
         if (!combat_wave.empty()) { o.raw(kCombatWaveTag, sizeof kCombatWaveTag); o.pod(combat_wave); }
         if (difficulty) { o.raw(kDifficultyTag, sizeof kDifficultyTag); o.pod(difficulty); }
+        if (!xpl1.empty()) { o.raw(kExtraPlayersTag, sizeof kExtraPlayersTag); o.pod(xpl1); }
         write_latches(o, *this);
     }
 }
@@ -273,11 +373,13 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 chk.pod(ts);
                 if (!chk.ok || !valid_turrets(ts)) return false;
             }
-            if (chk.ok && in.size() - chk.at >= sizeof kCompanionTag + sizeof(companions) &&
+            if (chk.ok && in.size() - chk.at >= sizeof kCompanionTag + sizeof(CompanionStateV1) &&
                 std::memcmp(in.data() + chk.at, kCompanionTag, sizeof kCompanionTag) == 0) {
                 chk.at += sizeof kCompanionTag;
+                CompanionStateV1 v{};
+                chk.pod(v);
                 CompanionState cs{};
-                chk.pod(cs);
+                set_legacy_companions(cs, v);
                 if (!chk.ok || !valid_companions(cs)) return false;
             }
             if (chk.ok && in.size() - chk.at >= sizeof kCombatWaveTag + sizeof(combat_wave) &&
@@ -291,6 +393,13 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 u8 level = 0;
                 chk.pod(level);
                 if (level == 0 || level >= kDifficultyCount) return false;
+            }
+            if (chk.ok && in.size() - chk.at >= sizeof kExtraPlayersTag + sizeof(xplayers) &&
+                std::memcmp(in.data() + chk.at, kExtraPlayersTag, sizeof kExtraPlayersTag) == 0) {
+                chk.at += sizeof kExtraPlayersTag;
+                ExtraPlayerState xs{};
+                chk.pod(xs);
+                if (!chk.ok || !valid_xplayers(xs)) return false;
             }
             read_latches(chk, saved_crowd, saved_facing);
             if (chk.ok && in.size() - chk.at == 24) chk.at += 24;
@@ -306,7 +415,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         static const TurretState kNoTurrets{};
         static const CompanionState kNoCompanions{};
         static const CombatWaveState kNoCombatWave{};
-        bool has_var = false, has_skl = false, has_tur = false, has_cmp = false, has_cwv = false, has_dif = false;
+        bool has_var = false, has_skl = false, has_tur = false, has_cmp = false, has_cwv = false, has_dif = false, has_xpl = false;
         if (enhanced && i.at < in.size()) {
             i.pod(aim_inputs); i.pod(shot_aim);
             if (i.at < in.size()) i.pod(shot_muzzles); else shot_muzzles = {};
@@ -329,10 +438,12 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.pod(turrets);
                 has_tur = true;
             }
-            if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof(companions) &&
+            if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof(CompanionStateV1) &&
                 std::memcmp(in.data() + i.at, kCompanionTag, sizeof kCompanionTag) == 0) {
                 i.at += sizeof kCompanionTag;
-                i.pod(companions);
+                CompanionStateV1 v{};
+                i.pod(v);
+                set_legacy_companions(companions, v);
                 has_cmp = true;
             }
             if (i.ok && in.size() - i.at >= sizeof kCombatWaveTag + sizeof(combat_wave) &&
@@ -347,6 +458,12 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.pod(difficulty);
                 has_dif = true;
             }
+            if (i.ok && in.size() - i.at >= sizeof kExtraPlayersTag + sizeof(xplayers) &&
+                std::memcmp(in.data() + i.at, kExtraPlayersTag, sizeof kExtraPlayersTag) == 0) {
+                i.at += sizeof kExtraPlayersTag;
+                i.pod(xplayers);
+                has_xpl = true;
+            }
         } else {
             aim_inputs = {}; shot_aim = {}; shot_muzzles = {}; move_inputs = {};
         }
@@ -356,6 +473,8 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         if (!has_cmp) companions = kNoCompanions;
         if (!has_cwv) combat_wave = kNoCombatWave;
         if (!has_dif) difficulty = 0;
+        if (!has_xpl) xplayers = {};
+        if (enhanced) restore_xplayer_bodies(companions, xplayers);
         crowd = saved_crowd;
         death_mirror = saved_facing;
         ++palette_epoch;
@@ -400,10 +519,12 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.pod(staged.turrets);
                 if (i.ok && !valid_turrets(staged.turrets)) return false;
             }
-            if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof staged.companions &&
+            if (i.ok && in.size() - i.at >= sizeof kCompanionTag + sizeof(CompanionStateV1) &&
                 std::memcmp(in.data() + i.at, kCompanionTag, sizeof kCompanionTag) == 0) {
                 i.at += sizeof kCompanionTag;
-                i.pod(staged.companions);
+                CompanionStateV1 v{};
+                i.pod(v);
+                set_legacy_companions(staged.companions, v);
                 if (i.ok && !valid_companions(staged.companions)) return false;
             }
             if (i.ok && in.size() - i.at >= sizeof kCombatWaveTag + sizeof staged.combat_wave &&
@@ -417,6 +538,13 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 i.pod(staged.difficulty);
                 if (i.ok && (staged.difficulty == 0 || staged.difficulty >= kDifficultyCount)) return false;
             }
+            if (i.ok && in.size() - i.at >= sizeof kExtraPlayersTag + sizeof staged.xplayers &&
+                std::memcmp(in.data() + i.at, kExtraPlayersTag, sizeof kExtraPlayersTag) == 0) {
+                i.at += sizeof kExtraPlayersTag;
+                i.pod(staged.xplayers);
+                if (i.ok && !valid_xplayers(staged.xplayers)) return false;
+            }
+            restore_xplayer_bodies(staged.companions, staged.xplayers);
             read_latches(i, staged.crowd, staged.death_mirror);
             // Older widescreen snapshots appended two 12-byte movement records.
             if (i.ok && in.size() - i.at == 24) i.at += 24;
@@ -455,6 +583,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
         companions=staged.companions;
         combat_wave=staged.combat_wave;
         difficulty=staged.difficulty;
+        xplayers=staged.xplayers;
         ++palette_epoch;
         sprite_coverage.swap(staged.sprite_coverage);
         display_queue_coverage.swap(staged.display_queue_coverage);

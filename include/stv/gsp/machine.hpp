@@ -9,6 +9,7 @@
 #include "stv/gsp/variant_state.hpp"
 #include "stv/gsp/turrets.hpp"
 #include "stv/gsp/companions.hpp"
+#include "stv/gsp/extra_players.hpp"
 #include "stv/gsp/difficulty.hpp"
 #include <array>
 #include <functional>
@@ -191,7 +192,7 @@ struct Machine {
     // then companions, companion lobs and one stationary tag per turret.
     static constexpr u16 static_foreground_tag = u16(object_slots + 1);
     static constexpr u16 companion_tag_base = u16(object_slots + 2);
-    static constexpr u16 companion_lob_tag_base = u16(companion_tag_base + kMaxCompanions);
+    static constexpr u16 companion_lob_tag_base = u16(companion_tag_base + kCompanionSlots);
     static constexpr u16 turret_tag_base = u16(companion_lob_tag_base + CompanionState::kMaxLobs);
     static constexpr std::size_t motion_tag_count = std::size_t(turret_tag_base) + TurretState::kMaxTurrets;
     std::vector<std::array<float, 4>> presentation_motion;       // {step_x, step_y, frames, age}
@@ -205,7 +206,7 @@ struct Machine {
         u64 last_frame{};
         bool valid{};
     };
-    std::array<CompanionMotionHist, kMaxCompanions> companion_motion_hist{};
+    std::array<CompanionMotionHist, kCompanionSlots> companion_motion_hist{};
     std::array<CompanionMotionHist, CompanionState::kMaxLobs> companion_lob_motion_hist{};
     u16 dma_object_tag{};
     s32 dma_object_depth{kDepthBackground};
@@ -311,6 +312,12 @@ struct Machine {
     // Widescreen-only local AI Companions (up to 4 smart squadmates, src/gsp/companions.cpp).
     // Serialized as optional trailer "CMP1" when non-empty. Strictly excluded online/Classic.
     CompanionState companions;
+    // Widescreen-only human players 3 and 4 (src/gsp/extra_players.cpp): controls, credits,
+    // lives and score of the fighters on body slots 4-5. Trailer "XPL1" when non-empty.
+    ExtraPlayerState xplayers;
+    // Development trials only (tools/lockstep/balance_trial.cpp): players 3/4 joined as usual but
+    // steered by the AI companion logic, to measure team balance. Never set by the player; not saved.
+    bool xplayers_autopilot{};
     // Widescreen difficulty (include/stv/gsp/difficulty.hpp): 0 NORMAL, 1 HARD, 2 INSANE. Set by the
     // player's game setup, a room's host or a replay proof; never read by Classic 4:3.
     u8 difficulty{0};
@@ -364,7 +371,10 @@ struct Machine {
         std::uint64_t clear_frame{}, season_frame{};
     };
     EnhancedReport score_report;
-    bool variants_active() const { return enhanced && variant_mode != 0; }
+    // P3/P4 shots and pickups need the same dispatch hooks. With the classic
+    // arsenal, variant_roll still returns None. Keep ticking outstanding shots
+    // after the last extra life is lost, until this game ends.
+    bool variants_active() const { return enhanced && (variant_mode || xplayers.any_joined); }
     // Retail hook point (tools/gsp2cpp/emit.py). Returns 0 to continue with the
     // retail instruction, otherwise the PC to continue from.
     u32 variant_hook(u32 pc);
@@ -396,7 +406,7 @@ struct Machine {
     std::array<std::shared_ptr<const std::vector<u8>>, 2> player_gfx{};
     std::array<int, 2> player_gfx_bank{-1, -1};
     // AI companion skin graphics (presentation cache, never serialized; banks 55..58).
-    std::array<std::shared_ptr<const std::vector<u8>>, kMaxCompanions> companion_gfx{};
+    std::array<std::shared_ptr<const std::vector<u8>>, kCompanionSlots> companion_gfx{};   // slots 4/5: players 3/4
     // Variant pickup emblem (variant_emblems.hpp) for the DMA record being drawn: rows, or null.
     // Pens are resolved from the record's own palette bank; the frame keeps its retail pens. Only
     // effects scale with variant_grade(): 1 slow glint; 2 adds stripe pulse and sparks; 3 (very rare)
@@ -616,10 +626,12 @@ void enhanced_continue_penalty(Machine& m, u32 player_data);
 u32 bcd_half(u32 bcd);
 u32 bcd_add_clamped(u32 a, u32 b);
 bool enhanced_kill_points_halved(Machine& m);
-u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data);
+u32 enhanced_kill_award(Machine& m, u32 amount_bcd, u32 player_data, u32 enemy_object = 0);
 // Chain bonus for a finished chain of `kills` (each kill within 90 frames of
 // the previous one): 100 x (kills - 9) from ten kills, at most 5,000. BCD.
 u32 enhanced_chain_bonus(unsigned kills);
+// A skill bonus in points at the difficulty's and team's share (P1/P2's chains and players 3/4's).
+u32 enhanced_skill_bonus(Machine& m, u32 points);
 // ROBO GOTIT after the wave copy (ROBO.ASM:1250): co-op scales the ordinary
 // grunt/robot/orb release counts by 1.3 (robots at most 1023) and the room
 // baseline (start frame, lives, ordinary budget) is recorded.

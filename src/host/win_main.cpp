@@ -10,6 +10,7 @@
 #include <deque>
 #include <future>
 #include <windows.h>
+#include <share.h>
 #include <commdlg.h>
 #include <objbase.h>
 #include <shellapi.h>
@@ -410,7 +411,7 @@ struct StageTiming {
 StageTiming g_time_sim, g_time_scene, g_time_present, g_time_core, g_time_ymsync, g_time_mix, g_time_prep;
 std::filesystem::path g_rom_path;
 bool g_restart_requested = false, g_disconnect_requested = false;
-bool g_connecting = false, g_cancel_connect = false;
+bool g_connecting = false, g_cancel_connect = false, g_start_connect = false;
 enum class ConfirmAction { None, Restart, MainMenu, Disconnect, Quit, Unranked };
 ConfirmAction g_confirm = ConfirmAction::None;
 bool g_confirm_yes = false;
@@ -562,10 +563,10 @@ bool g_char_kills_dirty = false;
 stv::host::ReplayPlayback g_lbr;
 stv::host::LeaderboardSprites g_lb_sprites;
 std::vector<stv::net::PlayerInput> g_script1, g_script2;   // STV_HOST_INPUTS scenario (frames from power-on)
-struct RoomInputs { u32 p1, p2; u16 frames; std::optional<u16> local_switches; };
+struct RoomInputs { stv::net::PlayerInput p1, p2; u16 frames; std::optional<u16> local_switches; };
 u32 g_room_frames = 0;
 std::vector<RoomInputs> g_room_history;
-void record_room_frame(u32 p1, u32 p2, std::optional<u16> local_switches = {}) {
+void record_room_frame(stv::net::PlayerInput p1, stv::net::PlayerInput p2, std::optional<u16> local_switches = {}) {
     ++g_room_frames;
     if (!g_room_history.empty()) {
         auto& last = g_room_history.back();
@@ -576,6 +577,8 @@ void record_room_frame(u32 p1, u32 p2, std::optional<u16> local_switches = {}) {
 // Local play samples switches before running the coupled frame. Keep that
 // original edge when reconstructing an already-running solo or couch game.
 void record_local_frame() {
+    // Players 3/4 are not in the 1-2 player replay proof: a run they joined is not ranked.
+    if (g_m.xplayers.any_joined && g_proof.valid()) g_proof.taint();
     if (!g_record_local && !g_proof.valid()) return;
     const u16 controls = ~g_m.ports[0], switches = ~g_m.ports[1];
     const u32 p1 = (u32(g_m.move_inputs[0]) << 16) | g_m.aim_inputs[0] | (controls & 255) |
@@ -583,10 +586,12 @@ void record_local_frame() {
     const u32 p2 = (u32(g_m.move_inputs[1]) << 16) | g_m.aim_inputs[1] | (controls >> 8) |
         ((switches & 2) ? 0x100 : 0) | ((switches & 32) ? 0x200 : 0);
     if (g_script1.empty()) g_proof.add(p1,p2,g_m.ports[1]);   // scripted runs record at the vblank instead
-    if (g_record_local) record_room_frame(p1,p2,g_m.ports[1]);
+    if (g_record_local)
+        record_room_frame(stv::net::make_input(p1, g_m.xplayers.p[0].input),
+                          stv::net::make_input(p2, g_m.xplayers.p[1].input), g_m.ports[1]);
 }
 
-std::string g_room_guest;
+std::string g_room_guest;   // the hosted room's guest names, ";"-terminated, for join/leave notices
 std::string g_room_notice;
 ULONGLONG g_room_notice_until = 0;
 int g_launch_mode = -1;
@@ -729,6 +734,38 @@ void read_controls(u16& in0, u16& in1, std::array<u32,2>* angles=nullptr) {
     if (key_down('9')) in1 |= 0x0040;          // service credit
 }
 
+// Widescreen players 3/4: pads 3/4 (keyboard stays with players 1/2), as one
+// stv::gsp::ExtraPlayer::input word. BACK drops a coin into the shared credits, START or A
+// joins (carrying the player's character and style from the settings) or continues.
+// Online, each PC's second player plays as P3 (host) or P4 (guest) on pad 2, else pad 3.
+const stv::gsp::Machine& player_machine();   // the online machine, else g_m (defined after g_net)
+u32 extra_player_input(int k, int pad_slot = -1) {
+    if (!g_enhanced || g_menu || g_paused || g_lbr.active()) return 0;
+    auto s = g_pad_router.game(pad_slot >= 0 ? pad_slot : 2 + k);
+    if (pad_slot >= 0 && !s.connected) s = g_pad_router.game(2);
+    if (!s.connected) return 0;
+    const stv::gsp::Machine& m = player_machine();
+    u32 mv = u32(s.move) | (s.buttons & 15u);   // left stick or d-pad
+    const u32 fr = s.fire;
+    u32 v = 0;
+    if (s.motion) {
+        const int dx = static_cast<std::int8_t>(s.motion & 255), dy = static_cast<std::int8_t>(s.motion >> 8);
+        mv = u32((dx < 0 ? 4 : dx > 0 ? 8 : 0) | (dy < 0 ? 1 : dy > 0 ? 2 : 0));
+        v |= u32(s.motion) << 16;
+    }
+    if (s.aim) v |= u32(s.aim) << 10;
+    v |= u32(arcade_contacts(u16(mv))) | (u32(arcade_contacts(u16(fr))) << 4);
+    if (s.buttons & stv::host::PadBack) v |= stv::gsp::kXpCoin;
+    if (s.buttons & (stv::host::PadStart | stv::host::PadA)) v |= stv::gsp::kXpStart;
+    if ((v & stv::gsp::kXpStart) && !m.xplayers.p[k].joined)
+    {
+        // Online the second local player is this PC's "player 2" pick in the character select.
+        const std::size_t pick = pad_slot >= 0 ? 1u : std::size_t(2 + k);
+        v = stv::gsp::xp_join_input(v, g_settings.character[pick], g_settings.outfit[pick]);
+    }
+    return v;
+}
+
 // STV_HOST_INPUTS=FILE replays a recorded scenario (lockstep input format) instead of
 // the controls, frame by frame from power-on (soak and gameplay automation).
 
@@ -737,7 +774,7 @@ void read_controls(u16& in0, u16& in1, std::array<u32,2>* angles=nullptr) {
 void apply_script(u64 frame) {
     const bool in = frame < g_script1.size();
     const stv::net::PlayerInput p1 = in ? g_script1[frame] : 0, p2 = in ? g_script2[frame] : 0;
-    g_proof.add(p1, p2, std::nullopt);
+    g_proof.add(stv::net::primary_input(p1), stv::net::primary_input(p2), std::nullopt);
     stv::net::apply_inputs(g_m, p1, p2);
 }
 
@@ -746,6 +783,12 @@ void sample_inputs() {
     u16 in0, in1;
     std::array<u32,2> angles{};
     read_controls(in0, in1, &angles);
+    if (g_enhanced) {
+        const u32 p3 = extra_player_input(0), p4 = extra_player_input(1);
+        if (p3 & stv::gsp::kXpCoin) in1 |= 0x0001;   // coins share the retail coin 1/2 slots
+        if (p4 & stv::gsp::kXpCoin) in1 |= 0x0002;
+        stv::gsp::extra_players_apply_input(g_m, p3, p4);
+    }
     g_m.move_inputs = {u16(angles[0]>>16),u16(angles[1]>>16)};
     g_m.aim_inputs = g_enhanced ? std::array<u16,2>{u16(angles[0] | (in0 & 0xf0)), u16(angles[1] | ((in0 >> 8) & 0xf0))} : std::array<u16,2>{};
     g_m.ports[0] = u16(~in0);
@@ -754,12 +797,15 @@ void sample_inputs() {
 
 // Online co-op: this PC's player uses the player 1 controls (keys and pad 1).
 stv::net::PlayerInput online_join_input(stv::net::PlayerInput input);
+u32 online_extra_input();
 stv::net::PlayerInput local_player_input() {
     u16 in0, in1;
     std::array<u32,2> angles{};
     read_controls(in0, in1, &angles);
     auto input = stv::net::PlayerInput(angles[0] | (in0 & 0xff) | (in1 & 0x1 ? 0x100 : 0) | (in1 & 0x4 ? 0x200 : 0));
     input = online_join_input(input);
+    // This PC's second player: P3 on the host, P4 on the guest (stv::net::extra_input).
+    input |= stv::net::PlayerInput(online_extra_input()) << 32;
     return input;
 }
 
@@ -869,14 +915,14 @@ void install_companion_assets(Machine& m) {
         u64 resets = ~0ull, rev = ~0ull;
         bool enhanced = false, empty = true;
         int p0_char = -1;
-        std::array<stv::gsp::CompanionSlotConfig, stv::gsp::kMaxCompanions> cfg{};
+        std::array<stv::gsp::CompanionSlotConfig, stv::gsp::kCompanionSlots> cfg{};
     };
     static State last;
     const bool empty = !m.enhanced || m.companions.empty();
     const int p0_char = player_character(0);
     bool same_cfg = !empty && !last.empty;
     if (same_cfg) {
-        for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+        for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) {
             const auto& a = m.companions.config[i];
             const auto& b = last.cfg[std::size_t(i)];
             if (a.enabled != b.enabled || a.char_id != b.char_id || a.outfit != b.outfit) { same_cfg = false; break; }
@@ -895,7 +941,7 @@ void install_companion_assets(Machine& m) {
     const auto& cfg = m.companions.config;
     if (m.pens[std::size_t(stv::gsp::kCompanionFxBank) * 64u + 3] == 0)
         stv::gsp::companions_install_fx_palette(m);
-    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+    for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) {   // the AI roster and players 3/4
         if (!cfg[i].enabled) {
             m.companion_gfx[std::size_t(i)].reset();
             continue;
@@ -910,7 +956,7 @@ void install_companion_assets(Machine& m) {
                 if (cfg[j].enabled && int(cfg[j].char_id) == cid) pal_variant = 1;
         }
         const auto pal = stv::host::character::palette(m, pal_variant, cid, int(cfg[i].outfit));
-        const std::size_t base = std::size_t(stv::gsp::kCompanionPalBaseBank + i) * 64u;
+        const std::size_t base = std::size_t(stv::gsp::companion_pal_bank(i)) * 64u;
         for (std::size_t p = 0; p < 64u; ++p) m.pens[base + p] = pal[p];
     }
     last.target = &m;
@@ -919,7 +965,7 @@ void install_companion_assets(Machine& m) {
     last.enhanced = m.enhanced;
     last.empty = false;
     last.p0_char = p0_char;
-    for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) last.cfg[std::size_t(i)] = cfg[i];
+    for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) last.cfg[std::size_t(i)] = cfg[i];
 }
 
 // Keep the machine's roster current for its owner, then its art.
@@ -1625,7 +1671,7 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, const st
     }
     if (!m.companions.empty()) {
         const auto& cs = m.companions;
-        for (int i = 0; i < stv::gsp::kMaxCompanions && f.companion_count < int(f.companions.size()); ++i) {
+        for (int i = 0; i < stv::gsp::kCompanionSlots && f.companion_count < int(f.companions.size()); ++i) {
             if (!cs.config[i].enabled) continue;
             const auto& a = cs.actors[i];
             const auto ph = stv::gsp::CompanionPhase(a.state);
@@ -1634,8 +1680,11 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, const st
             const int sy = int(a.wy_q8 >> 8) - f.camera_y;
             if (sx < 16 || sx > f.width - 16 || sy < 36 || sy > f.height - 8) continue;
             const int cid = stv::host::character::valid(int(cs.config[i].char_id)) ? int(cs.config[i].char_id) : 0;
+            // Players 3/4 wear their tag in their colour and never speak AI quips.
+            const bool human = i >= stv::gsp::kExtraPlayerFirstSlot;
             f.companions[std::size_t(f.companion_count++)] = {
-                sx, sy, stv::gsp::companion_slot_color(i), stv::host::character::name(cid), cid, i, true
+                sx, sy, stv::gsp::companion_slot_color(i), human ? (i == stv::gsp::kExtraPlayerFirstSlot ? "P3" : "P4") : stv::host::character::name(cid),
+                cid, i, !human
             };
         }
     }
@@ -2183,7 +2232,7 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
         const auto& cs = m.companions;
         const float clx = m.ram.size() > 0x29u ? float(s16(m.ram[0x28u])) : 0.0f;
         const float cly = m.ram.size() > 0x29u ? float(s16(m.ram[0x29u])) : 0.0f;
-        for (int i = 0; i < stv::gsp::kMaxCompanions; ++i) {
+        for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) {
             if (!cs.config[i].enabled) continue;
             const auto& a = cs.actors[i];
             const auto ph = stv::gsp::CompanionPhase(a.state);
@@ -2195,7 +2244,7 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
             // Only cast floor shadows while boots stand on the visible arena floor (never onto wall headers/lintels).
             if (ph != stv::gsp::CompanionPhase::Dying &&
                 sx > 40.0f && sx < float(g_frame_width) - 40.0f && sy > 46.0f && sy < 220.0f) {
-                const float bank = float((stv::gsp::kCompanionPalBaseBank + i) * 64);
+                const float bank = float(stv::gsp::companion_pal_bank(i) * 64);
                 scene.casters.push_back({sx - 10.0f, sy - 38.0f, 20.0f, 38.0f, sy, bank, 0.0f, 1.0f});
             }
             if (a.muzzle_flash > 0) {
@@ -2629,8 +2678,10 @@ const Machine& local_video_frame() {
         std::array<u16, 6> ports{};
         std::array<u16, 2> move_inputs{};
         std::array<u16, 2> aim_inputs{};
-        std::array<int, 2> character{};
-        std::array<int, 2> outfit{};
+        std::array<u32, 2> extra_inputs{};
+        std::uint8_t variant_mode = 0;
+        std::array<int, 4> character{};
+        std::array<int, 4> outfit{};
         stv::host::CompanionsSelect::Slots companions{};
         std::uint8_t difficulty = 0;
     };
@@ -2648,6 +2699,9 @@ const Machine& local_video_frame() {
         g_m.ports == pred.ports &&
         g_m.move_inputs == pred.move_inputs &&
         g_m.aim_inputs == pred.aim_inputs &&
+        g_m.xplayers.p[0].input == pred.extra_inputs[0] &&
+        g_m.xplayers.p[1].input == pred.extra_inputs[1] &&
+        g_m.variant_mode == pred.variant_mode &&
         g_settings.character == pred.character &&
         g_settings.outfit == pred.outfit &&
         g_settings.companions == pred.companions &&
@@ -2781,6 +2835,8 @@ const Machine& local_video_frame() {
     pred.ports = g_m.ports;
     pred.move_inputs = g_m.move_inputs;
     pred.aim_inputs = g_m.aim_inputs;
+    pred.extra_inputs = {g_m.xplayers.p[0].input, g_m.xplayers.p[1].input};
+    pred.variant_mode = g_m.variant_mode;
     pred.character = g_settings.character;
     pred.outfit = g_settings.outfit;
     pred.companions = g_settings.companions;
@@ -2800,9 +2856,27 @@ struct NetPlay {
     bool auto_join = false, joining = false, confirm_held = false;
     unsigned join_frame = 0;
     bool on = false, host = false;
+    // Widescreen uses a star session with one seat per PC.
+    // The host is player 1; guests take seats 2-4 in arrival order (docs/FOUR_PLAYER.md).
+    int players = 2, seat = 1;
+    u64 room_guest_id = 0;  // lobby identity for direct-IP and live handshakes
     std::string peer;
     uint16_t port = 27015;
     std::unique_ptr<stv::net::Transport> udp;
+    std::unique_ptr<stv::net::UdpHub> hub;   // a star host's guests
+    bool live = false, initial_catchup = false;
+    u32 live_base = 0, live_epoch = 0;
+    u64 live_cookie = 0;
+    int capacity = 4;
+    struct Arrival {
+        u64 id = 0, membership = 0, cookie = 0, started = 0;
+        std::unique_ptr<stv::net::Transport> epic;
+        std::string name;
+        std::vector<u16> image;
+        std::unique_ptr<stv::net::Handshake> transfer;
+        bool attached = false;
+    };
+    std::array<Arrival,3> arrivals{};
     std::unique_ptr<Machine> mr;
     // A guest retains its own latest local image independently of host CMOS.
     std::optional<std::vector<u16>> local_cmos;
@@ -2924,6 +2998,22 @@ bool big_replay_path() {
     return g_resident_ready && !g_net.on && (!scripted_run() || replay_debug);
 }
 
+const stv::gsp::Machine& player_machine() { return g_net.on && g_net.mr ? *g_net.mr : g_m; }
+int online_extra_seat() {
+    if (!g_net.on || !g_enhanced) return -1;
+    if (g_net.live && g_net.session) {
+        const auto seats = g_net.session->live_layout();
+        if (g_net.host) return seats & 16 ? (seats & 8 ? -1 : 1) : seats & 4 ? -1 : 0;
+        return g_net.seat == 2 && !(seats & 24) ? 1 : -1;
+    }
+    if (g_net.players == 2) return g_net.host ? 0 : 1;
+    return g_net.host && g_net.players == 3 ? 1 : -1;
+}
+u32 online_extra_input() {
+    const int k = online_extra_seat();
+    return k < 0 ? 0u : extra_player_input(k, g_swap_pads ? 0 : 1);
+}
+
 stv::net::PlayerInput online_join_input(stv::net::PlayerInput input) {
     if (!g_net.on || !g_net.mr) return input;
     {
@@ -2931,25 +3021,42 @@ stv::net::PlayerInput online_join_input(stv::net::PlayerInput input) {
         // START for this PC's player. Automatic on joining, and on confirmation after
         // a game over. Retried until the game admits the player (a departing
         // player's continue countdown can briefly hold the slot).
-        const int me = g_net.host ? 0 : 1;
-        const bool active = stv::host::player_active(*g_net.mr, me);
+        // Seats 3/4 of a star session are Widescreen players 3/4 (stv::gsp::ExtraPlayer):
+        // the same coin/START words, START carrying this PC's character pick.
+        const int me = g_net.seat - 1;
+        // A predicted join can disappear on rollback when two seats spend
+        // the same credit. Only the confirmed machine may end the retry.
+        const bool active = stv::host::player_active(g_m, me);
         const bool confirm = (input & 0x200) != 0;
+        const std::string who = "PLAYER " + std::to_string(me + 1);
         if (active && g_net.joining) {
             frontend_event("player_joined", unsigned(me + 1), std::to_string(g_net.join_frame));
-            g_toast = me ? "PLAYER 2 - YOU'RE IN" : "PLAYER 1 - YOU'RE IN"; g_toast_until = GetTickCount64() + 2500;
+            g_toast = who + " - YOU'RE IN"; g_toast_until = GetTickCount64() + 2500;
         }
+        // On a cold boot the arcade program sets ATTRACT before it has
+        // initialized pricing and lives. Starting then bypasses that setup.
+        const auto scene = game_scene_state(g_m);
+        const bool ready = scene == 0x10 || scene == 0x18 ||
+                           (me < 2 && (scene == 0x50 || (scene == 0x30 && stv::host::service::ready(g_m.cmos))));
         if (active) g_net.joining = g_net.auto_join = false;
-        else if ((g_net.auto_join || (confirm && !g_net.confirm_held)) && !g_net.joining && !g_menu && !g_paused) {
+        else if (!g_net.joining && confirm && !g_net.confirm_held && !g_menu && !g_paused) g_net.auto_join = true;
+        if (g_net.auto_join && ready && !g_menu && !g_paused) {
             g_net.joining = true; g_net.join_frame = 0; g_net.auto_join = false;
-            g_toast = me ? "JOINING AS PLAYER 2..." : "JOINING AS PLAYER 1..."; g_toast_until = GetTickCount64() + 15000;
+            g_toast = "JOINING AS " + who + "..."; g_toast_until = GetTickCount64() + 15000;
         }
         g_net.confirm_held = confirm;
+        if (me < 2 && !ready) input &= ~stv::net::PlayerInput(0x300);
         if (g_net.joining && !active) {
             const auto pulse = stv::host::join_pulse(g_net.join_frame % 120);
+            // P3/P4 must see a fresh START edge after the credit lands, even
+            // when the player holds confirm through the entire retry.
+            if (me >= 2) input &= ~stv::net::PlayerInput(stv::gsp::kXpStart);
             if (pulse.coin) input |= 0x100;
             if (pulse.start) input |= 0x200;
-            if (++g_net.join_frame >= 120 * 15) g_net.joining = false;   // the game would not admit a player
         }
+        if (me >= 2 && !active && (input & 0x200))
+            input = (input & ~stv::net::PlayerInput(0xffffffffu)) |
+                    stv::gsp::xp_join_input(u32(input), g_settings.character[0], g_settings.outfit[0]);
     }
     return input;
 }
@@ -3034,8 +3141,10 @@ void frontend_event(const char* event, std::uint64_t value, const std::string& d
     const auto& path = frontend_report_path();
     static unsigned count = 0;
     if (path.empty() || count >= 4096) return;
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, path.c_str(), L"a") != 0 || !file) return;
+    // A test may be reading the previous event while this frame confirms.
+    // Keep other writers out, but allow the live journal reader.
+    FILE* file = _wfsopen(path.c_str(), L"a", _SH_DENYWR);
+    if (!file) return;
     std::string escaped;
     for (const unsigned char c : detail) {
         if (c == '\\' || c == '"') { escaped += '\\'; escaped += char(c); }
@@ -3168,6 +3277,7 @@ bool parse_net_args() {
         const std::wstring a = argv[i];
         if (a == L"--host") spec = L"host:" + std::wstring(i + 1 < argc && argv[i + 1][0] != L'-' ? argv[++i] : L"27015");
         if (a == L"--join" && i + 1 < argc) spec = L"join:" + std::wstring(argv[++i]);
+        if (a == L"--players" && i + 1 < argc) g_net.players = std::clamp(_wtoi(argv[++i]), 2, 4);
     }
     if (argv) LocalFree(argv);
     if (spec.empty()) return false;
@@ -3175,6 +3285,8 @@ bool parse_net_args() {
     for (wchar_t c : spec) s.push_back(char(c));
     g_net.on = true;
     g_net.host = s.rfind("host", 0) == 0;
+    g_net.seat = g_net.host ? 1 : 2;
+    if (!g_net.host) g_net.players = 2;   // a guest learns the session size from the host
     std::string rest = s.substr(s.find(':') == std::string::npos ? s.size() : s.find(':') + 1);
     if (g_net.host) {
         if (!rest.empty()) g_net.port = uint16_t(std::atoi(rest.c_str()));
@@ -3495,17 +3607,24 @@ void net_report(const char* why) {
     wchar_t path[MAX_PATH];
     GetTempPathW(MAX_PATH, path);
     FILE* f = nullptr;
-    const std::wstring name = std::wstring(path) + (g_net.host ? L"smashtv_net_host.json" : L"smashtv_net_join.json");
+    // A star session's guests past player 2 report beside the pair's files (smashtv_net_join3.json).
+    const std::wstring name = std::wstring(path) + (g_net.host ? L"smashtv_net_host.json"
+                                                   : g_net.seat > 2 ? L"smashtv_net_join" + std::to_wstring(g_net.seat) + L".json"
+                                                                    : L"smashtv_net_join.json");
     if (_wfopen_s(&f, name.c_str(), L"w") != 0 || !f) return;
     const auto& st = g_net.session->stats();
     std::fprintf(f,
                  "{\"role\": \"%s\", \"end\": \"%s\", \"confirmed\": %u, \"frame\": %u, \"played\": %u, \"last_hash\": \"%08x\", "
                  "\"rollbacks\": %llu, \"resimulated\": %llu, \"stalls\": %llu, \"desyncs\": %llu, \"hash_checks\": %llu, "
-                 "\"resyncs\": %llu,",
+                 "\"resyncs\": %llu, \"players\": %d, \"seat\": %d,",
                  g_net.host ? "host" : "join", why, g_net.session->confirmed(), g_net.session->frame(), g_net.played,
                  g_net.last_hash, (unsigned long long)st.rollbacks, (unsigned long long)st.resimulated,
                  (unsigned long long)st.stalls, (unsigned long long)st.desyncs, (unsigned long long)st.hashes_checked,
-                 (unsigned long long)st.resyncs);
+                 (unsigned long long)st.resyncs, g_net.players, g_net.seat);
+    for (int k = 0; k < 2; ++k) {
+        const auto& x = g_m.xplayers.p[k];
+        std::fprintf(f, "\"p%d_played\":%u,\"p%d_kills\":%u,", 3 + k, unsigned(x.played), 3 + k, unsigned(x.kills));
+    }
     std::fprintf(f, "\"time_sync_waits\":%llu,\"frame_advantage\":%d,", (unsigned long long)st.time_sync_waits,
                  g_net.session->frame_advantage());
     std::fprintf(f, "\"audio_underruns\":%llu,\"audio_output_resyncs\":%llu,"
@@ -3654,6 +3773,9 @@ bool net_connect(const std::filesystem::path& zip) {
         Connecting() { g_connecting = true; g_cancel_connect = false; }
         ~Connecting() { g_connecting = false; g_status.clear(); g_paused = false; }
     } connecting;
+    // Menu rooms bypass parse_net_args. The two-PC welcome has no seat
+    // field, so establish the pair defaults here before any star override.
+    g_net.seat = g_net.host ? 1 : 2;
     if (!g_net.host) g_net.local_cmos = g_m.cmos;
     const bool resume_host = g_net.host && g_host_solo;
     std::vector<u16> agreed_cmos = g_m.cmos;
@@ -3682,7 +3804,66 @@ bool net_connect(const std::filesystem::path& zip) {
                                     g_net.session ? g_net.session->confirmed() : 0);
         };
     }
-    if (!g_net.udp) {
+    const bool star_host = g_net.host && g_net.players > 2;
+    if (star_host && !g_enhanced) {
+        g_menu_status = "Three or four PCs play Widescreen (a Widescreen room, or --host PORT --players 3 or 4).";
+        if (!g_lobby) MessageBoxA(g_wnd,g_menu_status.c_str(),"Smash T.V.",MB_ICONERROR);
+        return false;
+    }
+    MSG msg;
+    auto pump_window = [&msg]() {   // false: the application is quitting
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) {
+                PostQuitMessage(int(msg.wParam)); // the outer loop still owns application shutdown
+                return false;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        return true;
+    };
+    if (star_host && g_epic_room) {
+        // Public rooms already have a control route per Epic user. Bind each
+        // gameplay link only after its own admission, without a UDP listener.
+        g_net.live = true;
+    } else if (star_host) {
+        // Gather guests: each gets its seat at once ('Q' seat, PCs here, PCs wanted) and
+        // waits; the game starts when every seat is taken or the host presses {A}.
+        g_net.hub = std::make_unique<stv::net::UdpHub>();
+        if (!g_net.hub->bind(g_net.port, err)) {
+            g_menu_status = "Connection failed: " + err;
+            if (!g_lobby) MessageBoxA(g_wnd,g_menu_status.c_str(),"Smash T.V.",MB_ICONERROR);
+            return false;
+        }
+        g_net.capacity = g_net.players;
+        g_net.hub->set_capacity(g_net.players - 1);
+        g_start_connect = false;
+        if (g_lobby) g_net.hub->reserve(std::vector<stv::net::UdpHub::Seat>(3));
+        for (unsigned beat = 0; !g_lobby; ++beat) {
+            if (!pump_window()) return false;
+            poll_pad_controls();
+            if (g_cancel_connect) return false;
+            g_net.hub->pump();   // admits new guests (their polls only drain admitted ones)
+            g_net.hub->expire_waiting(GetTickCount64(), stv::net::Lobby::kPeerExpiryMs);
+            const int here = g_net.hub->guests();
+            for (int i = 0; i < here; ++i) {
+                auto& guest = g_net.hub->guest(i);
+                (void)guest.poll();   // hellos wait for the start
+                if (beat % 8 == 0) guest.send({u8('Q'), u8(i + 2), u8(here + 1), u8(g_net.players)});
+            }
+            if (here == g_net.players - 1 || (g_start_connect && here > 0)) break;
+            g_start_connect = false;
+            g_status = "Hosting a " + std::to_string(g_net.players) + "-PC game on UDP port " + std::to_string(g_net.port) +
+                       ": " + std::to_string(here + 1) + " of " + std::to_string(g_net.players) + " PCs here" +
+                       (here ? "  {A} START NOW" : "") + "  {B} CANCEL";
+            g_paused = true;
+            InvalidateRect(g_wnd, nullptr, FALSE);
+            Sleep(15);
+        }
+        g_net.hub->close_admission();
+        g_net.live = true;
+        g_net.players = 4;
+    } else if (!g_net.udp) {
         auto direct = std::make_unique<stv::net::UdpTransport>();
         if (!direct->bind(g_net.host ? g_net.port : 0, err) ||
             (!g_net.host && !direct->set_peer(g_net.peer, g_net.port, err))) {
@@ -3694,21 +3875,69 @@ bool net_connect(const std::filesystem::path& zip) {
     }
     // Sized transfer on every route (rooms and direct UDP): the agreed words carry more than the CMOS.
     stv::net::Handshake hs(g_net.host, stv::net::fingerprint(g_m), agreed_cmos, true);
+    hs.set_guest_id(g_net.room_guest_id);
+    // A star host transfers the same words to every guest; each welcome names the guest's seat.
+    std::vector<std::unique_ptr<stv::net::Handshake>> guest_hs;
+    if (g_net.hub && !g_lobby)
+        for (int i = 0; i < g_net.hub->guests(); ++i) {
+            guest_hs.push_back(std::make_unique<stv::net::Handshake>(true, stv::net::fingerprint(g_m), agreed_cmos, true));
+            guest_hs.back()->set_seat(i + 2, g_net.players);
+            auto& a = g_net.arrivals[std::size_t(i)];
+            a.cookie = GetTickCount64() * 4 + u64(i+1);
+            a.name = "Player " + std::to_string(i+2);
+            guest_hs.back()->set_live(0, a.cookie, 0);
+        }
+    // A guest's view of the host's seat offers.
+    struct SeatTap : stv::net::Transport {
+        stv::net::Transport* t = nullptr;
+        int seat = 0, here = 0, wanted = 0;
+        ULONGLONG last_ms = 0;
+        void send(const std::vector<u8>& d) override { t->send(d); }
+        std::vector<std::vector<u8>> poll() override {
+            auto in = t->poll();
+            std::vector<std::vector<u8>> out;
+            for (auto& d : in) {
+                if (d.size() == 4 && d[0] == 'Q') {
+                    if (d[3] >= 2 && d[3] <= 4 && d[1] >= 2 && d[1] <= d[3] && d[2] <= d[3])
+                        seat = d[1], here = d[2], wanted = d[3], last_ms = GetTickCount64();
+                    continue;
+                }
+                out.push_back(std::move(d));
+            }
+            return out;
+        }
+    } tap;
+    tap.t = g_net.udp.get();
+    std::string star_error;
+    auto step_handshakes = [&]() {
+        if (star_host && g_lobby) return stv::net::Handshake::State::Ready;
+        if (!g_net.hub) return hs.step(g_net.host ? *g_net.udp : static_cast<stv::net::Transport&>(tap));
+        bool all_ready = true, transferring = false;
+        for (std::size_t i = 0; i < guest_hs.size(); ++i) {
+            const auto st = guest_hs[i]->step(g_net.hub->guest(int(i)));
+            if (st == stv::net::Handshake::State::Failed) {
+                star_error = "Player " + std::to_string(i + 2) + ": " + guest_hs[i]->error();
+                return st;
+            }
+            all_ready = all_ready && st == stv::net::Handshake::State::Ready;
+            transferring = transferring || st == stv::net::Handshake::State::Transferring;
+        }
+        return all_ready ? stv::net::Handshake::State::Ready
+             : transferring ? stv::net::Handshake::State::Transferring : stv::net::Handshake::State::Waiting;
+    };
+    auto chunks_done = [&]() {
+        if (guest_hs.empty()) return hs.chunks_done();
+        int least = guest_hs.front()->chunks_done();
+        for (const auto& h : guest_hs) least = std::min(least, h->chunks_done());
+        return least;
+    };
     LARGE_INTEGER freq, t0, now;
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&t0);
     double transfer_start = -1;
     int transfer_done = -1;
-    MSG msg;
     for (;;) {
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) {
-                PostQuitMessage(int(msg.wParam)); // the outer loop still owns application shutdown
-                return false;
-            }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        if (!pump_window()) return false;
         service_lobby();
         poll_pad_controls();
         if (g_cancel_connect) return false;
@@ -3718,28 +3947,39 @@ bool net_connect(const std::filesystem::path& zip) {
             g_menu_status = g_lobby->problem().empty() ? "The room closed during connection." : g_lobby->problem();
             return false;
         }
-        const auto st = hs.step(*g_net.udp);
+        const auto st = step_handshakes();
         QueryPerformanceCounter(&now);
         const double secs = double(now.QuadPart - t0.QuadPart) / double(freq.QuadPart);
         if (st == stv::net::Handshake::State::Ready) break;
         if (st == stv::net::Handshake::State::Failed) {
-            g_menu_status = hs.error();
+            g_menu_status = g_net.hub ? star_error : hs.error();
             if (!g_lobby) MessageBoxA(g_wnd,g_menu_status.c_str(),"Smash T.V.",MB_ICONERROR);
             return false;
         }
-        if (st == stv::net::Handshake::State::Transferring && transfer_done != hs.chunks_done()) {
-            transfer_done = hs.chunks_done(); transfer_start = secs;
+        if (st == stv::net::Handshake::State::Transferring && transfer_done != chunks_done()) {
+            transfer_done = chunks_done(); transfer_start = secs;
         }
-        if ((!g_net.host && secs > 30 && st == stv::net::Handshake::State::Waiting) || (g_lobby && transfer_start < 0 && secs > 45) ||
+        // A guest with a seat waits for the host's start as long as the offers keep coming.
+        const bool seat_waiting = tap.seat && GetTickCount64() - tap.last_ms < 10000;
+        if ((!g_net.host && secs > 30 && st == stv::net::Handshake::State::Waiting && !seat_waiting) ||
+            (g_net.hub && transfer_start < 0 && secs > 30) || (g_lobby && transfer_start < 0 && secs > 45) ||
             (transfer_start >= 0 && secs - transfer_start > 45)) {
-            g_menu_status = g_epic_room ? "The other player stopped responding. Try joining again." : "Connection timed out. Check the host address and UDP ports.";
+            g_menu_status = g_epic_room ? "The other player stopped responding. Try joining again."
+                          : g_net.hub ? "A guest stopped responding while the game started. Host again."
+                          : "Connection timed out. Check the host address and UDP ports.";
             if (!g_lobby) MessageBoxA(g_wnd,g_menu_status.c_str(),"Smash T.V.",MB_ICONERROR);
             return false;
         }
-        g_status = g_net.host ? "Hosting on UDP port " + std::to_string(g_net.port) + ", waiting for player 2" +
+        g_status = g_net.hub ? "Starting the " + std::to_string(g_net.players) + "-PC game" +
+                                    (st == stv::net::Handshake::State::Transferring
+                                         ? " (sending settings " + std::to_string(chunks_done()) + "/" + std::to_string((agreed_cmos.size()+511)/512) + ")" : "...")
+                 : g_net.host ? "Hosting on UDP port " + std::to_string(g_net.port) + ", waiting for player 2" +
                                     (st == stv::net::Handshake::State::Transferring
                                          ? " (sending settings " + std::to_string(hs.chunks_done()) + "/" + std::to_string((agreed_cmos.size()+511)/512) + ")" : "")
-                              : "Joining " + g_net.peer + ":" + std::to_string(g_net.port) +
+                 : seat_waiting && st == stv::net::Handshake::State::Waiting
+                     ? "Connected as player " + std::to_string(tap.seat) + " (" + std::to_string(tap.here) + " of " +
+                           std::to_string(tap.wanted) + " PCs here) - waiting for the host to start"
+                     : "Joining " + g_net.peer + ":" + std::to_string(g_net.port) +
                                     (st == stv::net::Handshake::State::Transferring
                                          ? " (receiving settings " + std::to_string(hs.chunks_done()) + "/" + std::to_string((agreed_cmos.size()+511)/512) + ")" : "...");
         if (g_epic_room) {
@@ -3755,6 +3995,19 @@ bool net_connect(const std::filesystem::path& zip) {
     }
     g_paused = false;
     g_status.clear();
+    if (!g_net.host && hs.seat()) {   // a star session: the host's welcome named this PC's seat
+        if (hs.players() > 2 && !g_enhanced) {
+            g_menu_status = "Three or four PCs play Widescreen; this PC runs Classic.";
+            MessageBoxA(g_wnd,g_menu_status.c_str(),"Smash T.V.",MB_ICONERROR);
+            return false;
+        }
+        g_net.seat = hs.seat(), g_net.players = hs.players();
+        g_net.live = hs.cookie() != 0;
+        g_net.live_cookie = hs.cookie();
+        g_net.live_base = hs.base();
+        g_net.live_epoch = hs.epoch();
+        if (g_lobby && g_net.exit_after) g_net.exit_after += g_net.live_base;
+    }
     stv::gsp::CompanionSlotConfig room_roster[stv::gsp::kMaxCompanions]{};
     std::uint8_t room_difficulty = 0;
     if (!take_room_roster(agreed_cmos, cmos_words, room_roster, room_difficulty) && agreed_cmos.size() <= cmos_words + kRoomRosterWords) {
@@ -3781,7 +4034,7 @@ bool net_connect(const std::filesystem::path& zip) {
     if (agreed_cmos.size() > cmos_words) {
         std::vector<u8> snapshot, main;
         if (!extract_snapshot(agreed_cmos, cmos_words, snapshot) || !snapshot_main(snapshot, main) ||
-            !g_net.runner->load(main, 0)) {
+            !g_net.runner->load(main, g_net.live_base)) {
             g_menu_status = "The host's game could not be loaded.";
             return false;
         }
@@ -3794,8 +4047,8 @@ bool net_connect(const std::filesystem::path& zip) {
             return false;
         }
         frontend_event("room_game_ready", 0, std::string(g_enhanced ? "wide/" : "arcade/") + "snapshot");
-        g_net.runner->begin_session();
-        g_net.auto_join = true;
+        g_net.played = g_net.live_base;
+        g_net.auto_join = !g_net.live || !g_net.host;
         return start_rollback_session();
     }
     if ((agreed_cmos.size() - cmos_words) % 7) return false;
@@ -3883,15 +4136,32 @@ bool net_connect(const std::filesystem::path& zip) {
 }
 
 bool start_rollback_session() {
-    g_net.session = std::make_unique<stv::net::RollbackSession>(*g_net.runner, *g_net.udp, g_net.host ? 1 : 2);
+    std::vector<stv::net::Transport*> links;
+    if (g_net.udp) links.push_back(g_net.udp.get());
+    g_net.session = std::make_unique<stv::net::RollbackSession>(*g_net.runner, links, g_net.seat, g_net.players);
+    if (g_net.live) {
+        g_net.session->open_live(g_net.live_cookie, g_net.live_epoch);
+        g_net.initial_catchup = !g_net.host && g_net.live_base != 0;
+        if (g_net.host && !g_lobby) {
+            for (int i = 0; i < g_net.hub->guests(); ++i) {
+                auto& a = g_net.arrivals[std::size_t(i)];
+                g_net.session->attach(i+2, g_net.hub->guest(i), 0, a.cookie);
+                a.attached = true;
+            }
+            g_net.hub->allow_walkins(g_net.capacity-1);
+        }
+    }
     g_net.session->on_confirmed = [](u32 f, u32 h) {
+        if (g_net.live && f % 30 == 0 && !frontend_report_path().empty())
+            frontend_event("live_checkpoint", f, std::to_string(h));
         if (!g_net.exit_after || f + 1 == g_net.exit_after) g_net.last_hash = h;
         if (g_net.checkpoint_audit && f < g_net.exit_after && f % stv::net::RollbackSession::kHashEvery == 0)
             g_net.periodic_hashes.emplace_back(f, h);
     };
     g_net.session->on_desync = [](u32 f, u32, u32) {
+        frontend_event("net_desync", f);
         if (g_net.first_desync_frame == ~0u) g_net.first_desync_frame = f;
-        g_status = "Online game: the two machines differed at frame " + std::to_string(f) + "; resynchronising from the host";
+        g_status = "Online game: players fell out of sync at frame " + std::to_string(f) + "; resynchronising from the host";
         InvalidateRect(g_wnd, nullptr, FALSE);
     };
     // RollbackSession has already restored the predicted/displayed FrameRunner.
@@ -3945,16 +4215,120 @@ void sync_audio_pause(bool paused, bool& was_paused) {
     });
 }
 
+// Each transfer owns its immutable image. Only the arriving PC waits for it.
+// Losing a transfer releases its reservation without touching any other link.
+void service_live_seats() {
+    auto* hub = g_net.hub.get();
+    auto& session = *g_net.session;
+    const auto now = GetTickCount64();
+    const auto mask = session.live_layout();
+    unsigned pads = 0;
+    for (int k = 0; k < 2; ++k)
+        if (!(mask & (4 << k)) && (g_m.xplayers.p[k].joined || g_net.mr->xplayers.p[k].joined))
+            pads |= 4u << k;
+    session.reserve_pads(pads);
+    if (g_lobby) g_lobby->reserve_pads(pads);
+    else if (hub) hub->allow_walkins(g_net.capacity-1, pads);
+    const auto guests = g_lobby ? g_lobby->live_guests() : std::vector<stv::net::LobbyHandoff::Guest>{};
+    if (hub) hub->pump();
+    const int slots = hub ? hub->guests() : int(g_net.arrivals.size());
+    for (int i = 0; i < slots; ++i) {
+        const int seat = i+2;
+        auto& a = g_net.arrivals[std::size_t(i)];
+        const auto match = std::find_if(guests.begin(), guests.end(), [=](const auto& g) { return int(g.seat) == seat; });
+        const u64 id = match != guests.end() ? match->node_id : 0;
+        auto release = [&]() {
+            if (a.attached) {
+                session.detach(seat);
+                frontend_event("player_dropped", unsigned(seat), a.name);
+                g_toast = a.name + " LEFT THE SHOW"; g_toast_until = now + 3000;
+            }
+            a = {};
+            if (hub) hub->replace(i);
+        };
+        if (g_lobby && (a.id != id || (id && a.membership != match->membership))) {
+            release();
+            if (id) {
+                a.id = id; a.membership = match->membership; a.name = match->name; a.started = now;
+                if (hub) hub->replace(i, {match->ip, g_online_room ? u16(0) : match->game_port, id});
+            }
+        }
+#if STV_HAS_EOS
+        // A returning user can claim a lower seat in the same tick that
+        // releases their old route. Retry once that slot has been processed.
+        if (!hub && id && !a.epic) a.epic = g_epic.transport(*g_lobby, *match);
+#endif
+        if (a.attached) {
+            for (int j = 0; j < session.peer_count(); ++j) {
+                if (session.peer_player(j) != seat || session.pumps() - session.peer_last_receive(j) < 550) continue;
+                if (g_lobby) g_lobby->release(unsigned(seat));
+                release();
+                break;
+            }
+            continue;
+        }
+        if (a.started && now - a.started > 45000) {
+            if (g_lobby) g_lobby->release(unsigned(seat));
+            release();
+            continue;
+        }
+        auto* link = hub && hub->admitted(i) ? &hub->guest(i) : a.epic.get();
+        if (!link || session.resyncing() || !g_started) continue;
+        if (!a.transfer) {
+            if (!a.started) a.started = now;
+            if (a.name.empty()) a.name = "Player " + std::to_string(seat);
+            a.cookie = now * 4 + u64(i+1);
+            a.image = g_m.cmos;
+            append_snapshot(a.image, coupled_snapshot());
+            a.transfer = std::make_unique<stv::net::Handshake>(true, stv::net::fingerprint(g_m), a.image, true);
+            a.transfer->set_guest_id(a.id);
+            a.transfer->set_seat(seat, 4);
+            a.transfer->set_live(g_net.played, a.cookie, session.epoch());
+            frontend_event("seat_transfer", g_net.played, a.name);
+        }
+        const auto state = a.transfer->step(*link);
+        if (state == stv::net::Handshake::State::Failed || (pads & (2u << i)) ||
+            a.transfer->epoch() != session.epoch()) {
+            if (g_lobby) g_lobby->release(unsigned(seat));
+            release();
+        } else if (state == stv::net::Handshake::State::Ready) {
+            const bool first = !session.peer_count();
+            session.attach(seat, *link, a.transfer->base(), a.cookie);
+            a.transfer.reset(); std::vector<u16>().swap(a.image);
+            a.attached = true;
+            frontend_event("seat_connected", g_net.played, a.name);
+            g_toast = a.name + " JOINED AS PLAYER " + std::to_string(seat);
+            g_toast_until = now + 3000;
+            if (first && g_lobby && game_scene_state(g_m) == 0x30) g_net.auto_join = true;
+        }
+    }
+}
+
 // One frame of online play: advance the rollback machine with this PC's input,
 // exchange inputs, then play every newly confirmed frame on the sound machine.
 void net_tick(bool audio, bool& output_was_paused) {
     if (g_net.ended) return;
     auto& s = *g_net.session;
-    s.set_paused(g_paused || g_menu);   // a pause on either PC holds both
+    if (g_net.live && g_net.host) service_live_seats();
+    // A guest entering the disconnect menu must not pause the room.
+    s.set_paused((g_paused || g_menu) && (!g_net.live || g_net.host));
+    const bool catching = g_net.initial_catchup;
+    if (s.catching_up())
+        for (int i = 0; i < 5 && s.catching_up(); ++i)
+            if (!s.tick(0)) break;
+    if (catching && !s.catching_up()) {
+        g_net.initial_catchup = false;
+        frontend_event("seat_caught_up", s.frame(), std::to_string(g_net.seat));
+    }
     const u32 f = s.frame();
-    const stv::net::PlayerInput local = !g_net.script.empty() ? (f < g_net.script.size() ? g_net.script[f] : 0)
+    const stv::net::PlayerInput local = s.catching_up() ? 0 : !g_net.script.empty() ? (f < g_net.script.size() ? g_net.script[f] : 0)
                                                               : local_player_input();
-    if (s.tick(local)) ++g_simulation_steps;
+    if (s.tick(local)) {
+        ++g_simulation_steps;
+        // Pauses, resyncs and stalls consume no inputs. Count only submitted
+        // frames so they cannot swallow the coin, release or START edges.
+        if (g_net.joining && ++g_net.join_frame >= 120 * 15) g_net.joining = false;
+    }
     const bool paused = g_paused || g_menu || s.paused_by_peer();
     sync_audio_pause(paused, output_was_paused);
     observe_confirmed_resync();
@@ -3963,19 +4337,23 @@ void net_tick(bool audio, bool& output_was_paused) {
         stv::net::PlayerInput p1, p2;
         s.confirmed_inputs(g_net.played, p1, p2);
         const u32 playing = g_net.played;
+        if (const unsigned drops = s.dropped(playing)) {
+            for (int p = 1; p < 4; ++p) if (drops & (1u << p)) stv::host::drop_player(g_m, p);
+            g_proof.taint();
+        }
         if (g_net.audio_audit.enabled) g_net.audio_audit.begin_frame(playing, s.confirmed(), g_pcm.size());
         // Apply confirmed inputs inside g_m.on_vblank at the exact vblank cycle
         // before CoScheduler::start_slice() executes the post-vblank ISR,
         // matching FrameRunner (g_net.mr) so audio never diverges from video.
-        g_proof.add(p1, p2, std::nullopt);
+        g_proof.add(stv::net::primary_input(p1), stv::net::primary_input(p2), std::nullopt);
         g_vblank_p1 = p1; g_vblank_p2 = p2; g_vblank_inputs_pending = true;
         run_one_frame();                       // to vblank 'played'
         g_vblank_inputs_pending = false;
         if (g_lobby && g_net.host) record_room_frame(p1,p2);
         ++g_net.played;
         if (g_frame_done && !g_lbr.active()) leaderboard_after_frame();
-        const bool accepted = audio && g_audio.ok();
-        deliver_audio(accepted);
+        const bool accepted = audio && g_audio.ok() && !catching;
+        if (!catching) deliver_audio(accepted);
         if (accepted) {
             // Drain each confirmed block before another can fill the bounded
             // software queue. The sound owner still advances only once here.
@@ -3999,17 +4377,29 @@ void net_tick(bool audio, bool& output_was_paused) {
         PostQuitMessage(4);
         return;
     }
-    if (s.pumps() - s.last_receive_tick() > 5 * 55) {
-        g_status = "Online game: no data from the other player for 5 seconds; waiting for the connection to come back";
+    const auto silent_ticks = g_net.live && g_net.host ? 0 : s.pumps() - s.last_receive_tick();
+    // Lobby keepalives travel on a separate port. A dead game route can
+    // otherwise hold every seat forever even though discovery is healthy.
+    if (!g_net.exit_after && s.confirmed() && silent_ticks >= stv::net::Lobby::kPlayingExpiryMs * 55 / 1000)
+        g_disconnect_requested = true;
+    if (silent_ticks > 5 * 55) {
+        g_status = g_net.players > 2 ? "Online game: no data from a player's PC for 5 seconds; waiting for the connection to come back"
+                                     : "Online game: no data from the other player for 5 seconds; waiting for the connection to come back";
         InvalidateRect(g_wnd, nullptr, FALSE);
     } else if (s.paused_by_peer()) {
-        g_status = "Online game: paused by the other player";
+        g_status = g_net.players > 2 ? "Online game: paused by another player" : "Online game: paused by the other player";
         InvalidateRect(g_wnd, nullptr, FALSE);
     } else if (!g_net.ended && g_status.rfind("Online game: ", 0) == 0 && g_status.find("stopped") == std::string::npos) {
         g_status.clear();
         InvalidateRect(g_wnd, nullptr, FALSE);
     }
-    if (g_net.exit_after && s.confirmed() >= g_net.exit_after) {
+    // A star host relays the others' inputs: scripted runs end once every guest has confirmed too.
+    bool guests_done = true;
+    if (g_net.live && g_net.host)
+        for (int i = 0; i < s.peer_count(); ++i) guests_done = guests_done && s.peer_confirmed(i) >= g_net.exit_after;
+    if (g_net.live && g_net.host && s.pumps() - s.last_receive_tick() > 3 * 55) guests_done = true;
+    if (g_net.exit_after && s.confirmed() >= g_net.exit_after && guests_done) {
+        if (!g_net.host) for (int i = 0; i < 3; ++i) s.pump();   // report the final confirmation to the host
         net_report("frames");
         g_net.ended = true;
         PostQuitMessage(0);
@@ -5598,6 +5988,7 @@ bool create_lobby(bool host, bool online, bool epic) {
     if (SUCCEEDED(CoCreateGuid(&id))) std::memcpy(&config.node_id, &id, sizeof(config.node_id));
     if (!config.node_id) config.node_id = (std::uint64_t(GetCurrentProcessId()) << 32) ^ GetTickCount64() ^ 1u;
     config.name = g_settings.player_name; config.internet = epic;
+    config.seats = host && g_enhanced ? 4 : 2;
     config.identity = {fingerprint.build, fingerprint.program, fingerprint.profile, fingerprint.vram_width, fingerprint.visible_extra};
     g_lobby = std::make_unique<stv::net::Lobby>(config);
     std::string error;
@@ -5692,23 +6083,42 @@ void service_lobby() {
         }
     }
     if (g_lobby->hosting()) {
-        const auto& guest = g_lobby->peer_name();
-        if (guest != g_room_guest) {
-            g_room_notice = guest.empty() ? g_room_guest + " LEFT THE ROOM" : guest + " JOINED THE SHOW!";
-            g_room_guest = guest;
+        std::string guests;
+        for (const auto& member : g_lobby->members()) if (!member.host) guests += member.name + ";";
+        if (guests != g_room_guest) {
+            const auto names = [](const std::string& list) {
+                std::vector<std::string> out;
+                for (std::size_t at = 0, end; (end = list.find(';', at)) != std::string::npos; at = end + 1)
+                    out.push_back(list.substr(at, end - at));
+                return out;
+            };
+            const auto before = names(g_room_guest), after = names(guests);
+            for (const auto& name : after)
+                if (std::find(before.begin(), before.end(), name) == before.end()) g_room_notice = name + " JOINED THE SHOW!";
+            for (const auto& name : before)
+                if (std::find(after.begin(), after.end(), name) == after.end()) g_room_notice = name + " LEFT THE ROOM";
+            g_room_guest = guests;
             g_room_notice_until = now + 6000;
         }
     }
 #if STV_HAS_EOS
     if (g_epic_room && g_epic.published() && g_room_view && g_lobby->state()==stv::net::LobbyState::Hosting) {
-        g_start_solo = true; g_toast = "Public room open. Player 2 can join."; g_toast_until=now+4000;
+        g_start_solo = true; g_toast = g_lobby->seats() == 4 ? "Public room open. Up to four players." :
+            "Public room open. Player 2 can join."; g_toast_until=now+4000;
     }
 #endif
-    if (g_host_solo && !g_host_booting && !g_net.on && g_lobby->can_start() && !g_room_view && !g_pending_handoff && g_lobby->state() == stv::net::LobbyState::Hosting) {
-        // Drop-in: a player who picks this room walks straight into the running
-        // game, like an arcade player inserting a coin. No host prompt.
-        g_start_together = false; g_lobby->start(now);
+    if (g_host_solo && !g_host_booting && !g_net.on && !g_room_view && !g_pending_handoff &&
+        g_started && g_lobby->open_live(now)) {
+        // Set up the host clock once, before any guest transfer. Guests
+        // receive independent snapshots without re-entering net_connect here.
+        stv::net::LobbyHandoff h;
+        h.host = true; h.players = 4;
+        h.local_game_port = g_epic_room ? 1 : g_lobby_game_socket->local_port();
+        h.session_token = g_lobby->session_token();
+        g_pending_handoff = h;
     }
+    if (g_host_solo && !g_host_booting && !g_net.on && g_lobby->seats() == 2 &&
+        g_lobby->can_start() && !g_room_view && !g_pending_handoff) g_lobby->start(now);
     if (g_net.session && g_lobby->state() == stv::net::LobbyState::Idle) g_disconnect_requested = true;
     if (!g_lobby->problem().empty()) {
         g_menu_status = g_lobby->problem();
@@ -5732,6 +6142,48 @@ stv::net::OnlineCensus online_census() {
     return {};
 #endif
 }
+// Room automation for headless multi-process checks (STV_ROOM_SCRIPT): "host:N" opens a
+// LAN room and starts once N PCs are in it; "solo:N" starts the host's game at once and
+// lets guests drop in; "join" picks the first LAN room. Prefix with "direct-" to
+// exercise the direct-IP menu route on loopback. The menus' own actions run it.
+void service_room_script() {
+    static int phase = 0;
+    static unsigned wanted = 0;
+    static bool solo = false;
+    if (phase < 0) return;
+    wchar_t spec[32]{};
+    if (!phase) {
+        const DWORD n = GetEnvironmentVariableW(L"STV_ROOM_SCRIPT", spec, 32);
+        if (!n || n >= 32) { phase = -1; return; }
+        static ULONGLONG since = 0;   // the title menu has settled (hidden windows render no frames)
+        if (!(g_mode_menu || g_menu) || g_lobby || g_net.on) { since = 0; return; }
+        if (!since) since = GetTickCount64();
+        if (GetTickCount64() - since < 1500) return;
+        const bool direct = std::wstring_view(spec).starts_with(L"direct-");
+        const std::wstring s(spec + (direct ? 7 : 0));
+        // As Multiplayer > LAN and direct connections does: leave the title screen first.
+        g_mode_menu = false; g_title_submenu = true; g_host_mode.reset();
+        if (s == L"join") {
+            if (direct) { g_join_addr = L"127.0.0.1"; start_join(); }
+            else start_lobby_search();
+            phase = 2; return;
+        }
+        solo = s.rfind(L"solo:", 0) == 0;
+        if (!solo && s.rfind(L"host:", 0) != 0) { phase = -1; return; }
+        wanted = unsigned(std::clamp(_wtoi(s.c_str() + 5), 2, 4));
+        start_lobby_host(direct);
+        if (solo && g_lobby) handle_lobby_key(VK_RETURN);
+        phase = solo ? -1 : 1;
+        return;
+    }
+    if (!g_lobby) return;
+    if (phase == 1 && g_room_view && g_lobby->can_start() && g_lobby->members().size() >= wanted) {
+        handle_lobby_key(VK_RETURN); phase = -1;
+    } else if (phase == 2 && g_room_browser && selected_room()) {
+        handle_lobby_key(VK_RETURN); phase = -1;
+    }
+}
+
 void service_census() {
 #if STV_HAS_EOS
     static bool watching = false;
@@ -5769,7 +6221,7 @@ void start_quick_join() {
     if (g_lobby) { g_quick_join = {}; g_quick_join.active = true; g_quick_join.started = GetTickCount64(); }
 }
 bool quick_join_candidate(const stv::net::LobbyRoom& room) {
-    return room.compatible && !room.busy && !room.locked && room.players < 2 && room.identity.profile <= 1 &&
+    return room.compatible && !room.busy && !room.locked && room.players < room.seats && room.identity.profile <= 1 &&
            std::find(g_quick_join.tried.begin(), g_quick_join.tried.end(), room.room_id) == g_quick_join.tried.end();
 }
 // Called from service_lobby while the browser is up: once the open rooms have a
@@ -5831,11 +6283,11 @@ bool lobby_menu_lines(std::vector<std::string>& lines) {
         size_t first = index / 6 * 6;
         for (size_t i=first; i<std::min(rooms.size(),first+6); ++i) {
             const auto& r=rooms[i];
-            std::string state = !r.compatible ? "Version mismatch" : r.players==2 ? "Full" : r.busy ? "Starting" : r.locked ? "Password" : "Open";
+            std::string state = !r.compatible ? "Version mismatch" : r.players>=r.seats ? "Full" : r.busy ? "Starting" : r.locked ? "Password" : "Open";
             char row[96]{};
             const auto ping=r.ping_ms<0 ? "Measuring" : std::to_string(r.ping_ms)+" ms";
-            std::snprintf(row,sizeof(row),"%s%-10s   %u/2     %-16s %s",i==index ? "> " : "  ",
-                          r.name.c_str(),r.players,state.c_str(),ping.c_str());
+            std::snprintf(row,sizeof(row),"%s%-10s   %u/%u     %-16s %s",i==index ? "> " : "  ",
+                          r.name.c_str(),r.players,r.seats,state.c_str(),ping.c_str());
             lines.push_back(row);
         }
         if (rooms.empty()) lines.push_back("Open seats appear here as hosts come online.");
@@ -5851,8 +6303,8 @@ bool lobby_menu_lines(std::vector<std::string>& lines) {
         for (const auto& room : rooms) {
             const bool selected = room.room_id == g_selected_room && room.address == g_selected_room_address;
             const std::string availability = !room.compatible ? "different build/profile" : room.busy ? "playing" :
-                                             room.players >= 2 ? "full" : "ready";
-            lines.push_back(std::string(selected ? "> " : "  ") + room.name + "  " + std::to_string(room.players) + "/2  " + availability + (room.identity.profile ? "  16:9" : "  4:3"));
+                                             room.players >= room.seats ? "full" : "ready";
+            lines.push_back(std::string(selected ? "> " : "  ") + room.name + "  " + std::to_string(room.players) + "/" + std::to_string(room.seats) + "  " + availability + (room.identity.profile ? "  16:9" : "  4:3"));
             lines.push_back("    " + stv::net::Lobby::ip_text(room.address.ip) + ":" + std::to_string(room.game_port));
         }
         if (rooms.empty()) lines.push_back(g_online_room ? "Looking for the host..." : "Searching the local network...");
@@ -5868,15 +6320,19 @@ bool lobby_menu_lines(std::vector<std::string>& lines) {
         else if (g_online_room && g_lobby->hosting()) lines.push_back("Share your IP. Forward UDP 27015 and 27016.");
         lines.push_back("");
         for (const auto& member : g_lobby->members())
-            lines.push_back(std::string(member.host ? "P1  " : "P2  ") + member.name + (member.own ? "  (you)" : ""));
+            lines.push_back("P" + std::to_string(member.seat) + "  " + member.name + (member.own ? "  (you)" : ""));
+        if (g_lobby->seats() > 2 && g_lobby->members().size() < g_lobby->seats())
+            lines.push_back("Seats for " + std::to_string(g_lobby->seats() - g_lobby->members().size()) + " more PC" +
+                            (g_lobby->seats() - g_lobby->members().size() == 1 ? "" : "s") + ".");
         lines.push_back("");
         if (state == stv::net::LobbyState::Joining) lines.push_back("Requesting a place in the room...");
         else if (state == stv::net::LobbyState::Starting || state == stv::net::LobbyState::Handshaking)
-            lines.push_back("Connecting both contestants...");
+            lines.push_back(g_lobby->members().size() > 2 ? "Connecting the contestants..." : "Connecting both contestants...");
         else if (g_epic_room && g_lobby->hosting()) lines.push_back("Play begins when the room is published.");
         else if (g_lobby->hosting())
             lines.push_back(g_lobby->can_start()
-                ? (g_host_solo ? "> Admit player 2 and resume  {A}" : "> Start together  {A}")
+                ? (g_host_solo ? (g_lobby->guests() > 1 ? "> Admit the new players and resume  {A}" : "> Admit player 2 and resume  {A}")
+                               : "> Start together  {A}")
                 : (g_host_solo ? "> Resume game  {A}" : "> Start solo  {A} - room stays open"));
         else if (state == stv::net::LobbyState::Joined) lines.push_back("Waiting for the host...");
         lines.push_back("{B} LEAVE ROOM");
@@ -5899,8 +6355,9 @@ bool room_board(stv::host::RoomBoard& b) {
         const auto& r = rooms[i];
         stv::host::RoomBoardRow row;
         row.host = r.name; row.ping = r.ping_ms; row.lan = !g_epic_room; row.selected = selected && i == index;
-        row.joinable = r.compatible && !r.busy && r.players < 2;
-        row.seats = !r.compatible ? "UPDATE" : r.players >= 2 ? "FULL" : r.busy ? "BUSY" : r.locked ? "LOCKED" : "1/2";
+        row.joinable = r.compatible && !r.busy && r.players < r.seats;
+        row.seats = !r.compatible ? "UPDATE" : r.players >= r.seats ? "FULL" : r.busy ? "BUSY" : r.locked ? "LOCKED" :
+                    std::to_string(r.players) + "/" + std::to_string(r.seats);
         b.rows.push_back(std::move(row));
     }
     b.total = int(rooms.size());
@@ -5938,14 +6395,14 @@ bool handle_lobby_key(WPARAM key) {
             select_room(rooms[index]); g_menu_status.clear();
         } else if (key == VK_RETURN) {
             if (const auto* room = selected_room()) {
-                if (g_epic_room && room->locked && room->compatible && !room->busy && room->players<2 && g_room_password.empty()) {
+                if (g_epic_room && room->locked && room->compatible && !room->busy && room->players<room->seats && g_room_password.empty()) {
                     g_password_prompt=PasswordPrompt::Join; g_password_draft.clear(); g_password_cursor=0;
                     g_password_room=room->room_id; g_password_address=room->address; return true;
                 }
                 g_lobby->set_password(g_epic_room ? g_room_password : "");
                 g_room_password.clear();
                 const auto selected = *room; // joining can replace the browser cache
-                if (!selected.busy && selected.players < 2 && selected.compatible &&
+                if (!selected.busy && selected.players < selected.seats && selected.compatible &&
                     selected.identity.profile <= 1 && bool(selected.identity.profile) != g_enhanced) {
                     // Check the host's profile against our ROM without disturbing
                     // the current game while the guest is only waiting in a room.
@@ -5972,7 +6429,7 @@ bool handle_lobby_key(WPARAM key) {
             } else g_menu_status = "Choose an available room.";
         }
     } else if (key == VK_RETURN && g_lobby->hosting() && !g_epic_room) {
-        if (!g_host_solo || (!g_lobby->can_start() && g_lobby->members().size() == 1)) {
+        if (g_lobby->seats() == 4 || !g_host_solo || (!g_lobby->can_start() && g_lobby->members().size() == 1)) {
             g_start_together = g_lobby->can_start();
             g_start_solo = true; return true;
         }
@@ -5980,6 +6437,33 @@ bool handle_lobby_key(WPARAM key) {
         else { g_menu_status.clear(); service_lobby(); }
     }
     return true;
+}
+
+// Re-advertise the same live game after a departure or an aborted drop-in.
+// The old transport must have released the game port before we bind again.
+void reopen_solo_room(bool online, bool epic, const std::string& password, const std::string& notice) {
+    g_host_solo = true;
+    g_room_password = password;
+    g_snd.on_access = {};
+    start_lobby_host(online, epic);
+    if (!g_lobby && !epic) {
+        // The just-closed Winsock endpoint may briefly still own the port.
+        Sleep(50);
+        start_lobby_host(online, false);
+    }
+    if (!g_lobby) {
+        // Keep normal local controls if the port or online service is unavailable.
+        frontend_event("room_reopen_failed", g_room_frames, g_menu_status);
+        g_host_solo = false;
+        g_record_local = true;
+        g_toast = "Room could not reopen. Continuing offline.";
+    } else {
+        frontend_event("room_continues", g_room_frames);
+        g_toast = notice;
+    }
+    g_room_view = g_menu = g_paused = false;
+    g_toast_until = GetTickCount64() + 5000;
+    sync_menu_input();
 }
 
 bool service_frontend_requests() {
@@ -5999,9 +6483,18 @@ bool service_frontend_requests() {
     if (g_restart_requested || g_disconnect_requested) {
         const bool closing_public = g_close_room_requested && g_epic_room && (g_host_solo || g_net.host);
         g_close_room_requested = false;
-        const bool continue_host = !closing_public && g_disconnect_requested && g_net.host && g_lobby && !g_mode_menu;
+        const bool continue_host = !closing_public && g_disconnect_requested && g_net.host && g_lobby && !g_net.live && !g_mode_menu;
+        const bool direct_solo = g_disconnect_requested && g_net.host && (!g_lobby || g_net.live) && !g_mode_menu;
         const bool depart_guest = g_disconnect_requested && !g_net.host;
         const auto departed = g_net.contestant;
+        const int departed_players = g_net.players;
+        // Keep each seat's owner for the departure journal across the reset.
+        // With three PCs the host's second pad owns P4. With two it owns P3.
+        std::array<std::string, 3> seat_names{departed, g_settings.player_name,
+                                             departed_players == 3 ? g_settings.player_name : departed};
+        if (g_net.live && g_net.host)
+            for (std::size_t i = 0; i < seat_names.size(); ++i) seat_names[i] = g_net.arrivals[i].name;
+        const bool had_guests = g_net.on && g_net.host;
         const bool was_online_room = g_online_room, was_epic_room = g_epic_room;
         const auto password = g_room_password;
         retain_room_scores();
@@ -6022,22 +6515,26 @@ bool service_frontend_requests() {
         close_lobby();
         g_net = NetPlay{};
         g_audio.set_online_mode(false);
-        if (closing_public && !g_mode_menu) {
+        g_status.clear();
+        if (had_guests && (continue_host || direct_solo || (closing_public && !g_mode_menu))) {
+            // Solo hosts only supply P1 controls. Release every other occupied seat,
+            // including the second pads of a two-PC game, before accepting new guests.
+            for (int p = 1; p < 4; ++p)
+                if (stv::host::drop_player(g_m, p)) {
+                    g_proof.taint();
+                    frontend_event("player_dropped", unsigned(p + 1), seat_names[std::size_t(p - 1)]);
+                }
+        }
+        if (direct_solo || (closing_public && !g_mode_menu)) {
             g_host_solo=false; g_record_local=true; g_snd.on_access={};
-            g_menu=g_paused=false; g_toast="Public room closed"; g_toast_until=GetTickCount64()+4000;
+            g_menu=g_paused=false;
+            g_toast=direct_solo ? "Connection closed. Continuing offline." : "Public room closed";
+            g_toast_until=GetTickCount64()+4000;
             sync_menu_input(); return true;
         }
         if (continue_host) {
-            // The departed contestant's character dies, as if hit on their last life.
-            if (stv::host::drop_player(g_m, 1)) { g_proof.taint(); frontend_event("player_dropped", 2, departed); }
-            g_host_solo = true;
-            g_room_password = password;
-            start_lobby_host(was_online_room,was_epic_room);
-            g_room_view = g_menu = g_paused = false;
-            g_snd.on_access = {};
-            frontend_event("room_continues", g_room_frames);
-            g_toast = departed + " LEFT THE SHOW"; g_toast_until = GetTickCount64()+5000;
-            sync_menu_input();
+            reopen_solo_room(was_online_room, was_epic_room, password,
+                departed_players > 2 ? "A CONTESTANT LEFT - YOUR SHOW GOES ON" : departed + " LEFT THE SHOW");
             return true;
         }
         g_record_local = g_host_solo = false; g_room_history.clear(); g_room_frames = 0; g_room_boot_cmos.clear();
@@ -6048,6 +6545,14 @@ bool service_frontend_requests() {
         InvalidateRect(g_wnd, nullptr, FALSE);
         return true;
     }
+    // A guest can leave between START and READY, before a game handoff exists.
+    if (g_host_solo && !g_net.on && g_lobby && g_lobby->state() == stv::net::LobbyState::Idle) {
+        const bool online = g_online_room, epic = g_epic_room;
+        const auto password = g_room_password;
+        close_lobby();
+        reopen_solo_room(online, epic, password, "Guest connection lost. Your game continues.");
+        return true;
+    }
     if (!g_pending_handoff || g_net.on) return false;
     const auto handoff = *g_pending_handoff;
     g_pending_handoff.reset();
@@ -6056,12 +6561,17 @@ bool service_frontend_requests() {
     sync_menu_input();
     g_net = NetPlay{};
     std::string error;
-    const bool learn_port = g_online_room && handoff.host && g_lobby_game_socket;
-    if (learn_port) g_lobby_game_socket->expect_ip(handoff.peer_ip);
+    const bool star = handoff.host && g_lobby->live();
+    const bool learn_port = g_online_room && handoff.host && g_lobby_game_socket && !star;
+    if (g_lobby->seats() == 4 && !handoff.host)
+        g_net.room_guest_id = handoff.local_id;
+    else if (g_online_room && !g_epic_room && !star)
+        g_net.room_guest_id = handoff.host ? handoff.guests.front().node_id : handoff.local_id;
+    if (learn_port) g_lobby_game_socket->expect_ip(handoff.peer_ip, g_net.room_guest_id);
 #if STV_HAS_EOS
-    if (g_epic_room) g_net.udp = g_epic.transport(handoff);
+    if (g_epic_room && !star) g_net.udp = g_epic.transport(handoff);
 #endif
-    const bool have_peer = bool(g_net.udp) || learn_port || (g_lobby_game_socket && g_lobby_game_socket->set_peer(
+    const bool have_peer = star || bool(g_net.udp) || learn_port || (g_lobby_game_socket && g_lobby_game_socket->set_peer(
         stv::net::Lobby::ip_text(handoff.peer_ip), handoff.peer_game_port, error));
     const bool resume_host = g_host_solo && handoff.host;
     const bool change_profile = !handoff.host && g_guest_room_profile && *g_guest_room_profile != g_enhanced;
@@ -6069,7 +6579,13 @@ bool service_frontend_requests() {
         (change_profile ? select_profile(*g_guest_room_profile) : reset_coupled_game()));
     if (!ready) {
         if (!error.empty()) g_menu_status = "LAN start: " + error;
+        const bool online = g_online_room, epic = g_epic_room;
+        const auto password = g_room_password;
         close_lobby();
+        if (resume_host) {
+            reopen_solo_room(online, epic, password, "Guest connection lost. Your game continues.");
+            return true;
+        }
         g_menu = true; g_paused = true; sync_menu_input();
         return true;
     }
@@ -6079,32 +6595,36 @@ bool service_frontend_requests() {
     g_net.host = handoff.host;
     g_net.peer = stv::net::Lobby::ip_text(handoff.peer_ip);
     g_net.port = handoff.host ? handoff.local_game_port : handoff.peer_game_port;
-    if (!g_epic_room) g_net.udp = std::move(g_lobby_game_socket);
+    if (star) {
+        g_net.players = int(handoff.players);
+        g_lobby_game_socket.reset();   // frees the room's game port for the hub
+    } else if (!g_epic_room) g_net.udp = std::move(g_lobby_game_socket);
     configure_net_diagnostics();
     if (net_connect(g_rom_path)) {
         g_title_submenu = false;
         {
-            if (g_lobby && g_lobby->established(handoff.session_token, GetTickCount64()))
+            if (g_lobby && (g_lobby->live() || g_lobby->established(handoff.session_token, GetTickCount64())))
                 frontend_event("lobby_established", handoff.session_token, handoff.peer_name);
             else frontend_event("lobby_error", 0, "Game handshake completed without a live room handoff");
         }
-        g_toast = "Online with " + handoff.peer_name + ": you are player " + (g_net.host ? "1" : "2");
+        g_toast = g_net.live ? (g_net.host ? "Room open. Players can join anytime." :
+                     "Online: you are player " + std::to_string(g_net.seat)) : g_net.players > 2
+            ? (g_net.host ? "Online with " + std::to_string(g_net.players - 1) + " contestants: you are player 1"
+                          : "Online: you are player " + std::to_string(g_net.seat) + " of " + std::to_string(g_net.players))
+            : "Online with " + handoff.peer_name + ": you are player " + (g_net.host ? "1" : "2");
         if (!g_audio.ok()) g_toast += ". Audio output unavailable.";
         g_toast_until = GetTickCount64() + 5000;
         if (g_audio.ok()) g_menu_status.clear();
     } else {
-        const bool restore_public = g_epic_room;
+        const bool restore_public = g_epic_room, restore_online = g_online_room;
         const auto restore_password = g_room_password;
         if (g_menu_status.empty()) g_menu_status = g_cancel_connect ? "Connection cancelled." : "Could not start the online game.";
         close_lobby();
         if (!g_net.host && g_net.local_cmos) g_m.cmos = *g_net.local_cmos;
         g_net = NetPlay{};
-        if (resume_host && restore_public) {
-            g_room_password = restore_password;
-            start_lobby_host(true,true);
-            g_room_view=g_paused=g_menu=false;
-            g_toast="Guest connection lost. Your game continues."; g_toast_until=GetTickCount64()+5000;
-            sync_menu_input(); return true;
+        if (resume_host) {
+            reopen_solo_room(restore_online, restore_public, restore_password, "Guest connection lost. Your game continues.");
+            return true;
         }
         if (!g_host_solo) (void)reset_coupled_game();
         g_menu = true; g_paused = true; sync_menu_input();
@@ -6115,7 +6635,8 @@ bool service_frontend_requests() {
 
 StartContext start_context(int player) {
     const Machine& owner=g_net.on && g_net.mr ? *g_net.mr : g_m;
-    if (g_net.on && player == 0) player = g_net.host ? 0 : 1;
+    if (g_net.on && player == 0) player = g_net.seat - 1;
+    if (player > 1) return StartContext::Other;   // a star session's P3/P4 seat
     const auto scene=game_scene_state(owner);
     const auto lives=owner.ram[((player ? 0x01086520u : 0x01086360u)-0x01000000u)>>4];
     if (scene == 0x30 && !g_net.on) return StartContext::Attract;
@@ -6337,15 +6858,15 @@ const char* menu_help(stv::host::PcMenuItem item) {
     using I = stv::host::PcMenuItem;
     switch (item) {
     case I::Resume: return "RETURN TO THE SHOW";
-    case I::LocalCoop: return "TWO CONTESTANTS / ONE SHARED ARENA";
+    case I::LocalCoop: return g_enhanced ? "UP TO 4 PLAYERS / PADS 3-4 JOIN UNRANKED" : "TWO CONTESTANTS / ONE SHARED ARENA";
     case I::RoomScores: return "HIGH SCORES FROM SHARED GAMES ON THIS PC";
     case I::PublicBrowser: return "CHOOSE A GAME / FASTEST CONNECTIONS FIRST";
     case I::PublicHost: return "PLAY SOLO UNTIL PLAYER TWO DROPS IN";
     case I::Connections: return "LOCAL NETWORK AND DIRECT IP PLAY";
     case I::DirectJoin: return "CONNECT TO A HOST BY IPV4 ADDRESS OR NAME";
-    case I::DirectHost: return "OPEN AN ONLINE ROOM FOR A FRIEND";
+    case I::DirectHost: return g_enhanced ? "DIRECT IP / UP TO 4 PCS" : "OPEN AN ONLINE ROOM FOR A FRIEND";
     case I::FindRooms: return "FIND HOSTS ON YOUR LOCAL NETWORK";
-    case I::HostGame: return "OPEN A ROOM ON YOUR LOCAL NETWORK";
+    case I::HostGame: return g_enhanced ? "HOST UP TO 4 PCS ON YOUR LOCAL NETWORK" : "OPEN A ROOM ON YOUR LOCAL NETWORK";
     case I::Multiplayer: return "HOST OR JOIN ONLINE AND LAN GAMES";
     case I::Options: return "VIDEO / ENHANCE / AUDIO / CONTROLS";
     case I::Video: return "PICTURE / FULLSCREEN / PERFORMANCE";
@@ -6481,7 +7002,7 @@ public:
 
 bool crosshair_angle(int p, const stv::host::crosshair::Tracker& tracker, double& angle) {
     // Online, the local controls always come from the first logical pad.
-    const int local = g_net.host ? 0 : 1;
+    const int local = g_net.seat - 1;
     if ((g_net.on && (p != local || !g_net.script.empty())) || !g_script1.empty()) {
         angle = tracker.angle;
         return tracker.aiming;
@@ -6948,7 +7469,10 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
                 g_confirm == ConfirmAction::Restart ? "Restart game" :
                 close_room ? "Close public room" : "Leave online game";
             lines.push_back(std::string(action) + "?");
-            lines.push_back(close_room ? "You will continue playing solo." :
+            lines.push_back(g_net.live && !g_net.host ? "The other players will keep playing." :
+                g_net.live && g_net.host && g_confirm == ConfirmAction::Disconnect ?
+                    "Guests will disconnect. You will continue offline." :
+                close_room ? "You will continue playing solo." :
                 g_mode_menu ? "Smash T.V. will close." : "The current game will end.");
             lines.push_back("");
             lines.push_back(g_confirm_yes ? "  Cancel" : "> Cancel");
@@ -7111,7 +7635,8 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
                 if (line.empty()) continue;
                 if (line == "{B} LEAVE ROOM") dialog.footer = line;
                 else if (line.starts_with("> ")) dialog.add(D::Selected, line.substr(2));
-                else if (line.starts_with("P1  ") || line.starts_with("P2  "))
+                else if (line.starts_with("P1  ") || line.starts_with("P2  ") ||
+                         line.starts_with("P3  ") || line.starts_with("P4  "))
                     dialog.add(D::Member, line.substr(0,2), line.substr(4));
                 else dialog.add(D::Note, line);
             }
@@ -7278,13 +7803,15 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         const int unit = stv::host::toast_unit(w, h);
         const bool wide_hud = g_frame_width > VIS_W;
         static std::vector<std::uint32_t> card;
+        const stv::gsp::Machine& hud_m = g_net.on && g_net.mr ? *g_net.mr : g_m;
         for (const auto& view : g_variant_toasts.views()) {
             const int player = view.toast->player;
-            const auto room = stv::host::toast_place(player, wide_hud, g_frame_width, VIS_H, x0, y0, w, h, unit, 0);
+            const int reserve = wide_hud ? stv::gsp::extra_players_hud_extent(hud_m, player & 1) : 0;
+            const auto room = stv::host::toast_place(player, wide_hud, g_frame_width, VIS_H, x0, y0, w, h, unit, 0, reserve);
             const auto layout = stv::host::toast_layout(*view.toast, unit, room.max_width);
             stv::host::render_toast(*view.toast, layout, keyed, card);
             const auto at = stv::host::toast_place(player, wide_hud, g_frame_width, VIS_H, x0, y0, w, h,
-                                                   layout.unit, layout.width);
+                                                   layout.unit, layout.width, reserve);
             const int step = layout.height + layout.gap;
             const int cx = at.x;
             const int cy = at.y + int(view.slot * float(step) + 0.5f);
@@ -7298,7 +7825,8 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
         const bool keyed = direct;
         const int unit = stv::host::toast_unit(w, h);
         const bool wide_hud = g_frame_width > VIS_W;
-        const auto room = stv::host::toast_place(0, wide_hud, g_frame_width, VIS_H, x0, y0, w, h, unit, 0);
+        const int reserve = wide_hud ? stv::gsp::extra_players_hud_extent(g_net.on && g_net.mr ? *g_net.mr : g_m, 0) : 0;
+        const auto room = stv::host::toast_place(0, wide_hud, g_frame_width, VIS_H, x0, y0, w, h, unit, 0, reserve);
         int overflow = 0;
         const auto layout = stv::host::achievement_layout(*card, unit, room.max_width, overflow);
         const double cps = stv::host::AchievementToastQueue::kTickCharsPerSecond * 8.0 * layout.blurb_scale / 1000.0;   // px per ms
@@ -7368,6 +7896,10 @@ void start_from_title() {
         g_room_boot_cmos = g_m.cmos;
         g_room_history.clear(); g_room_frames = 0;
     }
+    if (g_enhanced && (g_char_select.player_joined(2) || g_char_select.player_joined(3))) {
+        g_toast = "P3/P4: BACK for credit, A to join once P1 or P2 starts. Unranked.";
+        g_toast_until = GetTickCount64() + 6500;
+    }
     frontend_event("title_start", g_enhanced);
     g_mode_menu = g_menu = g_paused = false;
     sync_menu_input();
@@ -7381,7 +7913,7 @@ void setup_enter(SetupStep step) {
     case SetupStep::Difficulty: g_setup_choice = std::clamp(g_settings.difficulty, 0, stv::gsp::kDifficultyCount - 1); break;
     case SetupStep::Character:
         if (g_char_kills_dirty) save_preferences();
-        g_char_select.open();
+        g_char_select.open(g_enhanced);
         break;
     case SetupStep::AskCompanions: g_setup_choice = g_settings.active_companion_count() > 0 ? 1 : 0; break;
     case SetupStep::Companions: g_companions_select.open(g_settings.companions); break;
@@ -7785,12 +8317,12 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
             case I::Resume: g_paused = false; break;
             case I::LocalCoop:
                 g_title_submenu = false; g_paused = false;
-                g_toast = g_enhanced ? "Player 2: add a credit, then press A or Arcade Start to join"
+                g_toast = g_enhanced ? "P2-P4: BACK for credit, A to join. P3/P4 runs are unranked."
                                      : "Player 2: add a credit, then press Arcade Start to join";
                 g_toast_until = GetTickCount64() + 5000;
                 break;
             case I::MainMenu: g_confirm = ConfirmAction::MainMenu; break;
-            case I::Character: if (g_char_kills_dirty) save_preferences(); g_char_select.open(); break;
+            case I::Character: if (g_char_kills_dirty) save_preferences(); g_char_select.open(g_enhanced); break;
             case I::RestartGame: g_confirm = ConfirmAction::Restart; break;
             case I::Quit: g_confirm = ConfirmAction::Quit; break;
             case I::Disconnect: g_confirm = ConfirmAction::Disconnect; break;
@@ -7980,17 +8512,19 @@ void poll_pad_controls() {
     previous_tick = now;
     sync_menu_input();
     stv::host::PadEvent event = stv::host::PadEvent::None;
-    std::array<stv::host::PadEvent, 2> slot_events{stv::host::PadEvent::None, stv::host::PadEvent::None};
-    static std::array<bool,2> was_connected{};
-    std::array<bool,2> now_connected{};
-    std::array<std::string,2> pad_names;
+    // Pads 1-2: players 1-2 (and the PC menu); pads 3-4: the Widescreen players 3-4, game only.
+    std::array<stv::host::PadEvent, 4> slot_events{stv::host::PadEvent::None, stv::host::PadEvent::None,
+                                                   stv::host::PadEvent::None, stv::host::PadEvent::None};
+    static std::array<bool,4> was_connected{};
+    std::array<bool,4> now_connected{};
+    std::array<std::string,4> pad_names;
     bool sdl_ready = false;
     bool sdl_active = false;
 #ifdef STV_SDL_PADS
     if (g_sdl_pads && g_sdl_pads->ready()) {
         sdl_ready = true;
         g_sdl_pads->refresh();
-        sdl_active = g_sdl_pads->connected(0) || g_sdl_pads->connected(1);
+        sdl_active = g_sdl_pads->connected(0) || g_sdl_pads->connected(1) || g_sdl_pads->connected(2) || g_sdl_pads->connected(3);
         for (const auto& n : g_sdl_pads->take_notices()) {
             if (n.kind == stv::host::PadNotice::Kind::Connected) pad_names[n.slot] = n.name;
             if (n.kind == stv::host::PadNotice::Kind::BatteryLow) {
@@ -8001,7 +8535,7 @@ void poll_pad_controls() {
     }
 #endif
     // XInput fallback reads all four user indices whenever SDL3 is unavailable or
-    // reports no connected pads, mapping the first two connected ones to pad slots.
+    // reports no connected pads, keeping assignments stable across disconnects.
     static stv::host::PadSlotMap xinput_map;
     std::array<XINPUT_STATE,XUSER_MAX_COUNT> xstates{};
     if (!sdl_active) {
@@ -8009,8 +8543,8 @@ void poll_pad_controls() {
         for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) if (pad_state(i, xstates[i])) mask |= 1u << i;
         xinput_map.update(mask);
     }
-    for (int slot = 0; slot < 2; ++slot) {
-        static std::array<bool,2> firing{};
+    for (int slot = 0; slot < 4; ++slot) {
+        static std::array<bool,4> firing{};
         XINPUT_STATE x{};
         stv::host::PadSnapshot state{};
 #ifdef STV_SDL_PADS
@@ -8052,14 +8586,17 @@ void poll_pad_controls() {
         }
         const auto next = g_pad_router.update(slot, state, GetForegroundWindow() == g_wnd, now);
         slot_events[std::size_t(slot)] = next;
+        if (slot >= 2) continue;   // players 3/4: START joins the game, never the PC menu
+        if (!g_menu && next == stv::host::PadEvent::Open && slot == (g_swap_pads ? 0 : 1) &&
+            online_extra_seat() >= 0) continue;   // the second local pad owns an extra seat online
         if (event == stv::host::PadEvent::None || next == stv::host::PadEvent::Open) { event = next; }
     }
     // Hotplug notices by player. A pad lost while its player is in a local game
     // pauses into the PC menu, so the run is not lost to an empty battery.
-    for (int slot = 0; slot < 2; ++slot) {
+    for (int slot = 0; slot < 4; ++slot) {
         if (now_connected[slot] == was_connected[slot]) continue;
         was_connected[slot] = now_connected[slot];
-        const int player = g_swap_pads ? 1 - slot : slot;
+        const int player = slot >= 2 ? slot : g_swap_pads ? 1 - slot : slot;
         std::string text = "PLAYER " + std::to_string(player + 1) + " PAD " + (now_connected[slot] ? "CONNECTED" : "DISCONNECTED");
         if (now_connected[slot] && !pad_names[slot].empty()) text += ": " + pad_names[slot];
         write_player_log("Pad (" + std::string(sdl_active ? "SDL3" : "XInput") + "): " + text);
@@ -8129,6 +8666,7 @@ void poll_pad_controls() {
     // START (or the legacy stick chord) backs out of a child or toggles pause.
     if (g_connecting) {
         if (event == stv::host::PadEvent::Open || event == stv::host::PadEvent::Back) g_cancel_connect = true;
+        if (event == stv::host::PadEvent::Confirm) g_start_connect = true;   // a star host starts with who is here
         return;
     }
     if (event == stv::host::PadEvent::Open) {
@@ -8200,10 +8738,12 @@ void poll_pad_controls() {
             }
             redraw = true;
         };
-        for (int slot = 0; slot < 2 && g_char_select.is_open(); ++slot) {
-            const int player = g_swap_pads ? 1 - slot : slot;
+        for (int slot = 0; slot < (g_enhanced ? 4 : 2) && g_char_select.is_open(); ++slot) {
+            const int player = slot >= 2 ? slot : g_swap_pads ? 1 - slot : slot;   // pads 3/4: players 3/4
             const auto fresh = g_pad_router.fresh(slot);
             if (fresh & stv::host::PadY) dispatch(player, A::Random, S::Adjust);
+            if (fresh & stv::host::PadRB) dispatch(player, A::Style, S::Adjust);
+            if (slot >= 2 && (fresh & stv::host::PadX)) continue;
             if (fresh & stv::host::PadX) dispatch(player, A::Done, S::Select);
             if (!g_char_select.is_open()) break;
             switch (slot_events[std::size_t(slot)]) {
@@ -8375,6 +8915,7 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
             note_prompt_device(stv::host::prompts::Device::Keyboard);
         if (g_connecting) {
             if (wp == VK_ESCAPE) g_cancel_connect = true;
+            if (wp == VK_RETURN) g_start_connect = true;
             return 0;
         }
         if (g_lbr.active() && !g_lbr_launch) {
@@ -8697,9 +9238,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     g_sched = std::make_unique<stv::game::CoScheduler>(g_m, g_snd);
     connect_confirmed_sound();
     connect_machine_callbacks();
+    // Headless room automation runs several copies beside a person at the PC: none
+    // of them may read that person's controllers.
+    const bool automation_pads_off = GetEnvironmentVariableW(L"STV_ROOM_SCRIPT", nullptr, 0) != 0;
 #ifdef STV_SDL_PADS
     SDL_SetMainReady();
-    g_sdl_pads = std::make_unique<stv::host::SdlPads>();
+    if (!automation_pads_off) g_sdl_pads = std::make_unique<stv::host::SdlPads>();
 #endif
     if (!g_data_dir.empty()) g_room_splits.load(std::filesystem::path(g_data_dir) / L"room_splits.txt");
     load_outfit_sprites();
@@ -8720,8 +9264,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         else g_menu_status="Hardware ray tracing: "+g_resident_effects.dxr_error();
     }
     log_startup_stage("ray tracing prepared");
-    HMODULE x = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!x) x = LoadLibraryExW(L"xinput9_1_0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE x = automation_pads_off ? nullptr : LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!x && !automation_pads_off) x = LoadLibraryExW(L"xinput9_1_0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (x) g_xinput = reinterpret_cast<XInputGetStateFn>(reinterpret_cast<void*>(GetProcAddress(x, "XInputGetState")));
 
     if (HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
@@ -9197,6 +9741,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         }
         service_window_focus();
         poll_pad_controls();
+        service_room_script();
         service_lobby();
         service_census();
         service_leaderboard();
@@ -9479,7 +10024,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             g_m.skip_presentation_pixels = live_skip_rows;
             live_rows_skipped |= live_skip_rows;
             if (g_host_solo) {
-                const u32 p1 = local_player_input();
+                const u32 p1 = stv::net::primary_input(local_player_input());
                 g_proof.add(p1, 0, std::nullopt);
                 g_vblank_p1 = p1; g_vblank_p2 = 0; g_vblank_inputs_pending = true;
                 run_one_frame();

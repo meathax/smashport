@@ -145,7 +145,7 @@ struct Controls {
     stv::host::PadRouter router;
     stv::host::ConfirmStartRouter confirm_start;
     stv::host::BonusSkipRouter bonus_skip;
-    std::array<bool, 2> firing{};
+    std::array<bool, 4> firing{};   // pads 1-2: players 1-2; pads 3-4: Widescreen players 3-4
     bool keyboard_blocked = false;
     bool was_focused = true;
     bool was_paused = false;
@@ -196,7 +196,7 @@ struct Controls {
         router.set_overlay(paused);
         pads.refresh();
         for (const auto& n : pads.take_notices()) {
-            const int player = config.swap_pads ? 1 - n.slot : n.slot;
+            const int player = config.swap_pads && n.slot < 2 ? 1 - n.slot : n.slot;
             if (n.kind == PadNotice::Kind::Connected) {
                 std::cerr << "Pad: Player " << (player + 1) << " connected"
                           << (n.name.empty() ? "" : ": " + n.name) << '\n';
@@ -263,7 +263,15 @@ struct Controls {
                 bonus_skip.note_key_press(config.swap_pads ? 1 - slot : slot);
             }
         }
+        // Pads 3/4: the Widescreen players 3/4 (game controls only; never the menu).
+        for (int slot = 2; slot < 4; ++slot) {
+            auto pad = pads.read(slot);
+            apply_analog_sticks(pad.state, pad.lx, pad.ly, pad.rx, pad.ry,
+                                config.deadzone, wide, firing[std::size_t(slot)], kPixelAspect);
+            router.update(slot, pad.state, focused, now);
+        }
         if (menu.open()) {
+            if (wide) stv::gsp::extra_players_apply_input(m, 0, 0);
             bonus_skip.clear_pending_keys();
             m.move_inputs = {};
             m.aim_inputs = {};
@@ -342,6 +350,30 @@ struct Controls {
             if (test_frames > 0) --test_frames;
         }
         if (key(SDL_SCANCODE_9)) in1 |= 0x0040;
+        if (wide) {
+            // Players 3/4 (src/gsp/extra_players.cpp): BACK coins into the shared credits, START or
+            // A joins as the contestant in a distinct style.
+            u32 extra[2]{};
+            for (int k = 0; k < 2; ++k) {
+                const auto st = router.game(2 + k);
+                if (!st.connected) continue;
+                u32 mv = u32(st.move) | (st.buttons & 15u), v = 0;
+                if (st.motion) {
+                    const int dx = static_cast<std::int8_t>(st.motion & 255), dy = static_cast<std::int8_t>(st.motion >> 8);
+                    mv = u32((dx < 0 ? 4 : dx > 0 ? 8 : 0) | (dy < 0 ? 1 : dy > 0 ? 2 : 0));
+                    v |= u32(st.motion) << 16;
+                }
+                if (st.aim) v |= u32(st.aim) << 10;
+                v |= u32(arcade_contacts(u16(mv))) | (u32(arcade_contacts(u16(st.fire))) << 4);
+                if (st.buttons & PadBack) v |= stv::gsp::kXpCoin;
+                if (st.buttons & (PadStart | PadA)) v |= stv::gsp::kXpStart;
+                if ((v & stv::gsp::kXpStart) && !m.xplayers.p[k].joined) v = stv::gsp::xp_join_input(v, 0, 2 + k);
+                extra[k] = v;
+            }
+            if (extra[0] & stv::gsp::kXpCoin) in1 |= 0x0001;
+            if (extra[1] & stv::gsp::kXpCoin) in1 |= 0x0002;
+            stv::gsp::extra_players_apply_input(m, extra[0], extra[1]);
+        }
         m.move_inputs = {u16(angles[0] >> 16), u16(angles[1] >> 16)};
         m.aim_inputs = wide
             ? std::array<u16, 2>{u16(angles[0] | (in0 & 0xf0)), u16(angles[1] | ((in0 >> 8) & 0xf0))}

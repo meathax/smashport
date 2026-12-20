@@ -1002,6 +1002,10 @@ def main():
                         raise SystemExit("Changed retail process allocation owner")
                     body.insert(0, "if (m.enhanced && c.a[1]==286) m.latch_shot_aim();")
                     body.insert(0, "if (m.enhanced && c.a[1]==276 && c.a[0]>=0x01086790u && c.a[0]<0x010dad90u) wb(m,c.a[0]+0x208u,0u);")
+                if i.pc == 0xffe3f8d0:  # SETUP_DIR, the hunted player's position loaded, before GETXY
+                    if i.text != "CALLA {L1}" or note != "HULKS.ASM:880":
+                        raise SystemExit("Changed retail enemy seek owner")
+                    body.insert(0, "if (m.enhanced && !m.xplayers.empty()) extra_players_seek(m);")
                 if i.pc == 0xffe1f640:  # UPDATE_PLYRXY TSTDN, after both X-boundary checks
                     if i.text != "BTST 1h,A2":
                         raise SystemExit("Changed retail vertical walk test")
@@ -1138,11 +1142,12 @@ def main():
                     elif rule.get("policy") == "kill_points_half":
                         # Enemy kill award: A1 holds the BCD amount for CALLA SCRADD2.
                         # Halve it before the call while no boss is active; the call,
-                        # flags and cycles stay retail.
+                        # flags and cycles stay retail. A8 (the dying enemy object) lets a
+                        # Widescreen player 3/4 hit claim the award (extra_players_take_award).
                         # "owner", not "source": the installer kit strips descriptive keys such as "source".
                         if note != rule.get("owner") or i.text != "CALLA {L1}" or i.ops[0].value != 0xffe29aa0:
                             raise SystemExit(f"Changed SCRADD2 kill award at {i.pc:08x}")
-                        body.insert(0, "if (m.enhanced) c.a[1] = enhanced_kill_award(m, c.a[1], c.a[2]);")
+                        body.insert(0, "if (m.enhanced) c.a[1] = enhanced_kill_award(m, c.a[1], c.a[2], c.a[8]);")
                     elif rule.get("policy") == "wave_start_skill":
                         # ROBO GOTIT after the wave copy into WAVE_RAM (the MOVI that opens the
                         # on-screen pass): wave scale and room baseline. RAM-only; the MOVI, flags

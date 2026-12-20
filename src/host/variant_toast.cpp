@@ -143,8 +143,9 @@ ToastHudEdge toast_hud_edge(int player, bool wide) {
 }
 
 ToastPlacement toast_place(int player, bool wide, int frame_w, int frame_h, int x0, int y0, int w, int h,
-                           int unit, int card_width) {
-    const ToastHudEdge e = toast_hud_edge(player, wide);
+                           int unit, int card_width, int reserve) {
+    ToastHudEdge e = toast_hud_edge(player, wide);
+    if (reserve > 0) e.x = player ? std::min(e.x, frame_w - reserve - 4) : std::max(e.x, reserve + 4);
     const int gap = 2 * std::max(1, unit);
     const int centre = x0 + w / 2;
     ToastPlacement p;

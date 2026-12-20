@@ -60,7 +60,9 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // Ruleset 29 labels the 1.0.29 board with identical offline replay rules to 28.
 // Ruleset 30 (17 December 2026) sets NORMAL near Classic difficulty, halves the companion tax and sets boss endurance to Classic kill times (include/stv/gsp/difficulty.hpp).
 // Ruleset 31 labels the 1.0.31 board with identical offline replay rules to 30.
-inline constexpr std::uint8_t kWidescreenRuleset = 31;
+// Ruleset 32 (18 December 2026): the TANK.ASM:1563 CBALL hook reads TDIR as the unaligned
+// field it is, so the Ruleset 22 tank-shot fix now applies (it was effectively inactive).
+inline constexpr std::uint8_t kWidescreenRuleset = 32;
 
 class ReplayProof {
 public:

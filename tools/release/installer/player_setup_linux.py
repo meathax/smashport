@@ -29,6 +29,7 @@ HOST_CXX_SOURCES = [
     "src/gsp/variants.cpp",
     "src/gsp/turrets.cpp",
     "src/gsp/companions.cpp",
+    "src/gsp/extra_players.cpp",
     "src/snd/board.cpp",
     "src/snd/audio.cpp",
     "src/snd/hifi.cpp",

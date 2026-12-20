@@ -1,7 +1,7 @@
 // LAN discovery/rooms adapted from arcade-lan, copyright (c) 2026 Sebastian Toyos.
 // BSD-3-Clause: third_party/arcade-lan-lobby/LICENSE.
 // Upstream a7a15483521d59fec74177d26f6bd438ac8dcaa4; see PROVENANCE.json.
-// The explicit two-player START/READY/COMMIT/ACK protocol is an adaptation for
+// The explicit START/READY/COMMIT/ACK protocol (one host, one to three guests) is an adaptation for
 // handing off to Smash's existing Handshake, not the donor's lockstep transport.
 #include "stv/net/lobby.hpp"
 #include "stv/net/interfaces.hpp"
@@ -99,6 +99,7 @@ bool room_state(LobbyState state) {
 
 Lobby::Lobby(LobbyConfig config) : config_(std::move(config)) {
     config_.name = clean_name(config_.name);
+    config_.seats = std::clamp(config_.seats, 2u, 4u);
     next_room_ = config_.node_id;
     if (!config_.node_id || !config_.discovery_port) problem_ = "Invalid lobby identity or discovery port";
 }
@@ -134,14 +135,23 @@ void Lobby::queue(LobbyAddress to, std::vector<Byte> bytes) {
         outgoing_.push_back({to, std::move(bytes)});
 }
 void Lobby::clear_room() {
+    live_ = false; pad_mask_ = 0;
     state_ = LobbyState::Idle; start_phase_ = StartPhase::None; host_ = false;
     handoff_offered_ = false; handoff_.reset();
     room_id_ = peer_id_ = token_ = membership_ = 0; local_game_port_ = peer_game_port_ = 0;
     peer_ = {}; peer_name_.clear();
+    guests_.clear(); others_.clear(); seat_ = 0; room_seats_ = 2;
     state_since_ = peer_heard_ = last_beacon_ = last_keepalive_ = last_start_ = now_;
 }
 void Lobby::send_leave() {
-    if (!peer_.port || !room_id_) return;
+    if (!room_id_) return;
+    if (host_) {
+        for (const auto& g : guests_)
+            for (unsigned copy = 0; copy < 3; ++copy)
+                queue(g.address, header(kLeave, config_.node_id, room_id_, g.membership).bytes);
+        return;
+    }
+    if (!peer_.port) return;
     for (unsigned copy = 0; copy < 3; ++copy)
         queue(peer_, header(kLeave, config_.node_id, room_id_, membership_).bytes);
 }
@@ -169,15 +179,15 @@ bool Lobby::search(std::uint64_t now) {
 bool Lobby::join(const LobbyRoom& room, std::uint16_t port, std::uint64_t now) {
     if (!clock(now) || !config_.node_id || !config_.discovery_port || !port || !room.room_id ||
         !room.host_id || room.host_id == config_.node_id || !valid_address(room.address) ||
-        !room.game_port || !room.players || room.players > 2) return false;
+        !room.game_port || !room.players || room.seats < 2 || room.seats > 4 || room.players > room.seats) return false;
     if (room.busy) { problem_ = "Room is already starting or playing"; return false; }
-    if (room.players >= 2) { problem_ = "Room is full"; return false; }
+    if (room.players >= room.seats) { problem_ = "Room is full"; return false; }
     if (room.identity != config_.identity) { problem_ = "Different build or playfield profile"; return false; }
     const LobbyRoom chosen = room; // caller may pass a reference into rooms_, which leave() clears
     leave(now); problem_.clear();
     state_ = LobbyState::Joining; room_id_ = chosen.room_id; peer_ = chosen.address;
     peer_name_ = clean_name(chosen.name); peer_game_port_ = chosen.game_port; local_game_port_ = port;
-    peer_id_ = chosen.host_id;
+    peer_id_ = chosen.host_id; room_seats_ = chosen.seats;
     membership_ = next_membership_++;
     if (!membership_) membership_ = next_membership_++;
     send_join();
@@ -189,12 +199,24 @@ void Lobby::announce() {
     reply_to_probe({kLoopback, config_.discovery_port});
     last_beacon_ = now_;
 }
+unsigned Lobby::occupied_seats() const {
+    return 1u + unsigned(guests_.size()) + ((pad_mask_ >> 2) & 1u) + ((pad_mask_ >> 3) & 1u);
+}
+unsigned Lobby::open_seats() const {
+    if (!host_ || (!live_ && state_ != LobbyState::Hosting)) return 0;
+    return config_.seats - occupied_seats();
+}
+// Two-seat rooms keep the original beacon bytes. A larger room appends its seat
+// count (after the lock byte, always present then on the internet directory).
 void Lobby::reply_to_probe(LobbyAddress to) {
     if (!host_ || !room_state(state_)) return;
     auto w = header(kBeacon, config_.node_id, room_id_);
-    w.name(config_.name); w.u8(peer_id_ ? 2u : 1u); w.u8(state_ != LobbyState::Hosting);
+    w.name(config_.name);
+    w.u8(occupied_seats());
+    w.u8(!live_ && state_ != LobbyState::Hosting);
     w.u16(local_game_port_); w.identity(config_.identity);
-    if (config_.internet && !password_.empty()) w.u8(1);
+    if (config_.internet && (!password_.empty() || config_.seats > 2)) w.u8(password_.empty() ? 0u : 1u);
+    if (config_.seats > 2) w.u8(config_.seats);
     queue(to, std::move(w.bytes));
 }
 void Lobby::send_join() {
@@ -203,21 +225,76 @@ void Lobby::send_join() {
     if (config_.internet) w.bytes.insert(w.bytes.end(), password_.begin(), password_.end());
     queue(peer_, std::move(w.bytes)); last_keepalive_ = now_;
 }
+Lobby::Guest* Lobby::guest_of(std::uint64_t id) {
+    for (auto& g : guests_) if (g.id == id) return &g;
+    return nullptr;
+}
+// A larger room's LIST also names the guest's seat, the room size and the other guests.
+void Lobby::send_list_to(const Guest& g) {
+    auto w = header(kList, config_.node_id, room_id_, g.membership);
+    w.name(config_.name); w.name(g.name); w.u64(g.id);
+    w.u16(local_game_port_); w.u16(g.game_port); w.identity(config_.identity);
+    if (config_.seats > 2) {
+        w.u8(g.seat); w.u8(config_.seats); w.u8(unsigned(guests_.size() - 1));
+        for (std::size_t i = 0; i < guests_.size(); ++i)
+            if (&guests_[i] != &g) { w.u8(guests_[i].seat); w.name(guests_[i].name); }
+    }
+    queue(g.address, std::move(w.bytes));
+}
 void Lobby::send_list() {
-    if (!host_ || !peer_id_) return;
-    auto w = header(kList, config_.node_id, room_id_, membership_);
-    w.name(config_.name); w.name(peer_name_); w.u64(peer_id_);
-    w.u16(local_game_port_); w.u16(peer_game_port_); w.identity(config_.identity);
-    queue(peer_, std::move(w.bytes));
+    if (!host_) return;
+    for (const auto& g : guests_) send_list_to(g);
 }
 void Lobby::send_keepalive() {
+    if (host_) {
+        for (const auto& g : guests_) {
+            auto w = header(kKeepalive, config_.node_id, room_id_, g.membership); w.u64(token_);
+            queue(g.address, std::move(w.bytes));
+        }
+        if (!guests_.empty()) last_keepalive_ = now_;
+        return;
+    }
     if (!peer_id_) return;
     auto w = header(kKeepalive, config_.node_id, room_id_, membership_); w.u64(token_);
     queue(peer_, std::move(w.bytes)); last_keepalive_ = now_;
 }
 bool Lobby::can_start() const {
-    return host_ && state_ == LobbyState::Hosting && peer_id_ && peer_game_port_ &&
-           now_ - peer_heard_ <= kPeerExpiryMs;
+    if (!host_ || state_ != LobbyState::Hosting || guests_.empty()) return false;
+    for (const auto& g : guests_) if (!g.game_port || now_ - g.heard > kPeerExpiryMs) return false;
+    return true;
+}
+bool Lobby::open_live(std::uint64_t now) {
+    if (!clock(now) || !host_ || state_ != LobbyState::Hosting || config_.seats != 4) return false;
+    live_ = true;
+    token_ = next_token_++;
+    state_ = LobbyState::Playing;
+    start_phase_ = StartPhase::Complete;
+    send_start(kStart);
+    announce();
+    return true;
+}
+void Lobby::reserve_pads(unsigned mask) {
+    if (!live_) return;
+    mask &= 12u;
+    for (const auto& g : guests_) mask &= ~(1u << (g.seat - 1));
+    if (mask != pad_mask_) { pad_mask_ = mask; announce(); }
+}
+std::vector<LobbyHandoff::Guest> Lobby::live_guests() const {
+    std::vector<LobbyHandoff::Guest> out;
+    if (live_) for (const auto& g : guests_)
+        if (g.ready) out.push_back({g.address.ip, g.game_port, g.name, g.address, g.id, g.seat, g.membership});
+    return out;
+}
+void Lobby::release(unsigned seat) {
+    if (!live_) return;
+    for (std::size_t i = 0; i < guests_.size(); ++i) {
+        const auto& g = guests_[i];
+        if (g.seat != seat) continue;
+        for (int copy = 0; copy < 3; ++copy)
+            queue(g.address, header(kLeave, config_.node_id, room_id_, g.membership).bytes);
+        drop_guest(i, "Player " + std::to_string(seat) + " stopped responding");
+        return;
+    }
 }
 bool Lobby::start(std::uint64_t now) {
     if (!clock(now) || !can_start()) return false;
@@ -225,20 +302,47 @@ bool Lobby::start(std::uint64_t now) {
     if (!token_) token_ = next_token_++;
     state_ = LobbyState::Starting; state_since_ = now_; start_phase_ = StartPhase::WaitReady;
     handoff_.reset(); handoff_offered_ = false;
+    for (auto& g : guests_) g.ready = g.acked = false;
     send_start(kStart); announce();
     return true;
 }
+void Lobby::send_start_to(unsigned kind, const Guest& g) {
+    auto w = header(kind, config_.node_id, room_id_, g.membership);
+    w.u64(token_); w.u64(g.id); w.u16(local_game_port_); w.u16(g.game_port);
+    queue(g.address, std::move(w.bytes));
+}
+// The host repeats START to guests that are not ready and COMMIT to those that have
+// not acknowledged; a guest repeats READY or ACK to the host.
 void Lobby::send_start(unsigned kind) {
+    if (host_) {
+        for (const auto& g : guests_)
+            if ((kind == kStart && !g.ready) || (kind == kCommit && !g.acked)) send_start_to(kind, g);
+        last_start_ = now_;
+        return;
+    }
     auto w = header(kind, config_.node_id, room_id_, membership_);
-    w.u64(token_); w.u64(host_ ? peer_id_ : config_.node_id);
-    w.u16(host_ ? local_game_port_ : peer_game_port_);
-    w.u16(host_ ? peer_game_port_ : local_game_port_);
+    w.u64(token_); w.u64(config_.node_id); w.u16(peer_game_port_); w.u16(local_game_port_);
     queue(peer_, std::move(w.bytes)); last_start_ = now_;
 }
 void Lobby::offer_handoff() {
     if (handoff_offered_) return;
     handoff_offered_ = true;
-    handoff_ = LobbyHandoff{host_, peer_.ip, peer_game_port_, local_game_port_, room_id_, token_, peer_name_, peer_};
+    LobbyHandoff h;
+    h.local_id = config_.node_id;
+    h.host = host_; h.local_game_port = local_game_port_; h.room_id = room_id_; h.session_token = token_;
+    if (host_) {
+        for (const auto& g : guests_) h.guests.push_back({g.address.ip, g.game_port, g.name, g.address, g.id});
+        if (!guests_.empty()) {
+            const auto& first = guests_.front();
+            h.peer_ip = first.address.ip; h.peer_game_port = first.game_port; h.peer_name = first.name; h.control = first.address;
+        }
+        h.seat = 1; h.players = 1u + unsigned(guests_.size());
+    } else {
+        h.peer_ip = peer_.ip; h.peer_game_port = peer_game_port_; h.peer_name = peer_name_; h.control = peer_;
+        if (room_seats_ == 4) h.membership = membership_;
+        h.seat = seat_ ? seat_ : 2; h.players = 2u + unsigned(others_.size());
+    }
+    handoff_ = std::move(h);
 }
 std::optional<LobbyHandoff> Lobby::take_handoff() {
     auto result = std::move(handoff_); handoff_.reset(); return result;
@@ -256,22 +360,39 @@ bool Lobby::established(std::uint64_t token, std::uint64_t now) {
 std::vector<LobbyPacket> Lobby::take_outgoing() {
     std::vector<LobbyPacket> out; out.swap(outgoing_); return out;
 }
+const std::string& Lobby::peer_name() const {
+    static const std::string none;
+    if (host_) return guests_.empty() ? none : guests_.front().name;
+    return peer_name_;
+}
 std::vector<LobbyMember> Lobby::members() const {
     if (!room_state(state_) && state_ != LobbyState::Joining) return {};
-    LobbyMember own{config_.node_id, config_.name, host_, true, true};
-    LobbyMember other{peer_id_, peer_name_, !host_, false, now_ - peer_heard_ <= kSilentMs};
-    if (host_) return peer_id_ ? std::vector<LobbyMember>{own, other} : std::vector<LobbyMember>{own};
-    return peer_id_ ? std::vector<LobbyMember>{other, own} : std::vector<LobbyMember>{own};
-}
-void Lobby::fail_peer(const char* why) {
-    problem_ = why;
-    if (host_ && state_ == LobbyState::Hosting) {
-        peer_id_ = 0; peer_ = {}; peer_name_.clear(); peer_game_port_ = 0;
-        token_ = membership_ = 0; handoff_.reset(); handoff_offered_ = false; start_phase_ = StartPhase::None;
-        announce();
-    } else {
-        send_leave(); clear_room();
+    std::vector<LobbyMember> out;
+    if (host_) {
+        out.push_back({config_.node_id, config_.name, true, true, true, 1});
+        for (std::size_t i = 0; i < guests_.size(); ++i)
+            out.push_back({guests_[i].id, guests_[i].name, false, false, now_ - guests_[i].heard <= kSilentMs, guests_[i].seat});
+        return out;
     }
+    if (peer_id_) out.push_back({peer_id_, peer_name_, true, false, now_ - peer_heard_ <= kSilentMs, 1});
+    out.push_back({config_.node_id, config_.name, false, true, true, seat_ ? seat_ : 2});
+    for (const auto& [seat, name] : others_) out.push_back({0, name, false, false, true, seat});
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.seat < b.seat; });
+    return out;
+}
+void Lobby::drop_guest(std::size_t index, const std::string& why) {
+    problem_ = why;
+    guests_.erase(guests_.begin() + std::ptrdiff_t(index));
+    if (live_) { send_list(); announce(); return; }
+    for (std::size_t i = index; i < guests_.size(); ++i) guests_[i].seat = unsigned(i + 2);
+    if (guests_.empty()) token_ = 0;
+    handoff_.reset(); handoff_offered_ = false; start_phase_ = StartPhase::None;
+    send_list();   // later guests move up a seat
+    announce();
+}
+void Lobby::fail_peer(const std::string& why) {
+    problem_ = why;
+    send_leave(); clear_room();
 }
 void Lobby::tick(std::uint64_t now) {
     if (!clock(now)) return;
@@ -290,8 +411,16 @@ void Lobby::tick(std::uint64_t now) {
     // Internet paths can briefly stall during Wi-Fi changes or relay recovery.
     // Explicit leave packets still release the seat on the next poll.
     const auto peer_timeout = state_ == LobbyState::Playing ? kPlayingExpiryMs : kPeerExpiryMs;
-    if (peer_id_ && now_ - peer_heard_ >= peer_timeout) {
-        fail_peer(host_ ? "Player 2 left or stopped responding" : "Host left or stopped responding");
+    if (host_) {
+        for (std::size_t i = 0; i < guests_.size(); ++i)
+            if (now_ - guests_[i].heard >= peer_timeout) {
+                const auto why = "Player " + std::to_string(guests_[i].seat) + " left or stopped responding";
+                if (state_ == LobbyState::Hosting || live_) drop_guest(i, why);
+                else fail_peer(why);
+                return;
+            }
+    } else if (peer_id_ && now_ - peer_heard_ >= peer_timeout) {
+        fail_peer("Host left or stopped responding");
         return;
     }
     if (start_phase_ != StartPhase::None && start_phase_ != StartPhase::Complete &&
@@ -304,6 +433,10 @@ void Lobby::tick(std::uint64_t now) {
         else send_keepalive();
     }
     if (now_ - last_start_ >= kStartRetryMs) {
+        if (live_) {
+            for (const auto& g : guests_) if (!g.acked) send_start_to(g.ready ? kCommit : kStart, g);
+            last_start_ = now_;
+        }
         if (start_phase_ == StartPhase::WaitReady) send_start(kStart);
         else if (start_phase_ == StartPhase::WaitCommit) send_start(kReady);
         else if (start_phase_ == StartPhase::WaitAck) send_start(kCommit);
@@ -322,8 +455,13 @@ void Lobby::receive(LobbyAddress from, const std::vector<Byte>& bytes, bool disc
         const auto name = r.name(); const auto count = r.u8(), busy = r.u8();
         const auto game_port = r.u16(); const auto identity = r.identity();
         const bool locked = config_.internet && r.at < bytes.size() && r.u8() == 1;
+        unsigned seats = 2;
+        if (r.valid && r.at < bytes.size()) {
+            seats = r.u8();
+            if (seats < 3 || seats > 4) return;
+        }
         if (!discovery || membership || state_ != LobbyState::Searching || !r.done() || name.empty() ||
-            count < 1 || count > 2 || busy > 1 || !game_port) return;
+            count < 1 || count > seats || busy > 1 || !game_port) return;
         auto found = std::find_if(rooms_.begin(), rooms_.end(), [&](const auto& value) {
             // A local host is heard through both its LAN and loopback addresses.
             // One process/room identity is one browser row, even across interfaces.
@@ -337,7 +475,7 @@ void Lobby::receive(LobbyAddress from, const std::vector<Byte>& bytes, bool disc
         value.room_id = room; value.host_id = sender; value.address = from; value.name = name;
         value.locked = locked;
         if (found != rooms_.end()) value.ping_ms = found->ping_ms;
-        value.game_port = game_port; value.players = count; value.busy = busy != 0;
+        value.game_port = game_port; value.players = count; value.seats = seats; value.busy = busy != 0;
         value.identity = identity; value.compatible = identity == config_.identity || (identity.build == config_.identity.build && identity.profile <= 1 && identity.profile != config_.identity.profile); value.last_seen_ms = now_;
         if (found != rooms_.end()) *found = std::move(value);
         else if (rooms_.size() < (config_.internet ? 200u : kMaximumRooms)) { rooms_.push_back(std::move(value)); sort_rooms(); }
@@ -353,35 +491,70 @@ void Lobby::receive(LobbyAddress from, const std::vector<Byte>& bytes, bool disc
         }
         if (!r.done() || name.empty() || !game_port) return;
         unsigned reason = 0;
+        Guest* known = guest_of(sender);
         if (config_.internet && supplied != password_) reason = kPassword;
         else if (identity != config_.identity) reason = kDifferent;
-        else if (sender == peer_id_) {
+        else if (known) {
             // Never silently replace the selected control or reserved game endpoint.
-            if (membership != membership_ || from != peer_ || game_port != peer_game_port_ || name != peer_name_) return;
-            peer_heard_ = now_;
-            send_list(); // a lost LIST must recover even if the host already pressed Start
-            if (start_phase_ == StartPhase::WaitReady) send_start(kStart);
-            else if (start_phase_ == StartPhase::WaitAck) send_start(kCommit);
+            if (membership != known->membership || from != known->address || game_port != known->game_port ||
+                name != known->name) return;
+            known->heard = now_;
+            send_list_to(*known); // a lost LIST must recover even if the host already pressed Start
+            if (live_) send_start_to(known->ready ? kCommit : kStart, *known);
+            if (start_phase_ == StartPhase::WaitReady && !known->ready) send_start_to(kStart, *known);
+            else if (start_phase_ == StartPhase::WaitAck && !known->acked) send_start_to(kCommit, *known);
             return;
-        } else if (state_ != LobbyState::Hosting) reason = kBusy;
-        else if (peer_id_) reason = kFull;
+        } else if (config_.internet && std::any_of(guests_.begin(), guests_.end(),
+                   [&](const Guest& g) { return g.address == from; })) reason = kBusy;
+        else if (state_ != LobbyState::Hosting && !live_) reason = kBusy;
+        else if (1 + guests_.size() >= config_.seats) reason = kFull;
+        unsigned occupied = pad_mask_ | 1u;
+        for (const auto& member : guests_) occupied |= 1u << (member.seat - 1);
+        unsigned seat = 2;
+        while (seat <= config_.seats && (occupied & (1u << (seat - 1)))) ++seat;
+        if (!reason && seat > config_.seats) reason = kFull;
         if (reason) {
             auto w = header(kRefused, config_.node_id, room_id_, membership); w.u8(reason);
             queue(from, std::move(w.bytes)); return;
         }
-        peer_id_ = sender; peer_ = from; peer_name_ = name; peer_game_port_ = game_port; peer_heard_ = now_;
-        membership_ = membership;
-        send_list(); announce(); return;
+        Guest g;
+        g.seat = seat;
+        g.id = sender; g.membership = membership; g.heard = now_; g.address = from; g.name = name; g.game_port = game_port;
+        guests_.push_back(std::move(g));
+        send_list();
+        if (live_) send_start_to(kStart, guests_.back());
+        announce(); return;
     }
     // Bind leave/list/start to this exact join attempt. A delayed packet from a
     // prior membership must not evict or release a newly joined game.
-    if (membership != membership_ || from != peer_ || (peer_id_ && sender != peer_id_)) return;
-    if (kind == kList && !host_ && (state_ == LobbyState::Joining || state_ == LobbyState::Joined)) {
+    Guest* g = nullptr;
+    if (host_) {
+        g = guest_of(sender);
+        if (!g || membership != g->membership || from != g->address) return;
+    } else if (membership != membership_ || from != peer_ || (peer_id_ && sender != peer_id_)) return;
+    if (kind == kList && !host_ && (state_ == LobbyState::Joining || state_ == LobbyState::Joined ||
+        (room_seats_ > 2 && state_ == LobbyState::Playing))) {
         const auto name = r.name(), guest_name = r.name(); const auto guest = r.u64();
         const auto host_port = r.u16(), guest_port = r.u16(); const auto identity = r.identity();
-        if (!r.done() || name.empty() || guest_name != config_.name || guest != config_.node_id ||
+        unsigned seat = 0, seats = 2;
+        std::vector<std::pair<unsigned, std::string>> others;
+        if (r.valid && r.at < bytes.size()) {
+            seat = r.u8(); seats = r.u8(); const auto count = r.u8();
+            if (seats < 3 || seats > 4 || seat < 2 || seat > seats || count > seats - 2) return;
+            unsigned taken = 1u << seat;
+            for (unsigned i = 0; i < count; ++i) {
+                const auto other = r.u8(); auto other_name = r.name();
+                if (other < 2 || other > seats || (taken & (1u << other)) || other_name.empty()) return;
+                taken |= 1u << other;
+                others.emplace_back(other, std::move(other_name));
+            }
+        }
+        if (!r.done() || (room_seats_ > 2 && !seat) || name.empty() || guest_name != config_.name || guest != config_.node_id ||
             identity != config_.identity || host_port != peer_game_port_ || guest_port != local_game_port_) return;
-        peer_id_ = sender; peer_name_ = name; peer_heard_ = now_; state_ = LobbyState::Joined;
+        if (state_ == LobbyState::Playing && seat != seat_) return;
+        peer_id_ = sender; peer_name_ = name; peer_heard_ = now_;
+        if (state_ != LobbyState::Playing) state_ = LobbyState::Joined;
+        seat_ = seat ? seat : 2; room_seats_ = seats; others_ = std::move(others);
         return;
     }
     if (kind == kRefused && !host_ && state_ == LobbyState::Joining) {
@@ -392,18 +565,26 @@ void Lobby::receive(LobbyAddress from, const std::vector<Byte>& bytes, bool disc
     }
     if (kind == kLeave) {
         if (!r.done() || (!room_state(state_) && state_ != LobbyState::Joining)) return;
-        fail_peer(host_ ? "Player 2 left" : "Host left"); return;
+        if (host_) {
+            const auto index = std::size_t(g - guests_.data());
+            const auto why = "Player " + std::to_string(g->seat) + " left";
+            if (state_ == LobbyState::Hosting || live_) drop_guest(index, why);
+            else fail_peer(why);
+        } else fail_peer("Host left");
+        return;
     }
     if (kind == kKeepalive) {
         const auto token = r.u64();
-        if (!r.done() || !room_state(state_) || !peer_id_ || token != token_) return;
-        peer_heard_ = now_; return;
+        if (!r.done() || !room_state(state_) || token != token_) return;
+        if (host_) g->heard = now_;
+        else if (peer_id_) peer_heard_ = now_;
+        return;
     }
     if (kind < kStart || kind > kAck || !room_state(state_)) return;
     const auto token = r.u64(), guest = r.u64(); const auto host_port = r.u16(), guest_port = r.u16();
-    if (!r.done() || !token || guest != (host_ ? peer_id_ : config_.node_id) ||
-        host_port != (host_ ? local_game_port_ : peer_game_port_) ||
-        guest_port != (host_ ? peer_game_port_ : local_game_port_)) return;
+    if (!r.done() || !token) return;
+    if (host_ ? (guest != g->id || host_port != local_game_port_ || guest_port != g->game_port)
+              : (guest != config_.node_id || host_port != peer_game_port_ || guest_port != local_game_port_)) return;
     if (kind == kStart && !host_) {
         if (state_ == LobbyState::Joined && token > token_) {
             token_ = token; start_phase_ = StartPhase::WaitCommit; state_ = LobbyState::Starting; state_since_ = now_;
@@ -412,9 +593,25 @@ void Lobby::receive(LobbyAddress from, const std::vector<Byte>& bytes, bool disc
         peer_heard_ = now_; send_start(kReady); return;
     }
     if (token != token_) return;
+    if (live_ && host_) {
+        if (kind == kReady) {
+            g->heard = now_; g->ready = true;
+            if (!g->acked) send_start_to(kCommit, *g);
+        } else if (kind == kAck && g->ready) {
+            g->heard = now_; g->acked = true;
+        }
+        return;
+    }
     if (kind == kReady && host_ &&
         (start_phase_ == StartPhase::WaitReady || start_phase_ == StartPhase::WaitAck)) {
-        peer_heard_ = now_; start_phase_ = StartPhase::WaitAck;
+        g->heard = now_; g->ready = true;
+        if (start_phase_ == StartPhase::WaitAck) {
+            if (!g->acked) send_start_to(kCommit, *g);   // its COMMIT was lost
+            return;
+        }
+        // Every guest is ready before any game starts: all release together.
+        if (std::any_of(guests_.begin(), guests_.end(), [](const auto& x) { return !x.ready; })) return;
+        start_phase_ = StartPhase::WaitAck;
         if (state_ == LobbyState::Starting) state_ = LobbyState::Handshaking;
         offer_handoff(); send_start(kCommit); return;
     }
@@ -425,7 +622,9 @@ void Lobby::receive(LobbyAddress from, const std::vector<Byte>& bytes, bool disc
         offer_handoff(); send_start(kAck); return;
     }
     if (kind == kAck && host_ && start_phase_ == StartPhase::WaitAck) {
-        peer_heard_ = now_; start_phase_ = StartPhase::Complete;
+        g->heard = now_; g->acked = true;
+        if (std::all_of(guests_.begin(), guests_.end(), [](const auto& x) { return x.acked; }))
+            start_phase_ = StartPhase::Complete;
     }
 }
 

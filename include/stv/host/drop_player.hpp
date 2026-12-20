@@ -18,18 +18,24 @@ inline constexpr gsp::u32 kPlayerProcesses = 0x010de2b0;              // PLYRPRC
 inline constexpr gsp::u32 kPlayerLives[2] = {0x01086360u, 0x01086520u}; // P1DATA/P2DATA lives
 
 inline unsigned player_lives(const gsp::Machine& m, int player) {
+    if (player >= 2 && player < 4 && m.enhanced) return m.xplayers.p[player - 2].lives;
+    if (player < 0 || player >= 2) return 0;
     return m.ram[(kPlayerLives[player] - 0x01000000u) >> 4];
 }
 inline gsp::u32 player_torso(gsp::Machine& m, int player) {
+    if (player < 0 || player >= 2) return 0;
     return gsp::rlong(m, kPlayerProcesses + gsp::u32(player) * 32);
 }
 // In play: a live torso process, lives left, and play (not attract) running.
 inline bool player_active(gsp::Machine& m, int player) {
+    if (player < 0 || player >= 4) return false;
+    if (player >= 2) return m.enhanced && m.xplayers.p[player - 2].joined;
     const auto scene = gsp::game_scene_state(m);
     return (scene == 0x10 || scene == 0x18) && player_lives(m, player) > 0 && player_torso(m, player) != 0;
 }
 inline bool drop_player(gsp::Machine& m, int player) {
     if (!player_active(m, player)) return false;
+    if (player >= 2) return gsp::extra_players_drop(m, player - 2);
     const gsp::u32 torso = player_torso(m, player);
     if (gsp::rfield(m, torso + 0x208, 16) != 0) {          // already dying
         m.ram[(kPlayerLives[player] - 0x01000000u) >> 4] = 1;

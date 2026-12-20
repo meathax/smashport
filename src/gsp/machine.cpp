@@ -243,6 +243,7 @@ void Machine::reset() {
     turrets_install_palettes(*this);
     companions_reset(*this, true);
     companions_install_fx_palette(*this);
+    xplayers = ExtraPlayerState{};
     skill = EnhancedScore{};
     combat_wave = CombatWaveState{};
     score_report = EnhancedReport{};
@@ -700,6 +701,7 @@ void Machine::render_line(int scanline) {
             ++skill.room_start;
         }
         turrets_tick(*this);
+        extra_players_tick(*this);
         companions_tick(*this);
     }
     const bool enabled = io[DPYCTL] & 0x8000;
@@ -953,6 +955,7 @@ void Machine::render_line(int scanline) {
     if (scanline == VIS_MAXY && shown) motion_scan_finished();
     if (scanline == VIS_MAXY) turrets_render(*this);
     if (scanline == VIS_MAXY) companions_render(*this);
+    if (scanline == VIS_MAXY) extra_players_render(*this);
 }
 
 // Missed-pickup vanish frames (see Machine::VanishFx). Age a counts frames from the delete:

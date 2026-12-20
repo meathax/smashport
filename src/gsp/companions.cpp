@@ -431,13 +431,18 @@ struct ArenaIntel {
     HumanInfo humans[2]{};
     int human_count{};
 
-    EnemyInfo enemies[96]{};
+    // What the runtime perceives each frame. The AI roster keeps the limits it was tuned with; with
+    // players 3/4 in the game every hostile object counts, since these lists are also what can hurt
+    // them (four-human crowds pass 96, and the rest walked straight through P3/P4).
+    static constexpr int kMaxEnemies = 256, kMaxShots = 128, kMaxMines = 64;
+    int enemy_cap = 96, shot_cap = 64, mine_cap = 24;
+    EnemyInfo enemies[kMaxEnemies]{};
     int enemy_count{};
 
-    ShotInfo shots[64]{};
+    ShotInfo shots[kMaxShots]{};
     int shot_count{};
 
-    Point2 mines[24]{};
+    Point2 mines[kMaxMines]{};
     int mine_count{};
 
     Box2 piles[16]{}; // TYPPILE floor obstacles that block bullets
@@ -520,6 +525,9 @@ struct ArenaIntel {
 
 void build_arena_intel(const Machine& m, ArenaIntel& in) {
     in = {};
+    if (m.xplayers.joined_count()) {
+        in.enemy_cap = ArenaIntel::kMaxEnemies; in.shot_cap = ArenaIntel::kMaxShots; in.mine_cap = ArenaIntel::kMaxMines;
+    }
     const u32 tl = rl32(m, kWorldTL);
     in.tlx = s16(tl & 0xffffu);
     in.tly = s16((tl >> 16) & 0xffffu);
@@ -649,7 +657,7 @@ void build_arena_intel(const Machine& m, ArenaIntel& in) {
         }
         // Floor mine (CLSNEUT | TYPMINE) — lethal floor hazard, NEVER shootable!
         if (id == 0x1700u) {
-            if (in.mine_count < 24) {
+            if (in.mine_count < in.mine_cap) {
                 const s32 mx = obj_cx(m, n), my = obj_cy(m, n);
                 in.mines[in.mine_count++] = {mx, my};
                 in.raw_threat[in.cell_of(mx, my)] += 55;
@@ -699,7 +707,7 @@ void build_arena_intel(const Machine& m, ArenaIntel& in) {
         const bool is_cobra_flame = (type == 0x0au && sub == 0x40u);
         if (type == 0x15u || type == 0x05u || is_cobra_flame) {
             if (in.boss_dying && (type == 0x05u || is_cobra_flame)) continue;
-            if (in.shot_count < 64) {
+            if (in.shot_count < in.shot_cap) {
                 const u8 skind = (type == 0x05u) ? 1u : is_cobra_flame ? 2u : 0u;
                 in.shots[in.shot_count++] = {cx, cy, vx_q8, vy_q8,
                                              ox + ins_x, oy_obj + ins_y, ox + ow - ins_x, oy_obj + oh - ins_y, skind};
@@ -716,12 +724,12 @@ void build_arena_intel(const Machine& m, ArenaIntel& in) {
         }
         // Exploding shootable cannonball (TYPCBL2 = 0x16): BOTH a deadly shot to dodge AND a shootable threat!
         const bool is_exp_cball = (type == 0x16u);
-        if (is_exp_cball && in.shot_count < 64) {
+        if (is_exp_cball && in.shot_count < in.shot_cap) {
             in.shots[in.shot_count++] = {cx, cy, vx_q8, vy_q8,
                                          ox + ins_x, oy_obj + ins_y, ox + ow - ins_x, oy_obj + oh - ins_y, 3u};
         }
 
-        if (in.enemy_count < 96) {
+        if (in.enemy_count < in.enemy_cap) {
             auto& e = in.enemies[in.enemy_count++];
             e.obj_slot = u16(slot);
             e.type = u8(type);
@@ -830,7 +838,7 @@ void companion_barrel_tip(const Machine& m, int slot, const CompanionActor& a,
     const int blk = clampi(int(w.torso_block), 0, 5);
     const DirArt tdir = kDirArt[a.aim_dir8 & 7];
     const u32 torso_hdr = kTorsoHdr[blk][tdir.idx][1]; // firing/recoil cel matches retail barrel tip
-    const std::size_t gfx_sz = (slot >= 0 && slot < kMaxCompanions && m.companion_gfx[std::size_t(slot)])
+    const std::size_t gfx_sz = (slot >= 0 && slot < kCompanionSlots && m.companion_gfx[std::size_t(slot)])
                                    ? m.companion_gfx[std::size_t(slot)]->size()
                                    : m.gfx.size();
     // Measured unmirrored barrel tips from enhanced.cpp place_player_shot (0=N, 1=NW, 2=W, 3=SW, 4=S)
@@ -905,7 +913,7 @@ void fire_companion_shot(Machine& m, CompanionState& st, int slot, CompanionActo
     ++a.phase;
 
     const u8 base_flags = u8(kVarShot | kVarCompanionFlag);
-    const u8 base_pad = u8(slot & 3);
+    const u8 base_pad = u8(slot & 7);   // body slot 0..5 (bits 0-2; 0x80 = mirror)
     const s32 speed16 = s32(w.speed_qpx ? w.speed_qpx : 28) << 14;
     const u16 life = w.life ? w.life : 32;
 
@@ -1067,7 +1075,8 @@ void fire_companion_shot(Machine& m, CompanionState& st, int slot, CompanionActo
 
     // Dynamic squad cadence scaling so 3-4 simultaneous companions stay fun & never starve the pool
     static constexpr int kSquadScalePct[5] = {100, 100, 107, 116, 128};
-    const int scale = kSquadScalePct[clampi(active_companions, 1, 4)];
+    // A trial steering a human seat must fire at the same cadence as a real pad.
+    const int scale = extra_player_slot_human(m, slot) ? 100 : kSquadScalePct[clampi(active_companions, 1, 4)];
     const int base_cd = std::max<int>(6, int(w.cooldown) * scale / 100);
     if (w.burst_count > 1 && a.burst_rem == 0) {
         a.burst_rem = u8(w.burst_count - 1);
@@ -1142,8 +1151,8 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
     const bool short_range_wpn = (w.kind == CompanionWeaponKind::Shotgun || w.kind == CompanionWeaponKind::Flame);
 
     // Pre-cache squad current target slots for O(1) focus-fire de-duplication
-    u16 squad_targets[kMaxCompanions]{};
-    for (int o = 0; o < kMaxCompanions; ++o) {
+    u16 squad_targets[kCompanionSlots]{};
+    for (int o = 0; o < kCompanionSlots; ++o) {
         if (o != slot && st.config[o].enabled && st.actors[o].state == u8(CompanionPhase::Active))
             squad_targets[o] = st.actors[o].target_slot;
     }
@@ -1229,7 +1238,7 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
                                    e.type == 0x10u || e.type == 0x1eu || e.type == 0x16u;
         if (!high_hp_focus && dist > 64) {
             int squad_on_target = 0;
-            for (int o = 0; o < kMaxCompanions; ++o) {
+            for (int o = 0; o < kCompanionSlots; ++o) {
                 if (squad_targets[o] == u16(e.obj_slot + 1)) ++squad_on_target;
             }
             // Split ordinary targets, but double up for imminent rescues.
@@ -1449,8 +1458,8 @@ AimResult step_companion_aim_and_fire(Machine& m, CompanionState& st, int slot, 
 void center_rally_slot_pos(const CompanionState& st, int slot, const ArenaIntel& in,
                            s32& out_x, s32& out_y) {
     int total = 0, rank = 0;
-    for (int i = 0; i < kMaxCompanions; ++i) {
-        if (!st.config[i].enabled) continue;
+    for (int i = 0; i < kCompanionSlots; ++i) {
+        if (!st.config[i].enabled || st.config[i].style == kCompanionHumanStyle) continue;   // players 3/4 keep no formation
         if (i == slot) rank = total;
         ++total;
     }
@@ -1813,7 +1822,7 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
     }
 
     // 3e. Squad Separation + Human Running-Lane Respect + Pickup Keep-Clear Halo
-    for (int j = 0; j < kMaxCompanions; ++j) {
+    for (int j = 0; j < kCompanionSlots; ++j) {
         if (j == slot || st.actors[j].state != u8(CompanionPhase::Active)) continue;
         const s32 ox = st.actors[j].wx_q8 >> 8, oy = st.actors[j].wy_q8 >> 8;
         const s32 dx = wx - ox, dy = wy - oy;
@@ -1947,7 +1956,7 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
                     }
                     const s32 dmx = cx - wx, dmy = cy - wy;
                     sc -= int(isqrt32(u64(s64(dmx) * dmx + s64(dmy) * dmy))) / 5;
-                    for (int o = 0; o < kMaxCompanions; ++o) {
+                    for (int o = 0; o < kCompanionSlots; ++o) {
                         if (o == slot || !st.config[o].enabled || st.actors[o].state != u8(CompanionPhase::Active)) continue;
                         const s32 odx = cx - (st.actors[o].wx_q8 >> 8), ody = cy - (st.actors[o].wy_q8 >> 8);
                         if (odx * odx + ody * ody < 84 * 84) sc -= 80;
@@ -2136,6 +2145,94 @@ void step_companion_ai(Machine& m, CompanionState& st, int slot, CompanionActor&
     }
 }
 
+// ------------------------------------------------------------------ Human Players 3 and 4 (extra_players.hpp)
+// A slot driven by P3/P4 reads that player's controls (net::PlayerInput layout) instead of the AI:
+// left stick or stick bits move at the analog player pace, right stick or fire bits aim through 360
+// degrees and fire the character's signature weapon at its own cadence. The body, walls, pits,
+// doors, deaths and shots are the companion runtime's.
+int human_aim_q4(u32 input) {
+    // Clockwise sectors from up, as host apply_analog_sticks packs them.
+    static constexpr u8 kSectorBits[8] = {1, 9, 8, 10, 2, 6, 4, 5};
+    const u32 fire = (input >> 4) & 15u;
+    int sector = -1;
+    for (int i = 0; i < 8; ++i) if (kSectorBits[i] == fire) sector = i;
+    if (sector < 0) return -1;
+    const int fine = int((input >> 10) & 63u);
+    const int from_up = sector * 720 + (fine ? (fine - 32) * 720 / 62 : 0);   // Q4 degrees
+    return ((from_up - 1440) % 5760 + 5760) % 5760;                          // 0 = E, 1440 = S
+}
+
+void step_companion_human(Machine& m, CompanionState& st, int slot, CompanionActor& a,
+                          const CompanionSlotConfig& cfg, const ArenaIntel& in, u32 input, bool may_fire) {
+    const auto& xp = m.xplayers.p[slot - kExtraPlayerFirstSlot];
+    const s32 kMaxSpeedQ8 = xp.shoes ? 616 : 456;   // the analog player pace the AI companions use; speed shoes
+    s32 want_vx = 0, want_vy = 0;
+    const s32 mx = s32(std::int8_t(u8(input >> 16))), my = s32(std::int8_t(u8(input >> 24)));
+    if (mx || my) {
+        const s32 len = std::max<s32>(1, s32(isqrt32(u64(s64(mx) * mx + s64(my) * my))));
+        const s32 mag = std::min<s32>(len, 127);
+        want_vx = s32(s64(mx) * kMaxSpeedQ8 * mag / (s64(len) * 127));
+        want_vy = s32(s64(my) * kMaxSpeedQ8 * mag / (s64(len) * 127));
+    } else {
+        const int dx = ((input & 8u) ? 1 : 0) - ((input & 4u) ? 1 : 0);
+        const int dy = ((input & 2u) ? 1 : 0) - ((input & 1u) ? 1 : 0);
+        const s32 spd = (dx && dy) ? kMaxSpeedQ8 * 181 / 256 : kMaxSpeedQ8;
+        want_vx = dx * spd;
+        want_vy = dy * spd;
+    }
+    // Responsive like the retail contestants: most of the stick in one frame, a short glide out.
+    a.vx_q8 += (want_vx - a.vx_q8) * 6 / 8;
+    a.vy_q8 += (want_vy - a.vy_q8) * 6 / 8;
+    if (want_vx == 0 && std::abs(a.vx_q8) < 40) a.vx_q8 = 0;
+    if (want_vy == 0 && std::abs(a.vy_q8) < 40) a.vy_q8 = 0;
+    {
+        const s32 nx = a.wx_q8 + a.vx_q8, ny = a.wy_q8 + a.vy_q8;
+        a.wx_q8 = clampi(nx, (in.floor_x0 + 4) << 8, (in.floor_x1 - 4) << 8);
+        a.wy_q8 = clampi(ny, (in.floor_y0 + 4) << 8, (in.floor_y1 - 4) << 8);
+        if (a.wx_q8 != nx) a.vx_q8 = 0;
+        if (a.wy_q8 != ny) a.vy_q8 = 0;
+    }
+    if (in.has_pit) {
+        s32 px = a.wx_q8 >> 8, py = a.wy_q8 >> 8;
+        if (in.in_pit(px, py, 4)) {
+            in.clamp_out_of_pit(px, py, 5);
+            a.wx_q8 = px << 8;
+            a.wy_q8 = py << 8;
+        }
+    }
+    const s32 step_spd = s32(isqrt32(u64(s64(a.vx_q8) * a.vx_q8 + s64(a.vy_q8) * a.vy_q8)));
+    if (step_spd > 56) {
+        const int mdeg = iatan2_q4(a.vy_q8, a.vx_q8);
+        a.move_dir8 = q4_to_dir8_hyst(mdeg, a.move_dir8, 176);
+        a.steer_deg_q4 = u16(mdeg);
+        a.leg_anim_q8 = u16(a.leg_anim_q8 + std::max<s32>(40, step_spd / 3));
+    }
+    const int aim = may_fire ? human_aim_q4(input) : -1;
+    if (aim < 0) {
+        a.burst_rem = 0;
+        a.burst_cd = 0;
+        if (step_spd > 56) {   // not firing: face the way the legs run
+            a.aim_deg_q4 = a.steer_deg_q4;
+            a.target_deg_q4 = a.steer_deg_q4;
+            a.aim_dir8 = a.move_dir8;
+        }
+        return;
+    }
+    a.aim_deg_q4 = u16(aim);
+    a.target_deg_q4 = u16(aim);
+    a.aim_dir8 = q4_to_dir8_hyst(aim, a.aim_dir8, 120);
+    const int deg = (aim / 16) % 360;
+    const s32 wx = a.wx_q8 >> 8, wy = a.wy_q8 >> 8;
+    const s32 tx = clampi(wx + s32((s64(cos_q15(deg)) * 110) / 32767), in.floor_x0 + 6, in.floor_x1 - 6);
+    const s32 ty = clampi(wy - 8 + s32((s64(sin_q15(deg)) * 110) / 32767), in.floor_y0 + 6, in.floor_y1 - 6);
+    if (a.burst_rem > 0) {
+        if (a.burst_cd > 0) --a.burst_cd;
+        if (a.burst_cd == 0) fire_companion_shot(m, st, slot, a, cfg, in, tx, ty, 1);
+    } else if (a.fire_cd == 0) {
+        fire_companion_shot(m, st, slot, a, cfg, in, tx, ty, 1);
+    }
+}
+
 // ------------------------------------------------------------------ Subtle Local Aggro Pull & Fair Contact Hit Check
 void apply_local_enemy_aggro(Machine& m, const CompanionState& st, const ArenaIntel& in) {
     if ((m.frame_number & 3u) != 0u) return; // gentle every 4 frames
@@ -2156,7 +2253,7 @@ void apply_local_enemy_aggro(Machine& m, const CompanionState& st, const ArenaIn
         // Nearest alive companion (balanced aggro pull radius)
         int pull_slot = -1;
         s64 best_cd2 = 100000000LL;
-        for (int c = 0; c < kMaxCompanions; ++c) {
+        for (int c = 0; c < kCompanionSlots; ++c) {
             if (!st.config[c].enabled || st.actors[c].state != u8(CompanionPhase::Active)) continue;
             const s32 cx = st.actors[c].wx_q8 >> 8, cy = st.actors[c].wy_q8 >> 8;
             const s32 dx = cx - e.x, dy = cy - e.y;
@@ -2213,6 +2310,11 @@ void stage_companion_at_door(Machine& m, CompanionState& st, int slot, Companion
     a.state_timer = delay_ticks;
     a.transit_step = 0;
     a.invuln_timer = is_respawn ? 145 : 95;
+    if (extra_player_slot_human(m, slot)) {
+        a.state_timer = 4;   // don't queue a person behind up to four AI entrants
+        if (is_respawn && extra_players_humans(m, rw16(m, kStatus)) >= 3)
+            a.invuln_timer = kExtraHumanRespawnGrace[m.difficulty < kDifficultyCount ? m.difficulty : 0];
+    }
     a.vx_q8 = 0; a.vy_q8 = 0;
     a.burst_rem = 0; a.burst_cd = 0;
     a.fire_cd = 12;
@@ -2222,53 +2324,53 @@ void stage_companion_at_door(Machine& m, CompanionState& st, int slot, Companion
     a.idle_glance_cd = u8(25 + (slot & 3) * 15);
 
     // Fan-out landing point inside the arena floor right after clearing the doorway threshold
-    static constexpr s32 kFanX[4] = {-68, 68, -26, 26};
-    static constexpr s32 kFanY[4] = {-44, 44, -18, 18};
-    static constexpr s32 kDoorOffX[4] = {-12, 12, -4, 4};
-    static constexpr s32 kDoorOffY[4] = {-10, 10, -3, 3};
+    static constexpr s32 kFanX[kCompanionSlots] = {-68, 68, -26, 26, -48, 48};
+    static constexpr s32 kFanY[kCompanionSlots] = {-44, 44, -18, 18, -30, 30};
+    static constexpr s32 kDoorOffX[kCompanionSlots] = {-12, 12, -4, 4, -8, 8};
+    static constexpr s32 kDoorOffY[kCompanionSlots] = {-10, 10, -3, 3, -6, 6};
     const s32 mid_x = (in.floor_x0 + in.floor_x1) / 2;
     s32 tx = mid_x, ty = (in.floor_y0 + in.floor_y1) / 2;
 
     switch (door) {
     case CompanionDoor::Top:
-        a.wx_q8 = (in.gate_top_x + kDoorOffX[slot & 3]) << 8;
+        a.wx_q8 = (in.gate_top_x + kDoorOffX[slot % kCompanionSlots]) << 8;
         a.wy_q8 = (in.gate_top_y - 16) << 8;
         a.move_dir8 = 0; // S (down)
         a.aim_dir8 = 0;
         a.aim_deg_q4 = 1440;
         a.steer_deg_q4 = 1440;
-        tx = clampi(in.gate_top_x + kFanX[slot & 3], in.floor_x0 + 18, in.floor_x1 - 18);
+        tx = clampi(in.gate_top_x + kFanX[slot % kCompanionSlots], in.floor_x0 + 18, in.floor_x1 - 18);
         ty = clampi(in.floor_y0 + 36 + ((slot & 2) ? 14 : 0), in.floor_y0 + 16, in.floor_y1 - 24);
         st.door_open_ticks = std::max<u16>(st.door_open_ticks, u16(delay_ticks + 60));
         break;
     case CompanionDoor::Left:
         a.wx_q8 = (in.floor_x0 - 18) << 8;
-        a.wy_q8 = (in.left_door_y + kDoorOffY[slot & 3]) << 8;
+        a.wy_q8 = (in.left_door_y + kDoorOffY[slot % kCompanionSlots]) << 8;
         a.move_dir8 = 6; // E
         a.aim_dir8 = 6;
         a.aim_deg_q4 = 0;
         a.steer_deg_q4 = 0;
         tx = clampi(in.floor_x0 + 52 + ((slot & 2) ? 18 : 0), in.floor_x0 + 24, in.floor_x1 - 24);
-        ty = clampi(in.left_door_y + kFanY[slot & 3], in.floor_y0 + 16, in.floor_y1 - 16);
+        ty = clampi(in.left_door_y + kFanY[slot % kCompanionSlots], in.floor_y0 + 16, in.floor_y1 - 16);
         break;
     case CompanionDoor::Right:
         a.wx_q8 = (in.floor_x1 + 18) << 8;
-        a.wy_q8 = (in.right_door_y + kDoorOffY[slot & 3]) << 8;
+        a.wy_q8 = (in.right_door_y + kDoorOffY[slot % kCompanionSlots]) << 8;
         a.move_dir8 = 2; // W
         a.aim_dir8 = 2;
         a.aim_deg_q4 = 2880;
         a.steer_deg_q4 = 2880;
         tx = clampi(in.floor_x1 - 52 - ((slot & 2) ? 18 : 0), in.floor_x0 + 24, in.floor_x1 - 24);
-        ty = clampi(in.right_door_y + kFanY[slot & 3], in.floor_y0 + 16, in.floor_y1 - 16);
+        ty = clampi(in.right_door_y + kFanY[slot % kCompanionSlots], in.floor_y0 + 16, in.floor_y1 - 16);
         break;
     case CompanionDoor::Bottom:
-        a.wx_q8 = (in.gate_top_x + kDoorOffX[slot & 3]) << 8;
+        a.wx_q8 = (in.gate_top_x + kDoorOffX[slot % kCompanionSlots]) << 8;
         a.wy_q8 = (in.floor_y1 + 16) << 8;
         a.move_dir8 = 4; // N
         a.aim_dir8 = 4;
         a.aim_deg_q4 = 4320;
         a.steer_deg_q4 = 4320;
-        tx = clampi(in.gate_top_x + kFanX[slot & 3], in.floor_x0 + 18, in.floor_x1 - 18);
+        tx = clampi(in.gate_top_x + kFanX[slot % kCompanionSlots], in.floor_x0 + 18, in.floor_x1 - 18);
         ty = clampi(in.floor_y1 - 36 - ((slot & 2) ? 14 : 0), in.floor_y0 + 20, in.floor_y1 - 16);
         break;
     }
@@ -2435,14 +2537,14 @@ void blit_companion_frame(Machine& m, int slot, u32 hdr, int anchor_sx, int anch
                           bool mirror, bool is_legs,
                           int clip_x0, int clip_x1, int clip_y0,
                           u16 motion_tag, s32 depth) {
-    const std::vector<u8>& src = (slot >= 0 && slot < kMaxCompanions && m.companion_gfx[std::size_t(slot)])
+    const std::vector<u8>& src = (slot >= 0 && slot < kCompanionSlots && m.companion_gfx[std::size_t(slot)])
                                      ? *m.companion_gfx[std::size_t(slot)]
                                      : m.gfx;
     if (src.empty()) return;
     const RomFrameInfo r = decode_rom_frame(m, hdr, src.size());
     if (!r.ok) return;
 
-    const u16 bank_base = u16((kCompanionPalBaseBank + (slot & 3)) << 6);
+    const u16 bank_base = u16(companion_pal_bank(slot) << 6);
     const bool has_pres = !m.presentation_frame.empty();
     const bool has_clean = !m.presentation_without_blobs.empty();
     const bool has_tag = !m.presentation_tag.empty();
@@ -2580,7 +2682,7 @@ void draw_lob_sprite(Machine& m, const CompanionLob& l, s32 tlx, s32 tly, u16 mo
 }
 
 bool companions_combat_state(const Machine& m) {
-    if (!m.enhanced || !m.variant_mode || m.companions.enabled_count() == 0) return false;
+    if (!m.variants_active() || m.companions.enabled_count() == 0) return false;
     if (!enhanced_scene(m)) return false; // excludes GRAT/LOGO/CHAMPS/INITL fixed pages even if GAMSTATE == 0x10
     const u16 gs = rw16(m, kGameState);
     return gs == 0x0010u || gs == 0x0018u;
@@ -2630,15 +2732,16 @@ void hide_companions_offstage(CompanionState& st, bool reset_circuit_entry, bool
 
 // ------------------------------------------------------------------ Public API
 void companions_reset(Machine& m, bool keep_config) {
-    CompanionSlotConfig saved[kMaxCompanions]{};
+    CompanionSlotConfig saved[kCompanionSlots]{};
     if (keep_config) std::memcpy(saved, m.companions.config, sizeof(saved));
     m.companions = {};
     if (keep_config) std::memcpy(m.companions.config, saved, sizeof(saved));
 }
 
 void companions_set_config(Machine& m, const CompanionSlotConfig (&cfg)[kMaxCompanions]) {
-    std::memcpy(m.companions.config, cfg, sizeof(cfg));
-    for (int i = 0; i < kMaxCompanions; ++i) {
+    for (int i = 0; i < kMaxCompanions; ++i) {   // the roster's slots; players 3/4 (slots 4/5) are not the roster's
+        m.companions.config[i] = cfg[i];
+        if (m.companions.config[i].style == kCompanionHumanStyle) m.companions.config[i].style = 0;
         if (!m.companions.config[i].enabled) {
             m.companions.actors[i] = {};
         }
@@ -2650,7 +2753,7 @@ void companions_clear_config(Machine& m) {
 }
 
 void companions_apply_roster(Machine& m, const CompanionSlotConfig (&cfg)[kMaxCompanions]) {
-    bool any = false;
+    bool any = m.xplayers.joined_count() > 0;
     for (const auto& c : cfg) any |= c.enabled != 0;
     if (!any || !m.enhanced) {
         if (!m.companions.empty()) companions_clear_config(m);
@@ -2704,14 +2807,14 @@ void companions_install_fx_palette(Machine& m) {
 }
 
 void companions_note_kill(Machine& m, int slot) {
-    if (slot >= 0 && slot < kMaxCompanions && m.companions.config[slot].enabled) {
+    if (slot >= 0 && slot < kCompanionSlots && m.companions.config[slot].enabled) {
         if (m.companions.actors[slot].kills < 0xffffu) ++m.companions.actors[slot].kills;
     }
 }
 
 void companions_tick(Machine& m) {
     auto& st = m.companions;
-    if (!m.enhanced || !m.variant_mode || st.enabled_count() == 0) {
+    if (!m.variants_active() || st.enabled_count() == 0) {
         if (!st.empty() && st.enabled_count() == 0) companions_reset(m, true);
         return;
     }
@@ -2789,7 +2892,7 @@ void companions_tick(Machine& m) {
                 st.prev_world_y = s16(cur_tly);
                 st.had_prev_room = 1;
                 st.trans_door = (fromdr >= 1u && fromdr <= 4u) ? u8(fromdr) : 0u;
-                for (int i = 0; i < kMaxCompanions; ++i) {
+                for (int i = 0; i < kCompanionSlots; ++i) {
                     if (!st.config[i].enabled) { st.actors[i] = {}; continue; }
                     auto& a = st.actors[i];
                     const auto ph = CompanionPhase(a.state);
@@ -2800,6 +2903,8 @@ void companions_tick(Machine& m) {
                         a.burst_rem = 0; a.burst_cd = 0;
                         a.invuln_timer = 0;
                     } else {
+                        // A death the room change cut short still costs the life.
+                        if (ph == CompanionPhase::Dying && extra_player_slot_human(m, i) && !extra_players_lose_life(m, i)) continue;
                         const u16 keep_k = a.kills, keep_d = a.deaths;
                         a = {};
                         a.kills = keep_k; a.deaths = keep_d;
@@ -2819,7 +2924,7 @@ void companions_tick(Machine& m) {
                 hide_companions_offstage(st, true, true);
             } else {
                 int remaining = 0;
-                for (int i = 0; i < kMaxCompanions; ++i) {
+                for (int i = 0; i < kCompanionSlots; ++i) {
                     if (!st.config[i].enabled) continue;
                     auto& a = st.actors[i];
                     if (a.state != u8(CompanionPhase::RoomClearExit)) continue;
@@ -2876,7 +2981,7 @@ void companions_tick(Machine& m) {
         const bool has_dest = (dest_tlx != st.prev_world_x || dest_tly != st.prev_world_y);
         const bool cam_settled = has_dest && std::abs(cur_tlx - dest_tlx) <= 8 && std::abs(cur_tly - dest_tly) <= 8;
 
-        for (int i = 0; i < kMaxCompanions; ++i) {
+        for (int i = 0; i < kCompanionSlots; ++i) {
             if (!st.config[i].enabled) { st.actors[i] = {}; continue; }
             auto& a = st.actors[i];
             if (a.state != u8(CompanionPhase::RoomClearExit)) continue;
@@ -2954,8 +3059,10 @@ void companions_tick(Machine& m) {
         for (auto& l : st.lobs) l = {};
 
         int stagger = 0;
-        for (int i = 0; i < kMaxCompanions; ++i) {
-            if (!st.config[i].enabled || !player_in_game(m, i, in)) {
+        const bool someone_in_game = player_in_game(m, 0, in) || player_in_game(m, 1, in);
+        for (int i = 0; i < kCompanionSlots; ++i) {
+            const bool staged_player = extra_player_slot_human(m, i) ? someone_in_game : player_in_game(m, i, in);
+            if (!st.config[i].enabled || !staged_player) {
                 const u16 keep_kills = st.actors[i].kills;
                 const u16 keep_deaths = st.actors[i].deaths;
                 st.actors[i] = {};
@@ -2990,7 +3097,7 @@ void companions_tick(Machine& m) {
     if (in.boss_dying && !(st.room_flags & kRoomBossCelebrated)) {
         st.room_flags |= kRoomBossCelebrated;
         // Immediately cease any queued bursts across all companions when the boss dies
-        for (int i = 0; i < kMaxCompanions; ++i) {
+        for (int i = 0; i < kCompanionSlots; ++i) {
             st.actors[i].burst_rem = 0;
             st.actors[i].burst_cd = 0;
         }
@@ -3013,7 +3120,7 @@ void companions_tick(Machine& m) {
                 const u16 var_tag = u16(kCompanionWeaponTagBase | (l.char_id & 0x7fu));
                 const s32 lx = l.tx_q8 >> 8, ly = l.ty_q8 >> 8;
                 const u8 sflags = u8(kVarSecondary | kVarCompanionFlag);
-                const u8 spad = u8(l.slot & 3);
+                const u8 spad = u8(l.slot & 7);
                 queue_cmp_spawn(m, VariantSpawnKind::Blast, var_tag, l.owner, lx, ly, 1, 0, 0, sflags, spad);
                 if (w.blast_blasts >= 2) {
                     const int off = 14;
@@ -3039,7 +3146,7 @@ void companions_tick(Machine& m) {
                 l.wx_q8 = l.sx_q8 + s32(s64(l.tx_q8 - l.sx_q8) * l.tick / half);
                 l.wy_q8 = l.sy_q8 + s32(s64(l.ty_q8 - l.sy_q8) * l.tick / half);
             } else {
-                const auto& owner_a = st.actors[l.slot & 3];
+                const auto& owner_a = st.actors[l.slot % kCompanionSlots];
                 const s32 rx = (owner_a.state == u8(CompanionPhase::Active)) ? owner_a.wx_q8 : l.sx_q8;
                 const s32 ry = (owner_a.state == u8(CompanionPhase::Active)) ? owner_a.wy_q8 : l.sy_q8;
                 const int b = l.tick - half;
@@ -3053,21 +3160,26 @@ void companions_tick(Machine& m) {
 
     const bool any_player_in_game = player_in_game(m, 0, in) || player_in_game(m, 1, in);
     int active_count = 0;
-    for (int i = 0; i < kMaxCompanions; ++i) {
+    for (int i = 0; i < kCompanionSlots; ++i) {
         if (st.config[i].enabled && any_player_in_game) ++active_count;
     }
 
-    for (int i = 0; i < kMaxCompanions; ++i) {
+    for (int i = 0; i < kCompanionSlots; ++i) {
         if (!st.config[i].enabled) continue;
         auto& a = st.actors[i];
         if (a.invuln_timer > 0) --a.invuln_timer;
         if (a.fire_cd > 0) --a.fire_cd;
+        if (extra_player_slot_human(m, i) && m.xplayers.p[i - kExtraPlayerFirstSlot].rapid) {   // rapid fire: twice the cadence
+            if (a.fire_cd > 0) --a.fire_cd;
+            if (a.burst_cd > 1) --a.burst_cd;
+        }
 
         switch (CompanionPhase(a.state)) {
         case CompanionPhase::Inactive:
             // Deploy all enabled companions once any human player is in the game (solo 1P can run 2 companions!).
             if (any_player_in_game) {
-                stage_companion_at_door(m, st, i, a, in, CompanionDoor::Top, u16(4 + i * 12), false);
+                const bool buying_back = extra_player_slot_human(m, i) && m.xplayers.p[i - kExtraPlayerFirstSlot].continues;
+                stage_companion_at_door(m, st, i, a, in, CompanionDoor::Top, u16(4 + i * 12), buying_back);
             }
             break;
 
@@ -3143,7 +3255,10 @@ void companions_tick(Machine& m) {
                 const s32 nfx = a.wx_q8 >> 8, nfy = a.wy_q8 >> 8;
                 const bool on_floor = (nfx >= in.floor_x0 + 8 && nfx <= in.floor_x1 - 8 &&
                                        nfy >= in.floor_y0 + 10 && nfy <= in.floor_y1 - 8);
-                if (on_floor && in.enemy_count > 0 && !in.boss_dying) {
+                if (extra_player_slot_human(m, i) && !m.xplayers_autopilot) {
+                    a.aim_dir8 = a.move_dir8;
+                    a.aim_deg_q4 = u16(mdeg);
+                } else if (on_floor && in.enemy_count > 0 && !in.boss_dying) {
                     step_companion_aim_and_fire(m, st, i, a, st.config[i], in, active_count, false);
                 } else {
                     a.aim_dir8 = a.move_dir8;
@@ -3155,7 +3270,8 @@ void companions_tick(Machine& m) {
 
         case CompanionPhase::Active: {
             // Fair-contact death check first
-            if (check_companion_hit(a, in)) {
+            const bool shielded = extra_player_slot_human(m, i) && m.xplayers.p[i - kExtraPlayerFirstSlot].shield;
+            if (!shielded && check_companion_hit(a, in)) {
                 a.state = u8(CompanionPhase::Dying);
                 a.state_timer = 0;
                 a.vx_q8 = 0; a.vy_q8 = 0;
@@ -3166,16 +3282,22 @@ void companions_tick(Machine& m) {
                 play_cmp_sfx(m, kSfxHurt, 8);
                 break;
             }
-            step_companion_ai(m, st, i, a, st.config[i], in, active_count);
+            if (extra_player_slot_human(m, i) && !m.xplayers_autopilot)
+                step_companion_human(m, st, i, a, st.config[i], in, m.xplayers.p[i - kExtraPlayerFirstSlot].input, true);   // a person may fire at anything, as P1/P2 do
+            else
+                step_companion_ai(m, st, i, a, st.config[i], in, active_count);
             break;
         }
 
         case CompanionPhase::Dying:
             // Play full 24-frame PDTH1..PDTH24 animation at 2 ticks per frame (48 frames)
             if (++a.state_timer >= 48) {
+                const bool human = extra_player_slot_human(m, i);
+                if (human && !extra_players_lose_life(m, i)) break;   // out of lives: the slot is the roster's again
                 a.state = u8(CompanionPhase::DeadWait);
                 // ~6.0 second time penalty (330 frames @ 54.7 Hz); instant revive on room clear or boss death!
-                a.state_timer = (in.boss_dying || (in.exit_arrow && in.enemy_count == 0)) ? 0 : 330;
+                // A player with lives left is back in about 1.3 s, like a retail contestant.
+                a.state_timer = (in.boss_dying || (in.exit_arrow && in.enemy_count == 0)) ? 0 : (human ? 70 : 330);
             }
             break;
 
@@ -3202,7 +3324,10 @@ void companions_tick(Machine& m) {
             break;
 
         case CompanionPhase::RoomClearExit:
-            step_companion_ai(m, st, i, a, st.config[i], in, active_count);
+            if (extra_player_slot_human(m, i) && !m.xplayers_autopilot)
+                step_companion_human(m, st, i, a, st.config[i], in, m.xplayers.p[i - kExtraPlayerFirstSlot].input, false);
+            else
+                step_companion_ai(m, st, i, a, st.config[i], in, active_count);
             break;
         }
     }
@@ -3336,10 +3461,10 @@ void companions_render(Machine& m) {
         return out_tag;
     };
 
-    int order[kMaxCompanions];
+    int order[kCompanionSlots];
     int order_n = 0;
-    bool active_slot[kMaxCompanions]{};
-    for (int i = 0; i < kMaxCompanions; ++i) {
+    bool active_slot[kCompanionSlots]{};
+    for (int i = 0; i < kCompanionSlots; ++i) {
         const auto ph = CompanionPhase(st.actors[i].state);
         if (st.config[i].enabled &&
             (ph == CompanionPhase::Entering || ph == CompanionPhase::Active ||
@@ -3348,7 +3473,7 @@ void companions_render(Machine& m) {
             active_slot[i] = true;
         }
     }
-    for (int i = 0; i < kMaxCompanions; ++i) {
+    for (int i = 0; i < kCompanionSlots; ++i) {
         if (!active_slot[i]) m.companion_motion_hist[std::size_t(i)] = {};
     }
     std::sort(order, order + order_n, [&](int a, int b) {
@@ -3364,7 +3489,7 @@ void companions_render(Machine& m) {
         bool visible{};
         bool dying{};
     };
-    PreparedComp prepared[kMaxCompanions]{};
+    PreparedComp prepared[kCompanionSlots]{};
 
     for (int oi = 0; oi < order_n; ++oi) {
         const int slot = order[oi];
@@ -3452,6 +3577,22 @@ void companions_render(Machine& m) {
             const u32 torso_hdr = kTorsoHdr[blk][tdir.idx][recoil_idx];
             blit_companion_frame(m, slot, torso_hdr, pc.anchor_sx, pc.anchor_sy, tdir.mirror, false,
                                  pc.clip_x0, pc.clip_x1, pc.clip_y0, pc.motion_tag, pc.comp_depth);
+            // Player 3/4's force field: a ring in their colour, blinking through its last second.
+            if (extra_player_slot_human(m, slot)) {
+                const u16 shield = m.xplayers.p[slot - kExtraPlayerFirstSlot].shield;
+                if (shield && (shield > 55u || ((shield >> 2) & 1u))) {
+                    constexpr int kRx = 17, kRy = 22;
+                    const u16 ink = u16((kCompanionFxBank << 6) | companion_fx_slot_pen(slot));
+                    const u16 hot = u16((kCompanionFxBank << 6) | 3u);
+                    for (int dy = -kRy - 1; dy <= kRy + 1; ++dy)
+                        for (int dx = -kRx - 1; dx <= kRx + 1; ++dx) {
+                            const int in = dx * dx * kRy * kRy + dy * dy * kRx * kRx, r2 = kRx * kRx * kRy * kRy;
+                            if (in > r2 * 112 / 100 || in < r2 * 88 / 100) continue;
+                            const bool spark = ((dx + dy + int(shield)) & 15) < 3;
+                            put_fx_px(m, pc.foot_sx + dx, pc.foot_sy - 17 + dy, spark ? hot : ink);
+                        }
+                }
+            }
         }
     }
 

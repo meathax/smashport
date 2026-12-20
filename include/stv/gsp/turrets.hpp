@@ -61,6 +61,7 @@ struct TurretActor {
     u8 recoil{};       // >0 during firing recoil animation (frames)
     u8 deploy_tick{};  // >0 during initial pop-up deploy animation
     u16 phase{};       // shots fired counter (deterministic hash/oscillation)
+    u16 reserved{};    // the alignment gap, initialized: snapshots are compared byte for byte
     s32 wx{}, wy{};    // world pixel coordinates (same coordinate space as OXPOS/OYPOS)
 };
 

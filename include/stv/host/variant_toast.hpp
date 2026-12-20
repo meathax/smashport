@@ -69,8 +69,10 @@ struct ToastHudEdge { int x; int top; };   // P1: first column right of box; P2:
 ToastHudEdge toast_hud_edge(int player, bool wide);
 struct ToastPlacement { int x = 0, y = 0, max_width = 0; };
 // Pass card_width 0 to obtain max_width, then again with the laid-out width for x.
+// reserve: frame pixels from that player's screen edge already taken beside the lives box
+// (the Widescreen player 3/4 text, stv::gsp::extra_players_hud_extent); the card starts past it.
 ToastPlacement toast_place(int player, bool wide, int frame_w, int frame_h, int x0, int y0, int w, int h,
-                           int unit, int card_width);
+                           int unit, int card_width, int reserve = 0);
 // Reduces the unit until the card fits in max_width.
 ToastLayout toast_layout(const VariantToast&, int unit, int max_width);
 // Fills layout.width*layout.height pixels (0x00RRGGBB). keyed=true uses the host

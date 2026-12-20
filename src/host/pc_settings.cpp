@@ -4,6 +4,7 @@
 // commit 401c3694e5f89fa5844c384cfd82512803202cf9. Smash adds a versioned,
 // bounded parser and atomic replacement; only local PC preferences are saved.
 // Full upstream notice: third_party/tmnt-port/LICENSE.
+#include <algorithm>
 #include "stv/host/pc_settings.hpp"
 #include "stv/host/video_filter.hpp"
 #include <charconv>
@@ -61,8 +62,8 @@ bool valid(const PcSettings& s) {
            s.pixel_rim_intensity >= 0 && s.pixel_rim_intensity <= 100 &&
            s.announcer >= 0 && s.announcer <= 3 && s.prompt_style >= 0 && s.prompt_style <= 3 &&
            s.difficulty >= 0 && s.difficulty <= 2 &&
-           s.outfit[0] >= 0 && s.outfit[0] <= 15 && s.outfit[1] >= 0 && s.outfit[1] <= 15 &&
-           s.character[0] >= 0 && s.character[0] <= 255 && s.character[1] >= 0 && s.character[1] <= 255 &&
+           std::all_of(s.outfit.begin(), s.outfit.end(), [](int v) { return v >= 0 && v <= 15; }) &&
+           std::all_of(s.character.begin(), s.character.end(), [](int v) { return v >= 0 && v <= 255; }) &&
            [&] {
                for (const auto& c : s.companions)
                    if (c.character < 0 || c.character > 255 || c.outfit < 0 || c.outfit > 15 || c.style < 0 || c.style > 5) return false;
@@ -202,9 +203,9 @@ SettingsLoad load_pc_settings(const std::filesystem::path& file, PcSettings& set
         else if (key == "player_marker") candidate.player_marker = n;
         else if (key == "pixel_rim_intensity") candidate.pixel_rim_intensity = n;
         else if (key == "item_names") { if (n != 0 && n != 1) return invalid(); candidate.item_names = n != 0; }
-        else if (key == "outfit_p1" || key == "outfit_p2") { if (n < 0 || n > 15) return invalid(); candidate.outfit[key == "outfit_p2"] = n; }
+        else if (key.size() == 9 && key.rfind("outfit_p", 0) == 0 && key[8] >= '1' && key[8] <= '4') { if (n < 0 || n > 15) return invalid(); candidate.outfit[std::size_t(key[8] - '1')] = n; }
         else if (key == "button_prompts") { if (n < 0 || n > 3) return invalid(); candidate.prompt_style = n; }
-        else if (key == "character_p1" || key == "character_p2") { if (n < 0 || n > 255) return invalid(); candidate.character[key == "character_p2"] = n; }
+        else if (key.size() == 12 && key.rfind("character_p", 0) == 0 && key[11] >= '1' && key[11] <= '4') { if (n < 0 || n > 255) return invalid(); candidate.character[std::size_t(key[11] - '1')] = n; }
         else if (key.rfind("companion_", 0) == 0 && key.size() >= 13 && key[10] >= '0' && key[10] <= '3' && key[11] == '_') {
             const std::size_t idx = std::size_t(key[10] - '0');
             const std::string_view field = std::string_view(key).substr(12);
@@ -343,8 +344,10 @@ bool save_pc_settings(const std::filesystem::path& file, const PcSettings& setti
            << "\npixel_rim_intensity=" << settings.pixel_rim_intensity
            << "\nitem_names=" << int(settings.item_names)
            << "\noutfit_p1=" << settings.outfit[0] << "\noutfit_p2=" << settings.outfit[1]
+           << "\noutfit_p3=" << settings.outfit[2] << "\noutfit_p4=" << settings.outfit[3]
            << "\nbutton_prompts=" << settings.prompt_style
            << "\ncharacter_p1=" << settings.character[0] << "\ncharacter_p2=" << settings.character[1]
+           << "\ncharacter_p3=" << settings.character[2] << "\ncharacter_p4=" << settings.character[3]
            << "\nswap_pads=" << int(settings.swap_pads)<< "\nname=" << settings.player_name << '\n';
     for (std::size_t i = 0; i < settings.companions.size(); ++i) {
         const auto& c = settings.companions[i];

@@ -969,6 +969,10 @@ u16 Machine::variant_pen(u16 word, u32 tint) {
     return out;
 }
 
+// A blast, patch or fragment keeps the kill with players 3/4 (body slots 4/5) who fired it. AI
+// companions' children carry no slot, as before, so games without players 3/4 keep their state.
+static u8 extra_shot_pad(u8 pad) { return (pad & 7u) >= unsigned(kMaxCompanions) ? u8(pad & 7u) : u8(0); }
+
 u32 Machine::variant_hook(u32 pc) {
     Ctx x{*this, c, variants};
     auto& s = variants;
@@ -982,6 +986,7 @@ u32 Machine::variant_hook(u32 pc) {
             s.stun_key = {}; s.stun_vx = {}; s.stun_vy = {};
             return 0;
         }
+        extra_players_collect(*this);
         for (int p = 0; p < 2; ++p) {
             auto& pl = s.player[p];
             if (pl.gun_timer && !--pl.gun_timer) pl.gun = 0;
@@ -1127,7 +1132,11 @@ u32 Machine::variant_hook(u32 pc) {
             if (qk == VariantSpawnKind::Blast || qk == VariantSpawnKind::Patch || qk == VariantSpawnKind::Trail ||
                 qk == VariantSpawnKind::Fragment || qk == VariantSpawnKind::PodShot ||
                 qk == VariantSpawnKind::CompanionRifle || qk == VariantSpawnKind::CompanionRocket) {
-                const int reserve = (q.flags & kVarCompanionFlag) ? 64 : Ctx::kChildReserve;
+                // A human trigger must still work once the AI stops firing.
+                // Keep the larger reserve for splash, fragments and other fan-out.
+                const bool companion = (q.flags & kVarCompanionFlag) != 0;
+                const bool human_shot = companion && (q.flags & kVarShot) && extra_player_slot_human(*this, q.pad & 7);
+                const int reserve = human_shot ? 32 : companion ? 64 : Ctx::kChildReserve;
                 if (child_free < reserve) continue;   // dropped: keep the retail pool healthy
                 --child_free;
             }
@@ -1259,6 +1268,7 @@ u32 Machine::variant_hook(u32 pc) {
     }
     // ------------------------------------------------------------ icon spawn: roll
     case H_PICK: {   // A14 = type read from the room table; 0 never reaches here
+        if (!variant_mode) return 0;   // P3/P4 hooks with the classic arsenal keep the retail drop
         const unsigned t = c.a[14];
         if (force_variant && t && t != 7 && t <= 11 && x.w(kGameState) != 0x30) {   // test hook: the forced variant's pickup
             const int sub = variant_subtype(Variant(force_variant));
@@ -1335,6 +1345,7 @@ u32 Machine::variant_hook(u32 pc) {
         case H_EXTRA: pl.extra_pending = vid(v); break;
         case H_SMRTON:
             pl.smart_var = vid(v);
+            xplayers.bomb_by = 0;   // P1/P2's bomb: its victims are theirs
             if (v == V::DoubleTap && pl.double_tap_circuit != x.w(kCircuit) + 1) {
                 pl.double_tap_timer = 120; pl.double_tap_obj = c.a[0]; pl.double_tap_circuit = u8(x.w(kCircuit) + 1);
             } else if (v == V::GoldRushBomb) { pl.gold_timer = 90; pl.gold_drops = 0; pl.gold_max = 4; }
@@ -1672,7 +1683,8 @@ u32 Machine::variant_hook(u32 pc) {
                 for (int i = 0; i < nf; ++i) {
                     s32 vx = spd, vy = 0;
                     rotate_deg(vx, vy, int(k) * 29 + i * 360 / nf);
-                    x.queue(VariantSpawnKind::Fragment, Variant(s.proc_var[k]), p, px, py, 12, vx, vy, u8(kVarSecondary | kVarCompanionFlag));
+                    if (x.queue(VariantSpawnKind::Fragment, Variant(s.proc_var[k]), p, px, py, 12, vx, vy, u8(kVarSecondary | kVarCompanionFlag)))
+                        s.spawn[s.spawn_count - 1].pad = extra_shot_pad(s.proc_pad[k]);
                 }
             }
             return 0;
@@ -1822,7 +1834,8 @@ u32 Machine::variant_hook(u32 pc) {
                 s.proc_flags[k] |= kVarBurst;
                 const u32 o = c.a[8];
                 const int p = std::clamp(int(s.proc_owner[k]) - 1, 0, 1);
-                x.queue(VariantSpawnKind::Blast, Variant(s.proc_var[k]), p, x.cx(o), x.cy(o), 1, 0, 0, u8(kVarSecondary | kVarCompanionFlag));
+                if (x.queue(VariantSpawnKind::Blast, Variant(s.proc_var[k]), p, x.cx(o), x.cy(o), 1, 0, 0, u8(kVarSecondary | kVarCompanionFlag)))
+                    s.spawn[s.spawn_count - 1].pad = extra_shot_pad(s.proc_pad[k]);
             }
             return 0;
         }
@@ -1878,7 +1891,9 @@ u32 Machine::variant_hook(u32 pc) {
             if ((sid & 0xff00) == 0x4200 && enemy && bother && boss_type(otype) && enhanced) {
                 const u32 circuit = std::min<u32>(x.w(kCircuit), 2u);
                 const u32 which = circuit == 0 ? kBossMutoid : circuit == 1 ? kBossScarface : otype == 0x0au ? kBossCobra : kBossFinalMutoid;
-                const u32 pct = std::max<u32>(100u, boss_armour_pct(which, x.w(0x010ee600u) == 3, difficulty, enhanced_season(*this)));
+                const int humans = extra_players_humans(*this, x.w(0x010ee600u));
+                const u32 pct = std::max<u32>(100u, boss_armour_pct(which, humans >= 2, difficulty, enhanced_season(*this)) *
+                                                    kExtraHumanBossPct[which][humans > 2 ? humans - 2 : 0] / 100u);
                 constexpr u32 kDen = 240u;   // the accumulator is held below this, in a byte of the snapshot
                 const u32 num = std::max<u32>(1u, (100u * kDen + pct / 2u) / pct);
                 auto& acc = s.player[0].boss_armor;
@@ -1895,6 +1910,8 @@ u32 Machine::variant_hook(u32 pc) {
                 const int p = s.proc_owner[k] - 1;
                 if (const CompanionWeaponSpec* cw = companion_spec_of(vid(v))) {
                     const bool secondary = (s.proc_flags[k] & kVarSecondary) != 0;
+                    // Players 3/4 fire on companion slots: the kill award that follows this hit is theirs.
+                    extra_players_note_hit(*this, int(s.proc_pad[k] & 7u), other);
                     if (boss) {
                         const unsigned cad = std::max<unsigned>(1u, cw->boss_cadence);
                         if (p < 0 || (++s.player[p].damage_count % cad) != 0) bother = 0;
@@ -1904,7 +1921,7 @@ u32 Machine::variant_hook(u32 pc) {
                         s.proc_last[k] = u16(ko + 1);
                         if (s.proc_count[k] < 255) ++s.proc_count[k];
                         if (!is_razor || (proc_slot(x.l(other + OPLINK)) >= 0 && rb(*this, x.l(other + OPLINK) + 0x130u) != 0u))
-                            companions_note_kill(*this, int(s.proc_pad[k] & 3u));
+                            companions_note_kill(*this, int(s.proc_pad[k] & 7u));
                         if (cw->knock) {
                             s32 kx = s32(x.l(self + OXVEL)), ky = s32(x.l(self + OYVEL));
                             if (!kx && !ky) { kx = x.cx(other) - x.cx(self); ky = x.cy(other) - x.cy(self); }
@@ -1920,9 +1937,11 @@ u32 Machine::variant_hook(u32 pc) {
                                 s.obj_mark[ko] = mark;
                                 const u8 sflags = u8(kVarSecondary | kVarCompanionFlag);
                                 if (cw->blast_blasts && cw->kind != CompanionWeaponKind::Shotgun)
-                                    x.queue(VariantSpawnKind::Blast, v, p, x.cx(other), x.cy(other), 1, 0, 0, sflags);
-                                if (cw->patch_life && x.live_children(VariantChild::Patch, p) < 4)
-                                    x.queue(VariantSpawnKind::Patch, v, p, x.cx(other), x.cy(other), cw->patch_life, 0, 0, sflags);
+                                    if (x.queue(VariantSpawnKind::Blast, v, p, x.cx(other), x.cy(other), 1, 0, 0, sflags))
+                                        s.spawn[s.spawn_count - 1].pad = extra_shot_pad(s.proc_pad[k]);
+                                if (cw->patch_life && x.live_children(VariantChild::Patch, p) < 4 &&
+                                    x.queue(VariantSpawnKind::Patch, v, p, x.cx(other), x.cy(other), cw->patch_life, 0, 0, sflags))
+                                    s.spawn[s.spawn_count - 1].pad = extra_shot_pad(s.proc_pad[k]);
                             }
                         }
                     }
@@ -2123,6 +2142,7 @@ u32 Machine::variant_hook(u32 pc) {
         return 0;
     }
     case H_SBVICTIM: {   // SBOMB victim: A8 = victim, A9 = P1DATA/P2DATA of the bomber
+        extra_players_bomb_victim(*this, c.a[8]);
         const int p = c.a[9] == kP1Data ? 0 : 1;
         auto& pl = s.player[p];
         if (!pl.gold_timer || pl.gold_drops >= (pl.gold_max ? pl.gold_max : 4) || obj_slot(c.a[8]) < 0) return 0;

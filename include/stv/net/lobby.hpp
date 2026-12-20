@@ -1,5 +1,6 @@
 #pragma once
-// Two-player LAN rooms and reliable handoff to Smash TV's existing game transport.
+// LAN rooms (two seats, or up to four in Widescreen) and reliable handoff to Smash
+// TV's existing game transport.
 // Discovery, bounded serialization and naming adapted from Sebastian Toyos's
 // arcade-lan a7a15483521d59fec74177d26f6bd438ac8dcaa4 (BSD-3-Clause).
 // Copyright (c) 2026, Sebastian Toyos. See third_party/arcade-lan-lobby/LICENSE.
@@ -11,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace stv::net {
@@ -38,6 +40,7 @@ struct LobbyConfig {
     LobbyIdentity identity{};
     std::uint16_t discovery_port = 27016;
     bool internet = false;
+    unsigned seats = 2;         // a hosted room's PCs, host included: 2, or 3-4 (Widescreen star rooms)
 };
 
 enum class LobbyState { Idle, Searching, Joining, Hosting, Joined, Starting, Handshaking, Playing };
@@ -48,7 +51,7 @@ struct LobbyRoom {
     LobbyAddress address{};    // control endpoint; distinct from the reserved game endpoint
     std::string name;
     std::uint16_t game_port = 0;
-    unsigned players = 0;
+    unsigned players = 0, seats = 2;
     bool busy = false, compatible = false, locked = false;
     int ping_ms = -1;
     LobbyIdentity identity{};
@@ -67,15 +70,29 @@ struct LobbyMember {
     std::uint64_t id = 0;
     std::string name;
     bool host = false, own = false, heard = false;
+    unsigned seat = 1;          // player number: the host is 1, guests 2-4 in joining order
 };
 
 struct LobbyHandoff {
+    struct Guest {
+        std::uint32_t ip = 0;
+        std::uint16_t game_port = 0;
+        std::string name;
+        LobbyAddress control;
+        std::uint64_t node_id = 0;
+        unsigned seat = 0;
+        std::uint64_t membership = 0;
+    };
     bool host = false;
-    std::uint32_t peer_ip = 0;
+    std::uint32_t peer_ip = 0;           // the host's, or (host side) the first guest's
     std::uint16_t peer_game_port = 0, local_game_port = 0;
     std::uint64_t room_id = 0, session_token = 0;
     std::string peer_name;
     LobbyAddress control;
+    unsigned seat = 1, players = 2;      // this PC's player number and the PCs in the game
+    std::vector<Guest> guests;           // host side: every guest in seat order (P2..)
+    std::uint64_t local_id = 0;
+    std::uint64_t membership = 0; // guest's current live admission
 };
 
 struct LobbyPacket {
@@ -114,7 +131,14 @@ public:
     bool host(std::uint16_t local_game_port, std::uint64_t now_ms);
     bool search(std::uint64_t now_ms);
     bool join(const LobbyRoom& room, std::uint16_t local_game_port, std::uint64_t now_ms);
-    bool start(std::uint64_t now_ms);      // host, with exactly one compatible member
+    bool start(std::uint64_t now_ms);      // host, with every present guest (one to seats-1)
+    // A live Widescreen room admits each guest independently. Bits 2/3
+    // reserve P3/P4 for local second pads while their fighters are playing.
+    bool open_live(std::uint64_t now_ms);
+    bool live() const { return live_; }
+    void reserve_pads(unsigned mask);
+    std::vector<LobbyHandoff::Guest> live_guests() const;
+    void release(unsigned seat);
     void leave(std::uint64_t now_ms);      // repeated leave packets, then clean local state
     void tick(std::uint64_t now_ms);
     void receive(LobbyAddress from, const std::vector<std::uint8_t>& bytes,
@@ -126,7 +150,11 @@ public:
     const std::string& local_name() const { return config_.name; }
     const LobbyIdentity& identity() const { return config_.identity; }
     const std::vector<LobbyRoom>& rooms() const { return rooms_; }
-    const std::string& peer_name() const { return peer_name_; }
+    const std::string& peer_name() const;   // guest: the host; host: player 2, or empty
+    unsigned seats() const { return host_ ? config_.seats : room_seats_; }
+    unsigned open_seats() const;
+    unsigned guests() const { return unsigned(guests_.size()); }
+    unsigned seat() const { return host_ ? 1u : seat_; }
     std::vector<LobbyMember> members() const;
     const std::string& problem() const { return problem_; }
     void clear_problem() { problem_.clear(); }
@@ -143,7 +171,20 @@ public:
 
 private:
     enum class StartPhase { None, WaitReady, WaitCommit, WaitAck, Complete };
+    struct Guest {
+        std::uint64_t id = 0, membership = 0, heard = 0;
+        LobbyAddress address{};
+        std::string name;
+        std::uint16_t game_port = 0;
+        bool ready = false, acked = false;
+        unsigned seat = 0;
+    };
     bool clock(std::uint64_t now);
+    Guest* guest_of(std::uint64_t id);
+    unsigned occupied_seats() const;
+    void send_list_to(const Guest& g);
+    void send_start_to(unsigned kind, const Guest& g);
+    void drop_guest(std::size_t index, const std::string& why);
     void clear_room();
     void announce();
     void send_join();
@@ -151,7 +192,7 @@ private:
     void send_keepalive();
     void send_start(unsigned kind);
     void send_leave();
-    void fail_peer(const char* why);
+    void fail_peer(const std::string& why);
     void offer_handoff();
     void queue(LobbyAddress to, std::vector<std::uint8_t> bytes);
     void sort_rooms();
@@ -160,6 +201,8 @@ private:
     LobbyState state_ = LobbyState::Idle;
     StartPhase start_phase_ = StartPhase::None;
     bool host_ = false, handoff_offered_ = false, clock_set_ = false;
+    bool live_ = false;
+    unsigned pad_mask_ = 0;
     std::uint64_t now_ = 0, state_since_ = 0, peer_heard_ = 0;
     std::uint64_t last_beacon_ = 0, last_keepalive_ = 0, last_start_ = 0;
     std::uint64_t room_id_ = 0, peer_id_ = 0, token_ = 0, next_token_ = 1, next_room_ = 0;
@@ -167,6 +210,9 @@ private:
     std::uint16_t local_game_port_ = 0, peer_game_port_ = 0;
     LobbyAddress peer_{};
     std::string peer_name_, problem_, password_;
+    std::vector<Guest> guests_;                     // host: seat order, P2 first
+    unsigned seat_ = 0, room_seats_ = 2;            // guest: own seat and the room's size from LIST
+    std::vector<std::pair<unsigned, std::string>> others_;   // guest: the other guests' seats and names
     std::vector<LobbyRoom> rooms_;
     std::vector<LobbyPacket> outgoing_;
     std::optional<LobbyHandoff> handoff_;

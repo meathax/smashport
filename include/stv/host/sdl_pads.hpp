@@ -56,28 +56,28 @@ public:
                 need_enum = true;
         }
         const Uint64 now_ms = SDL_GetTicks();
-        for (int n = 0; n < 2; ++n) {
+        for (int n = 0; n < kSlots; ++n) {
             auto& device = devices_[n];
             const bool alive = device.pad ? SDL_GamepadConnected(device.pad)
                              : device.joystick ? SDL_JoystickConnected(device.joystick) : true;
             if (!alive) { notices_.push_back({PadNotice::Kind::Disconnected, n, device.name}); close(device); }
         }
         check_battery(now_ms);
-        if (devices_[0].id && devices_[1].id) return;
+        if (full()) return;
         if (!need_enum && now_ms - last_enum_ms_ < 1500u) return;
         enumerated_once_ = true;
         last_enum_ms_ = now_ms;
         int count = 0;
         auto* ids = SDL_GetJoysticks(&count);
         for (int i = 0; ids && i < count; ++i) {
-            if (devices_[0].id == ids[i] || devices_[1].id == ids[i]) continue;
+            if (open_id(ids[i])) continue;
             // Wheels, pedals and sensors are probed once, not reopened on every poll.
             if (std::find(rejected_.begin(), rejected_.end(), ids[i]) != rejected_.end()) continue;
             // SDL can carry a gamepad mapping for a wheel or flight stick; those never take a pad slot.
             const auto type = SDL_GetJoystickTypeForID(ids[i]);
             if (type == SDL_JOYSTICK_TYPE_WHEEL || type == SDL_JOYSTICK_TYPE_FLIGHT_STICK ||
                 type == SDL_JOYSTICK_TYPE_THROTTLE) { rejected_.push_back(ids[i]); continue; }
-            const int n = devices_[0].id ? 1 : 0;
+            const int n = free_slot();
             auto& slot = devices_[n];
             if (SDL_IsGamepad(ids[i])) {
                 if ((slot.pad = SDL_OpenGamepad(ids[i]))) {
@@ -96,7 +96,7 @@ public:
                 } else { SDL_CloseJoystick(joystick); rejected_.push_back(ids[i]); }
             }
             if (slot.id) notices_.push_back({PadNotice::Kind::Connected, n, slot.name});
-            if (devices_[0].id && devices_[1].id) break;
+            if (full()) break;
         }
         SDL_free(ids);
     }
@@ -147,7 +147,7 @@ private:
     void check_battery(Uint64 now_ms) {
         if (now_ms - last_battery_ms_ < 20000u) return;
         last_battery_ms_ = now_ms;
-        for (int n = 0; n < 2; ++n) {
+        for (int n = 0; n < kSlots; ++n) {
             auto& device = devices_[n];
             SDL_Joystick* joystick = device.pad ? SDL_GetGamepadJoystick(device.pad) : device.joystick;
             if (!joystick || device.battery_warned) continue;
@@ -220,7 +220,12 @@ private:
     }
 
     bool ready_;
-    std::array<Device, 2> devices_{};
+    // Pads 1-2 play P1/P2; pads 3-4 play the Widescreen players 3/4 (src/gsp/extra_players.cpp).
+    static constexpr int kSlots = 4;
+    std::array<Device, kSlots> devices_{};
+    bool full() const { for (const auto& d : devices_) if (!d.id) return false; return true; }
+    bool open_id(SDL_JoystickID id) const { for (const auto& d : devices_) if (d.id == id) return true; return false; }
+    int free_slot() const { for (int n = 0; n < kSlots; ++n) if (!devices_[n].id) return n; return kSlots - 1; }
     std::vector<SDL_JoystickID> rejected_;
     std::vector<PadNotice> notices_;
     bool enumerated_once_ = false;

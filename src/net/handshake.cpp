@@ -37,12 +37,18 @@ void put_fp(std::vector<u8>& d, const Fingerprint& f) {
     d.insert(d.end(), f.build.begin(), f.build.end());
     put(d, f.program); put(d, f.profile); put(d, f.vram_width); put(d, f.visible_extra);
 }
-bool get_fp(const std::vector<u8>& d, std::size_t& at, Fingerprint& f) {
+bool get_fp(const std::vector<u8>& d, std::size_t& at, Fingerprint& f, bool whole = true) {
     if (d.size() - at < f.build.size()) return false;
     std::copy_n(d.begin() + std::ptrdiff_t(at), f.build.size(), f.build.begin());
     at += f.build.size();
     return get(d, at, f.program) && get(d, at, f.profile) &&
-           get(d, at, f.vram_width) && get(d, at, f.visible_extra) && at == d.size();
+           get(d, at, f.vram_width) && get(d, at, f.visible_extra) && (!whole || at == d.size());
+}
+bool read_hello(const std::vector<u8>& d, std::size_t at, Fingerprint& peer, u64 guest_id) {
+    if (!get_fp(d, at, peer, false)) return false;
+    u64 id = 0;
+    if (guest_id && (!get(d, at, id) || id != guest_id)) return false;
+    return at == d.size();
 }
 const char* mismatch(const Fingerprint& mine, const Fingerprint& theirs) {
     if (theirs.profile != mine.profile) return "different playfield profile (4:3 / 16:9)";
@@ -67,16 +73,18 @@ Handshake::Handshake(bool host, Fingerprint mine, std::vector<u16>& cmos, bool r
     : host_(host), room_transfer_(room_transfer), mine_(mine), cmos_(cmos),
       have_((cmos.size() + kChunkWords - 1) / kChunkWords, 0), retry_at_(host ? have_.size() : 0) {}
 
-bool Handshake::is_client_hello(const std::vector<u8>& packet) {
+bool Handshake::is_client_hello(const std::vector<u8>& packet, u64 guest_id) {
     std::size_t at = 0;
     Fingerprint peer;
-    return check_header(packet, at) && packet.front() == 'H' && get_fp(packet, at, peer);
+    return check_header(packet, at) && packet.front() == 'H' && read_hello(packet, at, peer, guest_id);
 }
 
 void Handshake::welcome(Transport& transport) const {
     auto packet = header(room_transfer_ ? 'V' : 'W');
     if (room_transfer_) put(packet, u32(cmos_.size()));
     put_fp(packet, mine_);
+    if (room_transfer_ && seat_) { put(packet, seat_); put(packet, players_); }
+    if (cookie_) { put(packet, base_); put(packet, cookie_); put(packet, epoch_); }
     transport.send(packet);
 }
 
@@ -89,13 +97,18 @@ Handshake::State Handshake::step(Transport& t) {
     for (const auto& d : t.poll()) {
         std::size_t at = 0;
         // the host's first rollback packet also means go (all 'G' datagrams may be lost)
-        if (!host_ && peer_accepted_ && !d.empty() && d[0] == 'I' && chunks_done() == int(nchunks)) { state_ = State::Ready; return state_; }
+        if (!host_ && peer_accepted_ && !d.empty() && chunks_done() == int(nchunks)) {
+            u64 id = 0;
+            std::size_t start = 1;
+            if (cookie_ ? (d[0] == 'D' && get(d, start, id) && id == cookie_) : (d[0] == 'I' || d[0] == 'N'))
+                return state_ = State::Ready;
+        }
         if (!check_header(d, at)) continue;
         const char type = char(d[0]);
         if (host_) {
             if (type == 'H') {
                 Fingerprint theirs;
-                if (!get_fp(d, at, theirs)) continue;
+                if (!read_hello(d, at, theirs, guest_id_)) continue;
                 if (!(theirs == mine_)) {
                     auto x = header('X');
                     const char* why = mismatch(mine_, theirs);
@@ -131,7 +144,18 @@ Handshake::State Handshake::step(Transport& t) {
                 if (room_transfer_ && (!get(d, at, words) || words < cmos_.size() || words > 16 * 1024 * 1024 ||
                     (peer_accepted_ && words != cmos_.size()))) continue;
                 Fingerprint theirs;
-                if (!get_fp(d, at, theirs)) continue;
+                if (!get_fp(d, at, theirs, !room_transfer_)) continue;
+                u8 seat = 0, players = 0;
+                u32 base = 0, epoch = 0;
+                u64 cookie = 0;
+                if (room_transfer_ && (d.size() - at == 2 || d.size() - at == 18)) {
+                    seat = d[at], players = d[at + 1], at += 2;
+                    if (players < 2 || players > 4 || seat < 2 || seat > players) continue;
+                    if (at != d.size() && (!get(d, at, base) || !get(d, at, cookie) || !get(d, at, epoch) ||
+                        !cookie || base > 8000000 || players != 4)) continue;
+                }
+                if (at != d.size() || (peer_accepted_ && (seat != seat_ || players != players_ ||
+                    base != base_ || cookie != cookie_ || epoch != epoch_))) continue;
                 if (!(theirs == mine_)) {
                     state_ = State::Failed, error_ = std::string("host is incompatible: ") + mismatch(mine_, theirs);
                     return state_;
@@ -142,6 +166,8 @@ Handshake::State Handshake::step(Transport& t) {
                     have_.assign(nchunks, 0);
                 }
                 peer_accepted_ = true;
+                seat_ = seat, players_ = players;
+                set_live(base, cookie, epoch);
                 if (state_ == State::Waiting) state_ = State::Transferring;
             }
             if (type == 'C' && peer_accepted_) {
@@ -188,7 +214,12 @@ Handshake::State Handshake::step(Transport& t) {
             state_ = State::Ready;
         }
     } else {
-        if (state_ == State::Waiting && tick_ % 10 == 1) { auto h = header('H'); put_fp(h, mine_); t.send(h); }
+        if (state_ == State::Waiting && tick_ % 10 == 1) {
+            auto h = header('H');
+            put_fp(h, mine_);
+            if (guest_id_) put(h, guest_id_);
+            t.send(h);
+        }
         if (peer_accepted_ && chunks_done() == int(nchunks) && tick_ % 5 == 0) t.send(header('R'));
     }
     return state_;

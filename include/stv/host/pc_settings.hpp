@@ -82,8 +82,9 @@ struct PcSettings {
     int pixel_rim_intensity = 40; // Percent of full rim opacity
     int player_marker = 4;   // Widescreen only, off / split ring / chevron / P1 and P2 tags / pixel rim
     bool item_names = true;   // Widescreen: name label for every collected item
-    std::array<int, 2> outfit{};   // contestant style per player (outfits.hpp; 0 = classic), all selectable
-    std::array<int, 2> character{};   // playable character per player (characters.hpp; 0 = the contestant)
+    // Per player 1-4 (3-4: the Widescreen players 3/4 on pads 3/4, docs/FOUR_PLAYER.md).
+    std::array<int, 4> outfit{0, 0, 2, 3};   // contestant style per player (outfits.hpp; 0 = classic), all selectable
+    std::array<int, 4> character{};   // playable character per player (characters.hpp; 0 = the contestant)
     struct CompanionSlot {
         bool enabled = false;
         int character = 0;   // 0..99 (characters.hpp)

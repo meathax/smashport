@@ -84,12 +84,32 @@ inline constexpr u32 companion_enemies(u32 v, u32 bots) {
     return bots ? (v * kCompanionEnemyPct[bots < 4 ? bots : 4] + 50u) / 100u : v;
 }
 
+// Widescreen players 3 and 4 (docs/FOUR_PLAYER.md). One or two retail players plus the joined
+// extras count as a team of 2-4 humans: two humans use the co-op column above, and each human past
+// two adds, per difficulty (NORMAL, HARD, INSANE), arrival rate (on top of co-op's +60), enemies,
+// armour (+7.5% per human, as an AI companion), kill award (each player's share of a room stays
+// near the two-player pace) and boss endurance (kExtraHumanBossPct, below).
+inline constexpr u16 kExtraHumanInflow[kDifficultyCount][3]   = {{0, 45, 90}, {0, 55, 95}, {0, 65, 100}};
+inline constexpr u16 kExtraHumanEnemyPct[kDifficultyCount][3] = {{100, 110, 120}, {100, 113, 124}, {100, 115, 126}};
+// Protection includes the door animation. Leave time to steer clear of the denser
+// flanks on re-entry, particularly when INSANE waves fill the floor.
+inline constexpr u16 kExtraHumanRespawnGrace[kDifficultyCount] = {145, 165, 190};
+inline constexpr u16 kExtraHumanAwardPct[3] = {100, 115, 128};
+inline constexpr u32 extra_human_enemies(u32 v, u8 difficulty, u32 extra) {
+    return extra ? (v * kExtraHumanEnemyPct[difficulty < kDifficultyCount ? difficulty : 0][extra < 2 ? extra : 2] + 50u) / 100u : v;
+}
+
 // Boss endurance: player shot contacts a boss takes for each one that counts, percent of retail.
 // Set with tools/lockstep/boss_trial.cpp so a boss lasts about as long as in Classic against the
 // Widescreen fire rate and arsenal. Companions do not toughen bosses.
 enum : u8 { kBossMutoid = 0, kBossScarface = 1, kBossCobra = 2, kBossFinalMutoid = 3, kBossCount = 4 };
 inline constexpr u16 kBossArmourPct[kBossCount][2] = {   // solo, co-op
     {116, 130}, {118, 114}, {135, 115}, {112, 118},
+};
+// Percent of the co-op value with players 3/4 in the fight (two, three, four humans), so a boss lasts
+// about as long as against two (stv_boss_trial: a flat +20% a human made Mutoid Man 40-70% longer).
+inline constexpr u16 kExtraHumanBossPct[kBossCount][3] = {
+    {100, 100, 100}, {100, 115, 125}, {100, 120, 125}, {100, 120, 140},
 };
 inline constexpr u32 boss_armour_pct(u32 boss, bool coop, u8 difficulty, u32 season) {
     const u32 pct = u32(kBossArmourPct[boss < kBossCount ? boss : 0][coop ? 1 : 0]) * difficulty_tuning(difficulty).boss_pct / 100u;

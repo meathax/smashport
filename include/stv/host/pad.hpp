@@ -131,14 +131,15 @@ public:
 // pad holding 1) still plays. An assignment is kept while its pad stays
 // connected, so unplugging P1 never moves P2's pad to P1.
 class PadSlotMap {
-    std::array<int,2> owner_{-1,-1};
+    // Slots 0-1: players 1-2; slots 2-3: the Widescreen players 3-4.
+    std::array<int,4> owner_{-1,-1,-1,-1};
 public:
     // connected: bit i set when XInput user index i reports a pad.
     void update(unsigned connected) {
         for(auto& o:owner_) if(o>=0 && !((connected>>o)&1)) o=-1;
         for(int i=0;i<4;++i) {
-            if(!((connected>>i)&1) || owner_[0]==i || owner_[1]==i) continue;
-            if(owner_[0]<0) owner_[0]=i; else if(owner_[1]<0) owner_[1]=i;
+            if(!((connected>>i)&1) || std::find(owner_.begin(),owner_.end(),i)!=owner_.end()) continue;
+            for(auto& o:owner_) if(o<0) { o=i; break; }
         }
     }
     int physical(int slot) const { return owner_[slot]; }
@@ -193,7 +194,7 @@ class PadRouter {
         std::uint8_t navigation=0;
         std::uint64_t repeat_at=0;
     };
-    std::array<Slot,2> slots_{};
+    std::array<Slot,4> slots_{};   // 0-1: players 1-2; 2-3: Widescreen players 3-4
     bool focused_=false, overlay_=false;
 public:
     void suppress_until_neutral() { for(auto& s:slots_) s.blocked=true; }

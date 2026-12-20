@@ -15,17 +15,28 @@ struct Machine;
 
 inline constexpr int kMaxCompanions = 4;     // up to 4 AI companions fight at once
 inline constexpr int kMaxMenuCompanions = kMaxCompanions; // all four are the player's choice (game setup, ranked replays, online)
+// Fighter bodies on the companion runtime: the 4 roster slots (AI companions) and, in Widescreen,
+// slots 4/5 driven by human players 3/4 (extra_players.hpp). Players 3/4 never take a companion's slot.
+inline constexpr int kCompanionSlots = kMaxCompanions + 2;
 inline constexpr int kCompanionCharacterCount = 100; // 0 = The Contestant, 1..99 = kPack[0..98]
 
 // Palette bank assignments inside Machine::pens (4096 entries = 64 banks of 64 pens).
-// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..58 (one 64-pen bank per slot) + 59 (FX).
+// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..58 (one 64-pen bank per slot) + 59 (FX);
+// players 3/4 (body slots 4/5): 62, 63 (retail-free: bank & 3 in {2, 3}).
 inline constexpr u16 kCompanionPalBaseBank = 55; // banks 55..58 for up to 4 companions
 inline constexpr u16 kCompanionFxBank = 59;      // bank 59 for beams, lob effects and shadows
+inline constexpr u16 kExtraPlayerPalBaseBank = 62;
+inline constexpr u16 companion_pal_bank(int slot) {
+    return slot >= kMaxCompanions ? u16(kExtraPlayerPalBaseBank + ((slot - kMaxCompanions) & 1)) : u16(kCompanionPalBaseBank + (slot & 3));
+}
 
 // Disjoint variant-id tag range in VariantState/VariantSpawn for companion signature shots
 // (keeps sizeof(VariantState) unchanged and never collides with Variant ids 0..325).
 inline constexpr u16 kCompanionWeaponTagBase = 0x8000u;
 inline constexpr u8 kVarCompanionFlag = 64;      // VariantSpawn/proc_flags bit identifying a companion shot
+
+// CompanionSlotConfig::style of a slot driven by human player 3 or 4 (src/gsp/extra_players.cpp).
+inline constexpr u8 kCompanionHumanStyle = 0x80;
 
 enum class CompanionStyle : u8 {
     Balanced = 0,  // Adaptive smart AI: guards humans, hunts elites, flanks & clears crowds
@@ -47,13 +58,20 @@ inline constexpr u32 companion_style_color(u8) {
 }
 
 inline constexpr u32 companion_slot_color(int slot) {
-    constexpr u32 kSlotColors[kMaxCompanions] = {
+    constexpr u32 kSlotColors[kCompanionSlots] = {
         0x38E0FFu, // Slot 0: cyan
         0x5CFF7Au, // Slot 1: lime
         0xFFB838u, // Slot 2: amber
-        0xFF5CE6u  // Slot 3: magenta
+        0xFF5CE6u, // Slot 3: magenta
+        0xFF8C18u, // Player 3: orange (FX ramp pen 59)
+        0xC070FFu  // Player 4: violet (FX ramp pen 56)
     };
-    return kSlotColors[slot & 3];
+    return kSlotColors[slot >= 0 && slot < kCompanionSlots ? slot : (slot & 3)];
+}
+
+// Pen of a body slot's colour inside kCompanionFxBank (companions_install_fx_palette).
+inline constexpr u16 companion_fx_slot_pen(int slot) {
+    return slot == kMaxCompanions ? 59u : slot == kMaxCompanions + 1 ? 56u : u16(5 + (slot & 3) * 3);
 }
 
 enum class CompanionPhase : u8 {
@@ -74,7 +92,7 @@ struct CompanionSlotConfig {
     u8 enabled{};    // 0 = off, 1 = active
     u8 char_id{};    // 0..99 (characters.hpp index)
     u8 outfit{};     // 0..15 (outfits.hpp index when char_id == 0)
-    u8 style{};      // reserved (0 = CompanionStyle::Balanced; kept for CMP1 layout compatibility)
+    u8 style{};      // 0 = AI (CompanionStyle::Balanced); kCompanionHumanStyle = driven by P3/P4 (extra_players.hpp)
 };
 
 struct CompanionBeam {
@@ -83,7 +101,7 @@ struct CompanionBeam {
     u8 life{};
     u8 max_life{};
     u8 width{};
-    u8 slot{};       // 0..3 companion slot
+    u8 slot{};       // 0..5 body slot (4/5 = players 3/4)
     u8 pad[2]{};
     u32 rgb{};       // tint color
     s16 x0{}, y0{};  // screen-relative local coords (added to VIS_MINX / VIS_MINY)
@@ -93,7 +111,7 @@ struct CompanionBeam {
 struct CompanionLob {
     u8 active{};
     u8 kind{};       // 0 = arcing grenade/bomb, 1 = boomerang/thrown blade
-    u8 slot{};       // 0..3 companion slot
+    u8 slot{};       // 0..5 body slot (4/5 = players 3/4)
     u8 char_id{};    // 0..99 weapon spec owner
     u8 owner{};      // 0 = P1, 1 = P2 (for retail WPN3/WPN2 credit)
     u8 tick{};
@@ -156,8 +174,10 @@ struct CompanionState {
     static constexpr int kMaxBeams = 16;
     static constexpr int kMaxLobs = 12;
 
-    CompanionSlotConfig config[kMaxCompanions]{};
-    CompanionActor actors[kMaxCompanions]{};
+    // Slots 0..3: the AI roster. Slots 4/5: players 3/4 (style kCompanionHumanStyle). Snapshots
+    // keep the CMP1 trailer layout of slots 0..3 and carry slots 4/5 in XPL1 (src/gsp/state.cpp).
+    CompanionSlotConfig config[kCompanionSlots]{};
+    CompanionActor actors[kCompanionSlots]{};
     CompanionBeam beams[kMaxBeams]{};
     CompanionLob lobs[kMaxLobs]{};
 
@@ -181,9 +201,22 @@ struct CompanionState {
         return n;
     }
 
+    // AI companions only: slots driven by players 3 and 4 are people, not the companion tax.
+    int ai_count() const {
+        int n = 0;
+        for (const auto& c : config) if (c.enabled && c.style != kCompanionHumanStyle) ++n;
+        return n;
+    }
+
     int active_count_for_players(u16 status_bits) const {
         if (status_bits != 0u && (status_bits & 3u) == 0u) return 0;
-        return enabled_count();
+        return ai_count();
+    }
+
+    // Any AI companion configured (the roster; players 3/4 not counted).
+    bool roster_enabled() const {
+        for (int i = 0; i < kMaxCompanions; ++i) if (config[i].enabled) return true;
+        return false;
     }
 
     bool empty() const {

@@ -3,7 +3,8 @@
 // transfer before both peers start from power-on.
 //
 //  client -> host   'H' fingerprint            (repeated until welcomed)
-//  host   -> client 'W' fingerprint | 'X' reason (incompatible)
+//  host   -> client 'W' fingerprint | 'X' reason (incompatible); a star session's
+//                   room welcome ('V') ends with the guest's seat and the session size
 //  host   -> client 'C' chunk index, 1 KB of the host's CMOS (resent until acked)
 //  client -> host   'K' chunk index
 //  client -> host   'R' (all chunks held)       host -> client 'G' (go), both start
@@ -37,8 +38,18 @@ public:
     Handshake(bool host, Fingerprint mine, std::vector<u16>& cmos, bool room_transfer = false);
     // call once per frame; sends and receives on t
     State step(Transport& t);
-    static bool is_client_hello(const std::vector<u8>& packet);
+    // Direct-IP menu rooms match the game endpoint to the lobby guest even
+    // when several guests share a NAT. Zero keeps the ordinary hello.
+    void set_guest_id(u64 id) { guest_id_ = id; }
+    static bool is_client_hello(const std::vector<u8>& packet, u64 guest_id = 0);
     State state() const { return state_; }
+    void set_seat(int seat, int players) { seat_ = u8(seat), players_ = u8(players); }   // host, star session
+    int seat() const { return seat_; }          // guest: 0 = a two-PC session
+    int players() const { return players_; }
+    void set_live(u32 base, u64 cookie, u32 epoch) { base_ = base; cookie_ = cookie; epoch_ = epoch; }
+    u32 base() const { return base_; }
+    u64 cookie() const { return cookie_; }
+    u32 epoch() const { return epoch_; }
     const std::string& error() const { return error_; }
     int chunks_done() const;
 
@@ -54,8 +65,12 @@ private:
     std::size_t cursor_ = 0;
     int completed_ = 0;
     u64 tick_ = 0;
+    u64 guest_id_ = 0;
+    u64 cookie_ = 0;
+    u32 base_ = 0, epoch_ = 0;
     bool go_ = false;
     bool peer_accepted_ = false; // client validated the host fingerprint
+    u8 seat_ = 0, players_ = 0;
 };
 
 }  // namespace stv::net

@@ -188,7 +188,7 @@ struct Frame {
     bool money = false;
     int season = 0;
     std::array<bool, 2> last_shots{}, brush{}; // last meter segment / enemy within 3 px
-    std::array<CompanionTag, 4> companions{};  // underfoot character name plates (item-name style)
+    std::array<CompanionTag, 6> companions{};  // underfoot name plates: AI companions (character) and players 3/4 ("P3"/"P4")
     int companion_count = 0;
 };
 
@@ -1138,14 +1138,14 @@ private:
     static void draw_companion_tags(Canvas& c, const Frame& f) {
         const int n = std::clamp(f.companion_count, 0, int(f.companions.size()));
         if (n <= 0) return;
-        std::array<const CompanionTag*, 2> order{};
+        std::array<const CompanionTag*, std::tuple_size_v<decltype(Frame::companions)>> order{};
         int count = 0;
         for (int i = 0; i < n; ++i)
             if (f.companions[std::size_t(i)].name && *f.companions[std::size_t(i)].name)
                 order[std::size_t(count++)] = &f.companions[std::size_t(i)];
         std::sort(order.begin(), order.begin() + count,
                   [](const CompanionTag* a, const CompanionTag* b) { return a->y < b->y; });
-        std::array<Rect, 2> placed{};
+        std::array<Rect, std::tuple_size_v<decltype(Frame::companions)>> placed{};
         int placed_n = 0;
         for (int i = 0; i < count; ++i) {
             const auto& t = *order[std::size_t(i)];
@@ -1350,7 +1350,7 @@ private:
             for (const char* s : kContestantLines) push(s);
         }
         if (count <= 0) return nullptr;
-        const auto s = std::size_t(slot & (kMaxQuipSlots - 1));
+        const auto s = std::size_t(slot % kMaxQuipSlots);
         if (comp_char_[s] != character) { comp_char_[s] = character; comp_used_[s] = 0u; comp_last_[s] = -1; }
         const std::uint32_t all = count >= 32 ? ~0u : ((1u << count) - 1u);
         const bool fresh = (comp_used_[s] & all) == all;
@@ -1398,7 +1398,7 @@ private:
             if (!ct) return false;
             const char* line = pick_companion_line(sl, ct->character, f.money);
             if (!line) return false;
-            static constexpr std::uint32_t kDefaultEdges[kMaxQuipSlots] = {0x38e0ffu, 0x5cff7au, 0xffb838u, 0xff5ce6u};
+            static constexpr std::uint32_t kDefaultEdges[kMaxQuipSlots] = {0x38e0ffu, 0x5cff7au, 0xffb838u, 0xff5ce6u, 0xff8c18u, 0xc070ffu};
             auto& q = comp_quips_[std::size_t(sl)];
             q.slot = sl; q.character = ct->character; q.age = 0; q.life = kCompQuipLife;
             q.x = ct->x; q.y = ct->y;
@@ -1407,7 +1407,7 @@ private:
             return true;
         };
         if (comp_stage_ == 0) {
-            const int first = find_standing(comp_next_slot_ & (kMaxQuipSlots - 1), -1);
+            const int first = find_standing(comp_next_slot_ % kMaxQuipSlots, -1);
             if (first < 0) return;
             launch(first);
             const int other = find_standing((first + 1) % kMaxQuipSlots, first);
@@ -1421,7 +1421,7 @@ private:
                 comp_delay_ = 240;  // 4.0s later, idle linger quip if still standing around
             }
         } else if (comp_stage_ == 1) {
-            const int second = find_standing(comp_next_slot_ & (kMaxQuipSlots - 1), -1);
+            const int second = find_standing(comp_next_slot_ % kMaxQuipSlots, -1);
             if (second >= 0) {
                 launch(second);
                 comp_next_slot_ = (second + 1) % kMaxQuipSlots;
@@ -1430,7 +1430,7 @@ private:
             comp_delay_ = 240;
         } else {
             if (companion_quips_live() > 0) return;
-            const int pick = find_standing(comp_next_slot_ & (kMaxQuipSlots - 1), -1);
+            const int pick = find_standing(comp_next_slot_ % kMaxQuipSlots, -1);
             if (pick < 0) return;
             launch(pick);
             comp_next_slot_ = (pick + 1) % kMaxQuipSlots;
@@ -1524,7 +1524,7 @@ private:
     std::array<Combo, 2> combo_{};
     std::array<bool, 2> pickup_{};
     bool holding_ = false;
-    static constexpr int kMaxQuipSlots = 4;
+    static constexpr int kMaxQuipSlots = 6;
     static_assert(kMaxQuipSlots == std::tuple_size_v<decltype(Frame::companions)>);
     std::array<CompanionQuip, kMaxQuipSlots> comp_quips_{};
     std::array<std::uint32_t, kMaxQuipSlots> comp_used_{};
