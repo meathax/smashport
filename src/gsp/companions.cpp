@@ -2804,6 +2804,7 @@ void companions_install_fx_palette(Machine& m) {
         0xC070FFu,0xE8FAFFu,0xFFE848u,0xFF8C18u,0xC8C0FFu,0x70FF48u,0x58D0FFu,0xFF64C8u
     };
     for (int i = 0; i < 48; ++i) m.pens[base + 16 + i] = kRamp[i];
+    ++m.palette_epoch;
 }
 
 void companions_note_kill(Machine& m, int slot) {

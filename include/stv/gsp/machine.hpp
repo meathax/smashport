@@ -405,7 +405,7 @@ struct Machine {
     // player's palette bank (pen & 0xfc0). Null/-1 = retail art. Never serialized.
     std::array<std::shared_ptr<const std::vector<u8>>, 2> player_gfx{};
     std::array<int, 2> player_gfx_bank{-1, -1};
-    // AI companion skin graphics (presentation cache, never serialized; banks 55..58).
+    // AI companion skin graphics (presentation cache, never serialized; companion_pal_bank).
     std::array<std::shared_ptr<const std::vector<u8>>, kCompanionSlots> companion_gfx{};   // slots 4/5: players 3/4
     // Variant pickup emblem (variant_emblems.hpp) for the DMA record being drawn: rows, or null.
     // Pens are resolved from the record's own palette bank; the frame keeps its retail pens. Only

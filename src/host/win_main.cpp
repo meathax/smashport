@@ -910,62 +910,72 @@ void settings_roster(stv::gsp::CompanionSlotConfig (&cfg)[stv::gsp::kMaxCompanio
 // Host art (sprites, palettes) for the machine's own roster. Presentation only:
 // the companions' game logic never reads it, so peers and the verifier agree without it.
 void install_companion_assets(Machine& m) {
-    struct State {
-        const Machine* target = nullptr;
-        u64 resets = ~0ull, rev = ~0ull;
-        bool enhanced = false, empty = true;
+    struct Cached {
+        u64 rev = ~0ull;
         int p0_char = -1;
         std::array<stv::gsp::CompanionSlotConfig, stv::gsp::kCompanionSlots> cfg{};
+        std::array<std::shared_ptr<const std::vector<u8>>, stv::gsp::kCompanionSlots> gfx{};
+        std::array<std::array<u32, 64>, stv::gsp::kCompanionSlots> pal{};
+        bool valid = false;
     };
-    static State last;
+    static Cached cache;
     const bool empty = !m.enhanced || m.companions.empty();
+    if (empty) {
+        for (auto& g : m.companion_gfx) g.reset();
+        return;
+    }
+    if (m.pens.size() < 4096 || m.prog.empty() || m.gfx.empty()) return;
+    const auto& cfg = m.companions.config;
     const int p0_char = player_character(0);
-    bool same_cfg = !empty && !last.empty;
+    bool same_cfg = cache.valid && cache.rev == m.static_revision && cache.p0_char == p0_char;
     if (same_cfg) {
         for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) {
-            const auto& a = m.companions.config[i];
-            const auto& b = last.cfg[std::size_t(i)];
+            const auto& a = cfg[i];
+            const auto& b = cache.cfg[std::size_t(i)];
             if (a.enabled != b.enabled || a.char_id != b.char_id || a.outfit != b.outfit) { same_cfg = false; break; }
         }
     }
-    const bool fx_present = empty || (m.pens.size() >= 4096 && m.pens[std::size_t(stv::gsp::kCompanionFxBank) * 64u + 3] != 0);
-    if (last.target == &m && last.resets == g_machine_resets && last.rev == m.static_revision &&
-        last.enhanced == m.enhanced && last.empty == empty && (empty || (same_cfg && last.p0_char == p0_char && fx_present)))
-        return;
-    if (empty) {
-        for (auto& g : m.companion_gfx) g.reset();
-        last = {&m, g_machine_resets, m.static_revision, m.enhanced, true, p0_char, {}};
-        return;
+    if (!same_cfg) {
+        cache.rev = m.static_revision;
+        cache.p0_char = p0_char;
+        for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) {   // the AI roster and players 3/4
+            cache.cfg[std::size_t(i)] = cfg[i];
+            if (!cfg[i].enabled) {
+                cache.gfx[std::size_t(i)].reset();
+                continue;
+            }
+            const int cid = std::clamp(int(cfg[i].char_id), 0, stv::host::character::kCount - 1);
+            cache.gfx[std::size_t(i)] = cid > 0 ? stv::host::character::gfx(m, cid) : nullptr;
+            // Use classic P1 colors unless P1 human or an earlier companion already wears the same skin.
+            int pal_variant = (cid == 0) ? (i & 1) : 0;
+            if (cid > 0) {
+                if (p0_char == cid) pal_variant = 1;
+                for (int j = 0; j < i; ++j)
+                    if (cfg[j].enabled && int(cfg[j].char_id) == cid) pal_variant = 1;
+            }
+            cache.pal[std::size_t(i)] = stv::host::character::palette(m, pal_variant, cid, int(cfg[i].outfit));
+        }
+        cache.valid = true;
     }
-    if (m.pens.size() < 4096) return;
-    const auto& cfg = m.companions.config;
-    if (m.pens[std::size_t(stv::gsp::kCompanionFxBank) * 64u + 3] == 0)
+    const std::size_t fx_base = std::size_t(stv::gsp::kCompanionFxBank) * 64u;
+    if (m.pens[fx_base + 1] != 0x080A10u || m.pens[fx_base + 3] != 0xFFFFFFu)
         stv::gsp::companions_install_fx_palette(m);
-    for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) {   // the AI roster and players 3/4
+    bool pens_changed = false;
+    for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) {
         if (!cfg[i].enabled) {
             m.companion_gfx[std::size_t(i)].reset();
             continue;
         }
-        const int cid = std::clamp(int(cfg[i].char_id), 0, stv::host::character::kCount - 1);
-        m.companion_gfx[std::size_t(i)] = cid > 0 ? stv::host::character::gfx(m, cid) : nullptr;
-        // Use classic P1 colors unless P1 human or an earlier companion already wears the same skin.
-        int pal_variant = (cid == 0) ? (i & 1) : 0;
-        if (cid > 0) {
-            if (p0_char == cid) pal_variant = 1;
-            for (int j = 0; j < i; ++j)
-                if (cfg[j].enabled && int(cfg[j].char_id) == cid) pal_variant = 1;
-        }
-        const auto pal = stv::host::character::palette(m, pal_variant, cid, int(cfg[i].outfit));
+        const auto& want_gfx = cache.gfx[std::size_t(i)];
+        if (m.companion_gfx[std::size_t(i)] != want_gfx) m.companion_gfx[std::size_t(i)] = want_gfx;
         const std::size_t base = std::size_t(stv::gsp::companion_pal_bank(i)) * 64u;
-        for (std::size_t p = 0; p < 64u; ++p) m.pens[base + p] = pal[p];
+        const auto& pal = cache.pal[std::size_t(i)];
+        if (std::memcmp(&m.pens[base], pal.data(), 64u * sizeof(u32)) != 0) {
+            std::memcpy(&m.pens[base], pal.data(), 64u * sizeof(u32));
+            pens_changed = true;
+        }
     }
-    last.target = &m;
-    last.resets = g_machine_resets;
-    last.rev = m.static_revision;
-    last.enhanced = m.enhanced;
-    last.empty = false;
-    last.p0_char = p0_char;
-    for (int i = 0; i < stv::gsp::kCompanionSlots; ++i) last.cfg[std::size_t(i)] = cfg[i];
+    if (pens_changed) ++m.palette_epoch;
 }
 
 // Keep the machine's roster current for its owner, then its art.
@@ -2710,6 +2720,8 @@ const Machine& local_video_frame() {
         // Inputs and configuration match the first predicted step already
         // simulated in `future`, so `future` is already at exact state
         // (base + depth). Advance by just 1 frame with zero Machine memcpy.
+        apply_characters(future);
+        install_companion_assets(future);
         future.skip_presentation_pixels = false;
         pred_sched->resume();
         if (future.stop || !sound.fault.empty()) {
@@ -2718,6 +2730,7 @@ const Machine& local_video_frame() {
             g_toast_until = GetTickCount64() + 3000;
             return g_m;
         }
+        install_companion_assets(future);
         pred.base_frame = g_m.frame_number;
         return future;
     }
@@ -2814,6 +2827,8 @@ const Machine& local_video_frame() {
         // Only the last predicted frame is shown: earlier ones keep the frame
         // rows and motion bookkeeping (as a live tick under run-ahead does) and
         // the last one rewrites every displayed presentation row.
+        apply_characters(future);
+        install_companion_assets(future);
         future.skip_presentation_pixels = i + 1 < g_settings.run_ahead;
         pred_sched->resume();
         if (future.stop || !sound.fault.empty()) {
@@ -2823,6 +2838,7 @@ const Machine& local_video_frame() {
             return g_m;
         }
     }
+    install_companion_assets(future);
     pred.valid = !g_host_solo;
     pred.depth = g_settings.run_ahead;
     pred.base_frame = g_m.frame_number;
@@ -3709,6 +3725,8 @@ bool load_coupled_snapshot(const std::vector<u8>& snap) {
     const u8* end = snap.data() + snap.size();
     if (!g_snd.load_state(p, end) || !g_sched->load_state(p, end) || !g_mixer->load_state(p, end) || p != end) return false;
     reset_audio_presentation();
+    apply_characters(g_m);
+    install_companion_assets(g_m);
     g_started = true;
     g_pcm.clear();
     return true;
@@ -4027,7 +4045,20 @@ bool net_connect(const std::filesystem::path& zip) {
             return false;
         }
     }
+    if (g_m.static_revision && g_m.enhanced == g_net.mr->enhanced &&
+        g_m.prog == g_net.mr->prog && g_m.gfx == g_net.mr->gfx &&
+        g_m.enhanced_data == g_net.mr->enhanced_data) {
+        // Share the same static_revision so character::gfx/rom_frame and install_companion_assets
+        // do not thrash their static caches between g_m and g_net.mr each online frame.
+        g_net.mr->static_revision = g_m.static_revision;
+    }
     g_net.runner = std::make_unique<stv::net::FrameRunner>(*g_net.mr);
+    g_net.runner->before_step = [] {
+        if (g_net.mr) {
+            apply_characters(*g_net.mr);
+            install_companion_assets(*g_net.mr);
+        }
+    };
     g_net.runner->start();
     sync_variant_state();
     // Drop-in: start both machines from the host's live game.
@@ -5065,7 +5096,6 @@ bool resume_replay_cue_point() {
     g_lbr_step_one = false;
     g_vblank_inputs_pending = false;
     g_frame_done = false;
-    apply_characters(g_m);
     clear_show_overlays();
     g_run_kills.reset();
     g_prev_run_kills = {};
@@ -5215,6 +5245,7 @@ void end_leaderboard_replay() {
     clear_show_overlays();
     if (!reset_coupled_game(false)) write_player_log("Replay: the player's machine could not be restored.");   // own CMOS from disk
     apply_characters(g_m);
+    install_companion_assets(g_m);
     g_title_submenu = false;
     g_mode_menu = g_menu = g_paused = true;
     g_global_lb.reopen();
@@ -5333,6 +5364,7 @@ void show_leaderboard_replay() {
     g_mode_menu = g_menu = g_paused = g_title_submenu = false;
     g_pc_menu.close();
     apply_characters(g_m);
+    install_companion_assets(g_m);
     clear_show_overlays();
     sync_menu_input();
     g_pad_router.suppress_until_neutral();
@@ -8038,7 +8070,9 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
         auto dispatch = [&](int player, A act, S sfx) {
             g_menu_sfx.trigger(sfx);
             if (g_char_select.input(player, act, g_settings.character, g_settings.outfit, GetTickCount64())) {
-                apply_characters(g_net.on && g_net.mr ? *g_net.mr : g_m);
+                Machine& target = g_net.on && g_net.mr ? *g_net.mr : g_m;
+                apply_characters(target);
+                install_companion_assets(target);
                 save_preferences();
             }
         };
@@ -8733,7 +8767,9 @@ void poll_pad_controls() {
         auto dispatch = [&](int player, A act, S sfx) {
             g_menu_sfx.trigger(sfx);
             if (g_char_select.input(player, act, g_settings.character, g_settings.outfit, GetTickCount64())) {
-                apply_characters(g_net.on && g_net.mr ? *g_net.mr : g_m);
+                Machine& target = g_net.on && g_net.mr ? *g_net.mr : g_m;
+                apply_characters(target);
+                install_companion_assets(target);
                 save_preferences();
             }
             redraw = true;

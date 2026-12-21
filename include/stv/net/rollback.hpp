@@ -61,6 +61,7 @@ public:
     u32 ram_hash() const;                          // FNV-1a of main RAM (desync checks)
     // latch writes of the last step (bit address, data) for the sound board
     const std::vector<std::pair<u64, u16>>& sound_writes() const { return sound_; }
+    std::function<void()> before_step;             // optional host presentation hook before each stepped frame
 
 private:
     stv::gsp::Machine& m_;

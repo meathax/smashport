@@ -21,14 +21,37 @@ inline constexpr int kCompanionSlots = kMaxCompanions + 2;
 inline constexpr int kCompanionCharacterCount = 100; // 0 = The Contestant, 1..99 = kPack[0..98]
 
 // Palette bank assignments inside Machine::pens (4096 entries = 64 banks of 64 pens).
-// Retail PALRAM: 0..31; Turrets: 50..54; Companions: 55..58 (one 64-pen bank per slot) + 59 (FX);
-// players 3/4 (body slots 4/5): 62, 63 (retail-free: bank & 3 in {2, 3}).
-inline constexpr u16 kCompanionPalBaseBank = 55; // banks 55..58 for up to 4 companions
+// Retail Williams Y-unit PALRAM (32 palettes) occupies every bank with (bank & 3) in {0, 1}.
+// Only banks with (bank & 3) in {2, 3} are guaranteed retail-free:
+//   AI companions (slots 0..3): {42, 43, 46, 47}
+//   Turrets (turrets.hpp):      {50, 51, 54, 58}
+//   Companion FX:               59
+//   Players 3/4 (slots 4..5):   {62, 63}
+inline constexpr u16 kCompanionPalBanks[kMaxCompanions] = {42u, 43u, 46u, 47u};
 inline constexpr u16 kCompanionFxBank = 59;      // bank 59 for beams, lob effects and shadows
 inline constexpr u16 kExtraPlayerPalBaseBank = 62;
 inline constexpr u16 companion_pal_bank(int slot) {
-    return slot >= kMaxCompanions ? u16(kExtraPlayerPalBaseBank + ((slot - kMaxCompanions) & 1)) : u16(kCompanionPalBaseBank + (slot & 3));
+    return slot >= kMaxCompanions
+               ? u16(kExtraPlayerPalBaseBank + ((slot - kMaxCompanions) & 1))
+               : kCompanionPalBanks[slot & 3];
 }
+inline constexpr bool is_companion_pal_bank(u16 bank) {
+    if (bank == kCompanionFxBank) return true;
+    for (int i = 0; i < kCompanionSlots; ++i)
+        if (companion_pal_bank(i) == bank) return true;
+    return false;
+}
+static_assert((kCompanionFxBank < 64u) && ((kCompanionFxBank & 3u) >= 2u),
+              "companion FX bank must be retail-free");
+static_assert([]() constexpr {
+    for (int i = 0; i < kCompanionSlots; ++i) {
+        const u16 b = companion_pal_bank(i);
+        if (b >= 64u || (b & 3u) < 2u || b == kCompanionFxBank) return false;
+        for (int j = 0; j < i; ++j)
+            if (companion_pal_bank(j) == b) return false;
+    }
+    return true;
+}(), "companion palette banks must be retail-free and pairwise distinct");
 
 // Disjoint variant-id tag range in VariantState/VariantSpawn for companion signature shots
 // (keeps sizeof(VariantState) unchanged and never collides with Variant ids 0..325).

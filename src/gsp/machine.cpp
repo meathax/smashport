@@ -1211,8 +1211,9 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
     const u8* const atlas_px=atlas ? atlas->data() : nullptr;
     const usize atlas_size=atlas ? atlas->size() : 0;
     const std::vector<u8>* source=&gfx;   // a player's character art replaces retail in its bank
+    const int dma_bank=int(display_pen(pal) & 0x0fc0u);
     for(int p=0;p<2;++p)
-        if(player_gfx[usize(p)] && player_gfx_bank[usize(p)]>=0 && int(pal & 0x0fc0u)==player_gfx_bank[usize(p)])
+        if(player_gfx[usize(p)] && player_gfx_bank[usize(p)]>=0 && dma_bank==player_gfx_bank[usize(p)])
             source=player_gfx[usize(p)].get();
     const u8* const gfx_px=source->data();
     const usize gfx_size=source->size();

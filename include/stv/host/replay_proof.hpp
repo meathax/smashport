@@ -62,7 +62,8 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // Ruleset 31 labels the 1.0.31 board with identical offline replay rules to 30.
 // Ruleset 32 (18 December 2026): the TANK.ASM:1563 CBALL hook reads TDIR as the unaligned
 // field it is, so the Ruleset 22 tank-shot fix now applies (it was effectively inactive).
-inline constexpr std::uint8_t kWidescreenRuleset = 32;
+// Ruleset 33 (21 December 2026): labels the 1.0.33 board with identical offline replay rules to 32.
+inline constexpr std::uint8_t kWidescreenRuleset = 33;
 
 class ReplayProof {
 public:

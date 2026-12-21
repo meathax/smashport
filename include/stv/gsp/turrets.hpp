@@ -16,7 +16,7 @@ inline constexpr u16 kTurretTypeCount = 25;
 // Palette bank assignments inside Machine::pens (4096 entries = 64 banks of 64 pens).
 // Retail Williams Y-unit PALRAM (32 palettes) maps to banks with (bank & 3) in {0, 1}.
 // Banks with (bank & 3) in {2, 3} are guaranteed retail-free; we use {50, 51, 54, 58}
-// (disjoint from companion banks 55, 56, 59) for the 4 turret palette banks (25 custom ramps).
+// (disjoint from companion banks 42, 43, 46, 47, FX 59, and P3/P4 62, 63) for the 4 turret palette banks.
 inline constexpr u16 kTurretPalBanks[4] = {50u, 51u, 54u, 58u};
 inline constexpr u16 turret_pal_bank(u8 bank_idx) { return kTurretPalBanks[bank_idx & 3u]; }
 

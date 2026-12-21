@@ -92,6 +92,7 @@ void FrameRunner::start() {
 
 void FrameRunner::step(PlayerInput p1, PlayerInput p2, u8 drops) {
     for (int p = 1; p < 4; ++p) if (drops & (1u << p)) stv::host::drop_player(m_, p);
+    if (before_step) before_step();
     next_p1_ = p1, next_p2_ = p2;
     at_vblank_ = false;
     sound_.clear();
