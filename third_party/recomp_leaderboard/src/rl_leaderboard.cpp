@@ -659,14 +659,15 @@ void Client::flush() {
         const bool drop = status == 400 || status == 403 || status == 413;
         if (status == 200 || drop) {
             auto results = parse_submit(reply);
-            // A new score keeps its replay queued for upload; everything else is finished.
+            // An accepted score keeps its replay queued for upload; everything else is finished.
+            // "dup" counts too: it is the answer when the first reply was lost, before any upload.
             for (auto& p : pending_) {
                 const bool in_batch = std::any_of(batch.begin(), batch.end(), [&](const Pending& b) {
                     return b.board == p.board && b.name == p.name && b.score == p.score; });
                 if (!in_batch) continue;
-                const bool fresh = !drop && std::any_of(results.begin(), results.end(), [&](const Submitted& r) {
-                    return r.fresh && r.board == p.board && r.name == p.name && r.score == p.score; });
-                if (fresh && !p.replay.empty()) p.sent = true;
+                const bool accepted = !drop && std::any_of(results.begin(), results.end(), [&](const Submitted& r) {
+                    return r.board == p.board && r.name == p.name && r.score == p.score; });
+                if (accepted && !p.replay.empty()) p.sent = true;
                 else p.board.clear();   // marked for removal below
             }
             for (const auto& p : pending_)

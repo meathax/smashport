@@ -38,7 +38,7 @@ constexpr u32 WPN1 = 0xffe371d0, WPN1A = 0xffe370c0, WPN2 = 0xffe36d80, WPN2A = 
               WPN3A = 0xffe362e0, WPN4 = 0xffe34e20, WPN5 = 0xffe34ae0, WPN5A = 0xffe34610, CHAINSAW = 0xffed29b0,
               RINGS = 0xffe10af0, LASER = 0xffed3d00, LASERDIE = 0xffed42f0, SBOMB = 0xffe30980, SBSND = 0xffe30630,
               CASH_LPQ = 0xffed88b0, SHAKE_CALL = 0xfff06540;
-constexpr u32 KILL_BULL = 0xffe322d0, KILL_CBALL = 0xffee8210, KILL_PLYR = 0xffe19220;
+constexpr u32 LSHIT = 0xffed4ec0, KILL_BULL = 0xffe322d0, KILL_CBALL = 0xffee8210, KILL_PLYR = 0xffe19220;
 constexpr u16 BULPID = 0x11e, LSRPID = 0xe7;
 
 enum : u32 {
@@ -117,8 +117,10 @@ void set_length(s32& x, s32& y, s32 speed) {
     if (!len) { x = speed; y = 0; return; }
     x = s32(s64(x) * speed / s64(len)); y = s32(s64(y) * speed / s64(len));
 }
-// Recipe of a catalogue variant (ids 21..300); the original 20 stay hand-coded.
-const VariantRecipe* recipe_of(u16 v) { return v > kLegacyVariants && v < kVariantCount ? &kVariantRecipe[v] : nullptr; }
+// The recipe engine's items: every one after the original 20 (hand-coded), the two original smart bombs, and the Clone,
+// whose shots are a recipe emitter.
+bool on_recipe(u16 v) { return v > kLegacyVariants || v == u16(Variant::Clone) || v == u16(Variant::DoubleTap) || v == u16(Variant::GoldRushBomb); }
+const VariantRecipe* recipe_of(u16 v) { return on_recipe(v) && v < kVariantCount ? &kVariantRecipe[v] : nullptr; }
 const CompanionWeaponSpec* companion_spec_of(u16 v) {
     if (v < kCompanionWeaponTagBase) return nullptr;
     const unsigned idx = v - kCompanionWeaponTagBase;
@@ -453,12 +455,7 @@ struct Ctx {
                 } else {
                     vx = bx; vy = by;
                     set_length(vx, vy, speed);
-                    int off = 0;
-                    if (b.dir == 3) {   // both sides: alternate +90 / -90, spread within each side
-                        const int side = (i & 1) ? -90 : 90, per = (b.frags + 1) / 2, j = i / 2;
-                        off = side + (b.cone && per > 1 ? -b.cone / 2 + b.cone * j / (per - 1) : 0);
-                    } else if (b.cone && b.frags > 1) off = -b.cone / 2 + b.cone * i / (b.frags - 1);
-                    rotate_deg(vx, vy, off);
+                    rotate_deg(vx, vy, shard_angle(b, i));
                 }
                 queue(VariantSpawnKind::Fragment, var, p, x, y, life, vx, vy, kVarSecondary);
             }
@@ -996,10 +993,7 @@ u32 Machine::variant_hook(u32 pc) {
             if (pl.stun_cool) --pl.stun_cool;
             if (pl.shake_cool) --pl.shake_cool;
             if (pl.gold_timer) --pl.gold_timer;
-            if (pl.double_tap_timer && !--pl.double_tap_timer) {
-                const u32 obj = pl.double_tap_obj;
-                if (obj_slot(obj) >= 0 && (x.w(obj + OID) == 0x4101 + p)) x.queue(VariantSpawnKind::SmartBomb, V::DoubleTap, p, 0, 0);
-            }
+
             if (pl.bomb_left && pl.bomb_timer && !--pl.bomb_timer) {   // recipe smart bomb repeats
                 if (x.torso_obj(p)) x.queue(VariantSpawnKind::SmartBomb, Variant(pl.bomb_var), p, 0, 0);
                 if (--pl.bomb_left) if (const VariantRecipe* r = recipe_of(pl.bomb_var)) pl.bomb_timer = std::max<u16>(1, r->gap);
@@ -1164,7 +1158,7 @@ u32 Machine::variant_hook(u32 pc) {
             case VariantSpawnKind::Cash: {
                 const u32 tl = rlong(*this, kWorldTL);
                 const s32 sx = q.x - s16(tl), sy = q.y - s16(tl >> 16);
-                variant_spawn(kActive, 0, CASH_LPQ, 0, 1, u32(std::clamp(sx - 37, 40, 300)), u32(std::clamp(sy - 25, 50, 190)));
+                variant_spawn(kActive, 0, CASH_LPQ, 0, 1, u32(std::clamp(sx - 37, 40, enhanced ? 441 : 300)), u32(std::clamp(sy - 25, 50, 190)));
                 break;
             }
             case VariantSpawnKind::CloneHelper:
@@ -1327,8 +1321,7 @@ u32 Machine::variant_hook(u32 pc) {
         switch (pc) {
         case H_POW1ON: pl.blade = vid(v); x.arm_aura(p, AuraSlot::Saws, vid(v), kItemGrace); break;
         case H_POW2ON:   // the helper pickup: rifle modifications, companions, or deployable turrets
-            if (v == V::HotLead || v == V::RicochetRounds) { pl.gun = vid(v); pl.gun_timer = 600; }
-            else if (fam(r, F::Rifle)) { pl.gun = vid(v); pl.gun_timer = r->time; }
+            if (variant_family(v) == F::Rifle) { pl.gun = vid(v); pl.gun_timer = variant_recipe(v).time; }
             else if (fam(r, F::Helper)) x.arm_aura(p, AuraSlot::Helper, vid(v), r->time);
             else if (fam(r, F::Turret)) {
                 const s32 tx = obj_slot(c.a[8]) >= 0 ? x.cx(c.a[8]) : x.cx(c.a[0]);
@@ -1346,10 +1339,7 @@ u32 Machine::variant_hook(u32 pc) {
         case H_SMRTON:
             pl.smart_var = vid(v);
             xplayers.bomb_by = 0;   // P1/P2's bomb: its victims are theirs
-            if (v == V::DoubleTap && pl.double_tap_circuit != x.w(kCircuit) + 1) {
-                pl.double_tap_timer = 120; pl.double_tap_obj = c.a[0]; pl.double_tap_circuit = u8(x.w(kCircuit) + 1);
-            } else if (v == V::GoldRushBomb) { pl.gold_timer = 90; pl.gold_drops = 0; pl.gold_max = 4; }
-            else if (r) {   // recipe map event: repeats, cash per victim, an opening burst and the event emitter
+            if (r) {   // recipe map event: repeats, cash per victim, an opening burst and the event emitter
                 if (r->bombs) { pl.bomb_var = vid(v); pl.bomb_left = r->bombs; pl.bomb_timer = std::max<u16>(1, r->gap); }
                 if (r->gold) { pl.gold_timer = 90; pl.gold_drops = 0; pl.gold_max = r->gold; }
                 if (const u32 o = x.torso_obj(p); o && !burst_empty(r->impact)) {
@@ -1395,7 +1385,7 @@ u32 Machine::variant_hook(u32 pc) {
             if (!r->clone) return 0;
         }
         if (is_clone(vid(v))) {
-            pl.clone = 1; pl.clone_timer = r ? r->time : 600;
+            pl.clone = 1; pl.clone_timer = variant_recipe(v).time;
             const u32 hob = proc_slot(x.torso_proc(p)) >= 0 ? x.l(x.torso_proc(p) + LSRPTR) : 0;
             if (obj_slot(hob) >= 0) {   // a helper is already out: it becomes the clone
                 const int hk = proc_slot(x.l(hob + OPLINK));
@@ -1412,22 +1402,10 @@ u32 Machine::variant_hook(u32 pc) {
         if (p < 0) return 0;
         const unsigned type = x.w(c.a[10] + WPN_TYP);
         const Variant v = x.weapon(p, type);
-        int pct = 100;
-        switch (v) {
-        case V::ShrapnelSpread: pct = 85; break;
-        case V::TunnelRocket: pct = 75; break;
-        case V::NapalmGrenade: pct = 70; break;
-        case V::WallOfLead: case V::ClusterGrenade: case V::TwinSeekers: pct = 65; break;
-        case V::MortarBarrage: pct = 55; break;
-        case V::QuakeShell: c.a[0] = 1u; return 0;   // 1 shell per meter bar x 6 bars = 6 Quake Shells
-        default:
-            if (const VariantRecipe* r = recipe_of(vid(v)); r && r->pct) pct = r->pct;
-            break;
-        }
-        pct = pct * int(difficulty_tuning(difficulty).ammo_pct) / 100;   // HARD: 90% of every special weapon's charges
-        if (pct == 100) return 0;
-        const u32 shots = c.a[0] & 0xffffu;
-        c.a[0] = std::max<u32>(1u, shots * u32(pct) / 100u);
+        const u32 own = v == V::None ? 0u : variant_recipe(v).pct;   // the catalogue's share of the retail charges
+        const u32 pct = (own ? own : 100u) * difficulty_tuning(difficulty).ammo_pct / 100u;
+        if (pct == 100u) return 0;
+        c.a[0] = std::max<u32>(1u, ((c.a[0] & 0xffffu) * pct + 50u) / 100u);
         return 0;
     }
     // ------------------------------------------------------------ firing (STRT_WPN)
@@ -1732,18 +1710,18 @@ u32 Machine::variant_hook(u32 pc) {
         if (k < 0 || obj_slot(c.a[8]) < 0) return 0;
         const int p = s.proc_owner[k] - 1;
         const s32 px = x.cx(c.a[8]), py = x.cy(c.a[8]) + 6;
-        if (const VariantRecipe* r = recipe_of(s.proc_var[k]); fam(r, F::Lobber) && !s.proc_kind[k]) {
+        if (const Variant shell = Variant(s.proc_var[k]); variant_family(shell) == F::Lobber && !s.proc_kind[k]) {
             const unsigned dir = x.w(c.a[13] + BLTDIR);
             const s32 rx = dir >= 1 && dir <= 8 ? kDirX[dir - 1] : 0, ry = dir >= 1 && dir <= 8 ? kDirY[dir - 1] : 0;
-            if (!burst_empty(r->impact)) x.burst(r->impact, s.proc_var[k], p, px, py, rx, ry, u16(k));
-            return 0;
+            const VariantBurst& impact = variant_recipe(shell).impact;
+            if (!burst_empty(impact)) x.burst(impact, s.proc_var[k], p, px, py, rx, ry, u16(k));
         }
         if (s.proc_var[k] == vid(V::MortarBarrage)) {
             x.queue(VariantSpawnKind::Blast, V::MortarBarrage, p, px, py);
             for (int d = 2; d < 8; d += 4) x.queue(VariantSpawnKind::Blast, V::MortarBarrage, p, px + kDirX[d] / 5, py + kDirY[d] / 5);
         } else if (s.proc_var[k] == vid(V::QuakeShell)) {
             x.shake(V::QuakeShell, p, 30);
-            for (int d = 0; d < 8; d += 2) x.queue(VariantSpawnKind::Blast, V::QuakeShell, p, px + kDirX[d] / 4, py + kDirY[d] / 4);
+            for (int d = 0; d < 8; ++d) x.queue(VariantSpawnKind::Blast, V::QuakeShell, p, px + kDirX[d] * 38 / 100, py + kDirY[d] * 38 / 100);
             x.stun(p, 30);
         }
         return 0;
@@ -1970,9 +1948,9 @@ u32 Machine::variant_hook(u32 pc) {
                     if (bself == KILL_BULL && s.proc_count[k] <= r->pierce) bself = 0;
                     return;
                 }
-                if (v == V::HotLead && bself == KILL_BULL && !boss) {
-                    if (s.proc_last[k] != ko + 1) { s.proc_last[k] = u16(ko + 1); ++s.proc_aux[k]; }
-                    if (s.proc_aux[k] <= 2) bself = 0;   // pierce two enemies
+                if ((v == V::HotLead || v == V::RicochetRounds) && bself == KILL_BULL && !boss) {
+                    if (s.proc_last[k] != ko + 1) { s.proc_last[k] = u16(ko + 1); if (s.proc_count[k] < 255) ++s.proc_count[k]; }
+                    if (s.proc_count[k] <= (v == V::HotLead ? 2u : 1u)) bself = 0;   // Hot Lead pierces two enemies, a Ricochet one
                 }
                 if (v == V::RicochetRounds && (s.proc_flags[k] & 1) && boss && p >= 0 && (++s.player[p].damage_count & 1)) bother = 0;
                 if (v == V::ShrapnelSpread && kind == VariantChild::None && !(s.proc_flags[k] & 2) && bself == KILL_BULL && !boss) {
@@ -1985,6 +1963,16 @@ u32 Machine::variant_hook(u32 pc) {
                 }
                 if (kind == VariantChild::Fragment && boss) bother = 0;   // fragments do not hurt bosses
                 if (v == V::TwinSeekers && boss && p >= 0) { const unsigned n = ++s.player[p].damage_count % 5; if (n == 1 || n == 2 || n == 4) bother = 0; }
+                return;
+            }
+            // The orbiting laser (and the Clone, which is one) is lost to its first touch in the arcade, one kill for a
+            // whole pickup. In Widescreen it takes ten, a Clone fifteen, about what a set of saws does.
+            if (enhanced && enemy && sid == 0x4f00 && bself == LSHIT) {
+                const int k = proc_slot(x.l(self + OPLINK));
+                if (k >= 0 && s.proc_count[k] < (is_clone(s.proc_var[k]) ? 14u : 9u)) {
+                    bself = 0;
+                    if (s.proc_last[k] != u16(ko + 1)) { s.proc_last[k] = u16(ko + 1); ++s.proc_count[k]; }
+                }
                 return;
             }
             // Recipe saws and shields: their kill burst on every enemy (and Spinning Razor) they touch.
@@ -2063,8 +2051,7 @@ u32 Machine::variant_hook(u32 pc) {
         const int k = proc_slot(c.a[13]);
         const int p = int(c.a[9] & 0xff) - 1;
         if (k < 0 || p < 0 || p > 1 || !s.proc_var[k]) return 0;
-        if (s.proc_var[k] == vid(V::Reflector)) c.a[10] = std::max<u32>(60, c.a[10] * 9 / 10);
-        else if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && r->pct) c.a[10] = std::max<u32>(60, c.a[10] * r->pct / 100);
+        if (const u32 pct = variant_recipe(Variant(s.proc_var[k])).pct) c.a[10] = std::max<u32>(60, c.a[10] * pct / 100);
         s.player[p].ring_timer = u16(std::min<u32>(c.a[10], 0xffff));
         return 0;
     }
@@ -2072,9 +2059,7 @@ u32 Machine::variant_hook(u32 pc) {
         for (int p = 0; p < 2; ++p) {
             const u32 tp = x.torso_proc(p);
             if (proc_slot(tp) < 0 || x.l(tp + LEG_PRC) != c.a[0]) continue;
-            if (s.player[p].shoe == vid(V::Afterburner)) c.a[1] = std::max<u32>(60, c.a[1] * 19 / 20);
-            else if (s.player[p].shoe == vid(V::BulldozerBoots)) c.a[1] = 480;
-            else if (const VariantRecipe* r = recipe_of(s.player[p].shoe); r && r->pct) c.a[1] = std::max<u32>(60, c.a[1] * r->pct / 100);
+            if (const u32 pct = s.player[p].shoe ? variant_recipe(Variant(s.player[p].shoe)).pct : 0u) c.a[1] = std::max<u32>(60, c.a[1] * pct / 100);
         }
         return 0;
     }
@@ -2106,9 +2091,10 @@ u32 Machine::variant_hook(u32 pc) {
     case H_CHAINHIT: {   // CHAINHIT: A1 = hits, before CMPI MAXHITS
         const int k = proc_slot(c.a[13]);
         if (k < 0) return 0;
-        if (s.proc_var[k] == vid(V::BuzzStorm)) c.a[1] *= 2;                         // half duration
-        else if (s.proc_var[k] == vid(V::ThrownBlades)) c.a[1] = c.a[1] >= 10 ? 5u : 0u;   // breaks after 10 kills
-        else if (const VariantRecipe* r = recipe_of(s.proc_var[k]); r && r->wear) c.a[1] /= 2;   // lasts twice as long
+        if (s.proc_var[k]) {   // the catalogue's share of the retail saw life (5 kills), twice that for a `wear` recipe
+            const VariantRecipe& r = variant_recipe(Variant(s.proc_var[k]));
+            if (const u32 pct = r.pct * (r.wear ? 2u : 1u)) c.a[1] = (c.a[1] & 0xffffu) * 100u / pct;
+        }
         return 0;
     }
     case H_ENCIRCLE: {   // after ENCIRCLE stored the saw position: thrown saws fly out and back

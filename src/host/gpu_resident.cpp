@@ -1631,7 +1631,8 @@ struct ResidentEffects::Impl {
  }
  void ensurePreset(int mode){
   if(mode<5){requested=mode;return;}
-  if(!library){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);auto dll=std::filesystem::path(path).parent_path()/L"librashader_d3d11.dll";library=LoadLibraryW(dll.c_str());if(!library)throw std::runtime_error("librashader_d3d11.dll unavailable");
+  if(failedPreset==mode&&!preparing.valid())return;
+  if(!library){wchar_t path[32768];GetModuleFileNameW(nullptr,path,32768);auto dll=std::filesystem::path(path).parent_path()/L"librashader_d3d11.dll";library=LoadLibraryW(dll.c_str());if(!library){failedPreset=mode;throw std::runtime_error("librashader_d3d11.dll unavailable");}
    load(presetCreate,"libra_preset_create");load(presetFree,"libra_preset_free");load(chainCreate,"libra_d3d11_filter_chain_create_deferred");load(chainFree,"libra_d3d11_filter_chain_free");load(chainFrame,"libra_d3d11_filter_chain_frame");load(errorFree,"libra_error_free");load(errorWrite,"libra_error_write");load(errorFreeString,"libra_error_free_string");}
   if(preparing.valid()&&preparing.wait_for(std::chrono::seconds(0))==std::future_status::ready){auto p=preparing.get();if(!p.error.empty()){failedPreset=p.mode;throw std::runtime_error(p.error);}if(chain)chainFree(&chain);ctx->ExecuteCommandList(p.commands.Get(),FALSE);chain=p.chain;active=p.mode;}
   // A missing or broken preset is not recompiled every frame; the Modern
@@ -1752,7 +1753,7 @@ struct ResidentEffects::Impl {
    const int fwW=baseW>0?baseW:w,fwH=baseH>0?baseH:h;
    if(fw!=fwW||fh!=fwH){unbind();texture(fwW,fwH,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE,filteredTexture);check(device->CreateRenderTargetView(filteredTexture.Get(),nullptr,filteredRTV.ReleaseAndGetAddressOf()),"filtered RTV");check(device->CreateShaderResourceView(filteredTexture.Get(),nullptr,filteredSRV.ReleaseAndGetAddressOf()),"filtered SRV");fw=fwW;fh=fwH;chainPost=~uint64_t(0);}
    if(chainPost!=postSerial||chainMode!=s.filter||chainHandle!=static_cast<void*>(chain)){
-   libra_viewport_t viewport{0,0,unsigned(fw),unsigned(fh)};frame_d3d11_opt_t options{};options.version=0;options.frame_direction=1;options.total_subframes=options.current_subframe=1;auto e=chainFrame(&chain,ctx.Get(),size_t(frame),postSRV.Get(),filteredRTV.Get(),&viewport,nullptr,&options);if(e)throw std::runtime_error(libraFailure("D3D11 CRT frame failed",e));
+   libra_viewport_t viewport{0,0,unsigned(fw),unsigned(fh)};frame_d3d11_opt_t options{};options.version=0;options.frame_direction=1;options.total_subframes=options.current_subframe=1;auto e=chainFrame(&chain,ctx.Get(),size_t(frame),postSRV.Get(),filteredRTV.Get(),&viewport,nullptr,&options);if(e){failedPreset=s.filter;active=-1;throw std::runtime_error(libraFailure("D3D11 CRT frame failed",e));}
    chainPost=postSerial;chainMode=s.filter;chainHandle=static_cast<void*>(chain);++chainFrames;}
    PcSettings final=s;final.filter=8;final.glow=final.sharpen=0;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
   else if(s.filter>=4 && !composedHdr && motionLag<0){PcSettings final=s;final.filter=9;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}

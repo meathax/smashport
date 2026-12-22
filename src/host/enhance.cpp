@@ -712,14 +712,14 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             auto& blastStart=blastStart_;auto& blastSeen=blastSeen_;
             float age=0;
             if(blast){
-                const unsigned k=obj.slot&255;
+                const std::size_t k=blast_key(obj.slot);
                 if(blastSeen[k]==0 || scene.frame<blastSeen[k] || scene.frame-blastSeen[k]>2)
                     blastStart[k]=scene.frame;
                 blastSeen[k]=scene.frame;
                 age=float(std::min<std::uint64_t>(scene.frame-blastStart[k],60));
             }
             const float t1=std::min(age/8.f,1.f),t2=std::clamp((age-8.f)/22.f,0.f,1.f);
-            const unsigned style=blastStyle_[obj.slot&255];
+            const unsigned style=blastStyle_[blast_key(obj.slot)];
             const auto fire=blastLightColor(style,t1,t2);
             const auto color=bossRoom&&!blast?tint:fire;
             const float decay=1.f-.62f*std::min(age/36.f,1.f);
@@ -1371,7 +1371,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                     : ((scene.studio.boss?1.24f:1.08f)*tierScale*(.88f+random()*.32f));
                 const float sparkMul=cmpBlast?.55f:((.78f+random()*.95f)*(obj.variant_tier>=3?1.20f:1.f));
                 const float emberMul=cmpBlast?.50f:(.72f+random()*.95f);
-                blastStyle_[obj.slot&255]=uint8_t(style);
+                blastStyle_[blast_key(obj.slot)]=uint8_t(style);
                 // Shape variant 0..4: classic, mushroom, ground burst, chain cluster, fuel-air.
                 const unsigned variant=cmpBlast?0u:((obj.variant_tier>=4 && random()<.5f)?4u:std::min(4u,unsigned(random()*5.f)));
                 spawnBlast(obj.x,obj.y,style,variant,energy,sparkMul,emberMul,cmpBlast,false);
@@ -1392,8 +1392,8 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                     if(patches>0)fireGroups_[fireNext_++%fireGroups_.size()]={obj.x+float(scene.camera_x),obj.y+4.f+float(scene.camera_y),scene.frame,longest*60.f,uint8_t(style),scene.room};
                 }
                 // Chained secondary detonations boil outward from the primary fireball (skipped for companion blasts).
-                blastNext_[obj.slot&255]=scene.frame+2+unsigned(random()*4.f);
-                blastLeft_[obj.slot&255]=cmpBlast?0u:uint8_t((scene.studio.boss?3:2)+unsigned(random()*2.f)+(variant==3||obj.variant_tier>=4?1:0));
+                blastNext_[blast_key(obj.slot)]=scene.frame+2+unsigned(random()*4.f);
+                blastLeft_[blast_key(obj.slot)]=cmpBlast?0u:uint8_t((scene.studio.boss?3:2)+unsigned(random()*2.f)+(variant==3||obj.variant_tier>=4?1:0));
                 // Pressure front: radius follows yield; element/style picks ion, acid, frost, gold, dust or condensation ring.
                 const float ring=(obj.variant && obj.element!=EffectElement::Default)
                     ? element_ring_style(obj.element,obj.variant_tier,style)
@@ -1401,12 +1401,12 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
                 if(!cmpBlast && settings.shockwaves)spawn_arena(ArenaEffect::Shockwave,obj.x,obj.y,
                     energy*(style==1?1.10f:style==4?1.18f:style==3?.72f:.92f)*.70f,ring);
             }
-            else if(auto& left=blastLeft_[obj.slot&255];left && settings.fire && resident_ && scene.frame>=blastNext_[obj.slot&255]){
+            else if(auto& left=blastLeft_[blast_key(obj.slot)];left && settings.fire && resident_ && scene.frame>=blastNext_[blast_key(obj.slot)]){
                 // Off-centre rolling secondary fireball with its own sparks & embers.
-                --left;blastNext_[obj.slot&255]=scene.frame+3+unsigned(random()*4.f);
+                --left;blastNext_[blast_key(obj.slot)]=scene.frame+3+unsigned(random()*4.f);
                 const float a=random()*6.2831853f,reach=6.3f+random()*8.4f;
                 const float sx=obj.x+std::cos(a)*reach,sy=obj.y+std::sin(a)*reach*.72f;
-                const unsigned uStyle=blastStyle_[obj.slot&255];
+                const unsigned uStyle=blastStyle_[blast_key(obj.slot)];
                 const float energy=(scene.studio.boss?.68f:.58f)+random()*.16f;
                 spawnBlast(sx,sy,uStyle,0u,energy,1.f,1.f,false,true);
             }
@@ -1432,7 +1432,7 @@ void EnhanceEffects::advance(const EffectScene& scene,const PcSettings& settings
             // Explosion smoke replaced by fire embers/sparks (user request 2026-11-29):
             // slow buoyant flecks that twinkle and cool (resident shader kind 0, b.z=1).
             if(newly_visible && (settings.fire || settings.smoke)) {
-                if(resident_)command(0,obj.x,obj.y-2,cmpBlast?std::round(1.2f+random()*.8f):std::round((float(8+(variant&3u)*2)+random()*6.f)*.56f),float(blastStyle_[obj.slot&255]),cmpBlast?.65f:1.0f,1,1);
+                if(resident_)command(0,obj.x,obj.y-2,cmpBlast?std::round(1.2f+random()*.8f):std::round((float(8+(variant&3u)*2)+random()*6.f)*.56f),float(blastStyle_[blast_key(obj.slot)]),cmpBlast?.65f:1.0f,1,1);
                 else emit(Kind::Spark,obj.x,obj.y-2,cmpBlast?1:3);
             }
 

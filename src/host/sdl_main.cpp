@@ -459,6 +459,7 @@ int play(Options options) {
     host::RecompAchievements achievements;
     achievements.start(options.frames != 0, options.data / "achievements.txt");
 
+    std::vector<u16> cmos_on_disk;
     auto init_machine = [&](bool wide) {
         m = Machine{};
         if (!load_imported_roms(m, chips_path, error)) throw std::runtime_error(error);
@@ -477,7 +478,9 @@ int play(Options options) {
             std::vector<u16> saved(m.cmos.size());
             if (file.read(reinterpret_cast<char*>(saved.data()), saved.size() * sizeof(u16))) m.cmos = std::move(saved);
         }
+        cmos_on_disk = m.cmos;
         if (!sound.load_roms(m.snd_u4, m.snd_u19, m.snd_u20, error)) throw std::runtime_error(error);
+        mixer = snd::Mixer(48000);   // its clock restarts with the board's; an old one stays silent until caught up
         sound.mixer = &mixer;
         sound.power_on();
         audio_fx.reset();
@@ -490,11 +493,24 @@ int play(Options options) {
             sound.ym_update(time);
             mixer.render_until(time, pcm);
         };
-        m.on_sound_write = [&](u32, u16 data) { scheduler->main_sound_write(data); };
+        m.on_sound_write = [&](u32 address, u16 data) {
+            if (address >= 0x01e00000u && address < 0x01e00020u) scheduler->main_sound_write(data);
+        };
         m.on_vblank = [&] { frame_done = true; scheduler->request_stop(); };
         m.on_object = [&](ObjectEvent event, u32 node, u32 partner) { achievements.object(m, event, node, partner); };
         m.on_variant_pickup = [&](int player, std::uint16_t id) { achievements.pickup(m, player, id); };
         scheduler->start(m.reset_vector());
+    };
+
+    // High scores and operator settings reach the disk while playing, not only on a clean exit.
+    auto autosave_cmos = [&] {
+        if (options.frames || m.cmos == cmos_on_disk) return;
+        try {
+            save_cmos_file(cmos_path_for(m.enhanced), m.cmos);
+            cmos_on_disk = m.cmos;
+        } catch (const std::exception& e) {   // a full disk must not end the game; tried again later
+            std::cerr << e.what() << '\n';
+        }
     };
 
     init_machine(host_settings.wide);
@@ -573,7 +589,7 @@ int play(Options options) {
         if (res.audio_changed) apply_audio();
         if (res.game_changed) apply_game();
         if (res.mode_changed) {
-            if (!options.frames) save_cmos_file(cmos_path_for(m.enhanced), m.cmos);
+            autosave_cmos();
             if (audio) SDL_ClearAudioStream(audio.get());
             init_machine(host_settings.wide);
             last_width = host_settings.wide ? max_width : VIS_MAXX - VIS_MINX + 1;
@@ -588,6 +604,7 @@ int play(Options options) {
             m.reset();
             m.cmos = saved_cmos;
             apply_game();
+            mixer = snd::Mixer(48000);
             sound.power_on();
             audio_fx.reset();
             pcm.clear();
@@ -690,11 +707,13 @@ int play(Options options) {
     };
     const auto bench_start = SDL_GetTicksNS();
     while (!quit && (!options.frames || frames < options.frames)) {
+        // A minimized window presents nothing, so no VSync paces it: the timer does.
+        const bool hidden = !options.frames && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
         // Wait before polling so the simulation sees the latest controller state.
         if (!menu.open()) {
             refresh_lock(lock_force);
             lock_force = false;
-            if (lock.repeats) {
+            if (lock.repeats && !hidden) {
                 // The display's VSync paces the game. The floor only matters when
                 // VSync does not block; the check below then returns to the timer.
                 const auto floor_at = lock_last + Uint64(lock_period_ns * 0.90);
@@ -707,6 +726,7 @@ int play(Options options) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) { quit = true; continue; }
+            if (event.type == SDL_EVENT_JOYSTICK_ADDED || event.type == SDL_EVENT_GAMEPAD_ADDED) pads.rescan();
             if (event.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
                 event.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED) { lock_failed = false; lock_force = true; }
             if (event.type != SDL_EVENT_KEY_DOWN || event.key.repeat) continue;
@@ -764,7 +784,8 @@ int play(Options options) {
             continue;
         }
         const auto frame_now = SDL_GetTicksNS();
-        if (lock.repeats) {
+        if (hidden) { lock_last = 0; lock_count = lock_good = 0; }
+        if (lock.repeats && !hidden) {
             if (lock_last) {
                 const double dt = double(frame_now - lock_last);
                 if (std::fabs(dt - lock_period_ns) < lock_period_ns * 0.06) ++lock_good;
@@ -792,6 +813,7 @@ int play(Options options) {
         if (!frame_done || m.stop || !sound.fault.empty())
             throw std::runtime_error("The translated game stopped: " + sound.fault);
         ++frames;
+        if (frames % (55u * 60u) == 0) autosave_cmos();
         const auto bench_t1 = SDL_GetTicksNS();
         bench_game += bench_t1 - frame_now;
         achievements.frame(m, false);
@@ -821,7 +843,7 @@ int play(Options options) {
             }
             SDL_PutAudioStreamData(audio.get(), stereo_pcm.data(), static_cast<int>(stereo_pcm.size() * sizeof(float)));
             SDL_SetAudioStreamFrequencyRatio(audio.get(), host::audio_rate_ratio(
-                lock.repeats ? lock.speed : 1.0, double(audio_queued) / double(kAudioBytesPerSecond), kAudioCushionSeconds));
+                lock.repeats && !hidden ? lock.speed : 1.0, double(audio_queued) / double(kAudioBytesPerSecond), kAudioCushionSeconds));
         }
         pcm.clear();
         const auto bench_t2 = SDL_GetTicksNS();

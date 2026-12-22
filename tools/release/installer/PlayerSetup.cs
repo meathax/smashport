@@ -46,7 +46,8 @@ internal static class PlayerSetup {
     const string PortableMarker = "portable.txt";
     static readonly string[] SaveFiles = {
         "cmos-l8.bin", "cmos-l8-16x9.bin", "pc-settings.cfg", "keys.cfg", "profile.cfg", "net.cfg",
-        "leaderboard-url.txt"
+        "leaderboard-url.txt",
+        "achievements.txt", "room_splits.txt", "service-adjust.bin"
     };
 
     static string Sha256(string path) {
@@ -55,14 +56,18 @@ internal static class PlayerSetup {
             return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
     }
 
+    static Mutex setupLock;    // held during setup; null once released for a running game
+
     [STAThread]
     static int Main(string[] args) {
         Application.EnableVisualStyles();
         try {
-            using (var mutex = new Mutex(false, "Local\\SmashTV-Launcher")) {
-                try { mutex.WaitOne(); } catch (AbandonedMutexException) {}
+            using (setupLock = new Mutex(false, "Local\\SmashTV-Launcher")) {
+                try { setupLock.WaitOne(); } catch (AbandonedMutexException) {}
                 // The game has its own copy of everything it needs, so no exit leaves build files behind.
-                try { return Run(args); } finally { RemoveLeftovers(); mutex.ReleaseMutex(); }
+                try { return Run(args); } finally {
+                    if (setupLock != null) { RemoveLeftovers(); setupLock.ReleaseMutex(); }
+                }
             }
         } catch (Exception e) {
             if (IsRecompLauncher()) {
@@ -328,6 +333,11 @@ internal static class PlayerSetup {
         start.EnvironmentVariables["STV_HOST_DATA"] = data;
         using (var process = Process.Start(start)) {
             if (process == null) return ExitLaunch;
+            // Only setup needs the lock. Held here, a second SmashTV.exe would wait
+            // unseen for this game to end.
+            var held = setupLock;
+            setupLock = null;
+            held.ReleaseMutex();
             process.WaitForExit();
             return process.ExitCode;
         }
@@ -336,8 +346,14 @@ internal static class PlayerSetup {
     static string QuoteArguments(System.Collections.Generic.IEnumerable<string> arguments) {
         return string.Join(" ", arguments.Select(arg =>
             arg.IndexOfAny(new[] {' ', '\t', '"'}) >= 0
-                ? "\"" + arg.Replace("\"", "\\\"") + "\""
+                ? Quote(arg)
                 : arg));
+    }
+
+    // One Windows argument. Backslashes before a quote are doubled, so a drive root
+    // or a trailing backslash cannot swallow the closing quote.
+    static string Quote(string arg) {
+        return "\"" + Regex.Replace(Regex.Replace(arg, "(\\\\*)\"", "$1$1\\\""), "(\\\\+)$", "$1$1") + "\"";
     }
 
     // ---- kit ---------------------------------------------------------------
@@ -584,11 +600,19 @@ internal static class PlayerSetup {
     }
 
     // ---- build ---------------------------------------------------------------
+    // UTF-8 output: a folder name outside the PC's own code page must not stop the setup.
+    static string SetupArguments(string kit, string state, string rom) {
+        return "-I -B -X utf8 " + Quote(Path.Combine(kit, "player_setup.py")) + " --state " + Quote(state) +
+               " --rom " + Quote(rom) + " --prepare-only";
+    }
+
     static bool Build(string rom, string message) {
         string kit = ExtractKit(InstallParent);
         var start = new ProcessStartInfo(Path.Combine(kit, "python", "python.exe"),
-            "-I -B \"" + Path.Combine(kit, "player_setup.py") + "\" --state \"" + State + "\" --rom \"" + rom + "\" --prepare-only") {
+            SetupArguments(kit, State, rom)) {
             WorkingDirectory = kit,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
@@ -621,9 +645,10 @@ internal static class PlayerSetup {
         string kit = ExtractKit(InstallParent, false);
         Console.WriteLine("progress 0.05 Verifying the selected retail L8 ROM set");
         var start = new ProcessStartInfo(Path.Combine(kit, "python", "python.exe"),
-            "-I -B \"" + Path.Combine(kit, "player_setup.py") + "\" --state \"" + state +
-            "\" --rom \"" + rom + "\" --prepare-only") {
+            SetupArguments(kit, state, rom)) {
             WorkingDirectory = kit,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,

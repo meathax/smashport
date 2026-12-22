@@ -160,8 +160,8 @@ endif()
 file(GLOB STV_L8_GENERATED CONFIGURE_DEPENDS ${STV_GENERATED}/l8/l8_*.cpp)
 if(STV_L8_GENERATED)
  add_library(stv_l8 STATIC ${STV_L8_GENERATED})
- find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
  if(NOT STV_PLAYER_INPUTS)
+ find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
  add_custom_target(stv_l8_emission_check
   COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gsp2cpp/ensure_emission.py"
   WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"

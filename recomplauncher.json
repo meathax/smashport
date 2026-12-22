@@ -241,7 +241,9 @@
     "{data}/pc-settings.cfg",
     "{data}/keys.cfg",
     "{data}/profile.cfg",
-    "{data}/net.cfg"
+    "{data}/net.cfg",
+    "{data}/achievements.txt",
+    "{data}/room_splits.txt"
   ],
   "looks": {
     "allowed": false,

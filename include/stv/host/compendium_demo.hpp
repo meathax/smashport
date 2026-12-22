@@ -99,8 +99,7 @@ public:
         case V::QuakeShell: r.impact = B(4, 16, 0, 0, 0, 0, 0, 0, 0, 30, 30); break;
         case V::BuzzStorm: r.saws = 5; r.orbit = 3; break;
         case V::ThrownBlades: r.saws = 3; r.thrown = 1; break;
-        case V::DoubleTap: r.bombs = 2; r.gap = 120; break;
-        case V::GoldRushBomb: r.gold = 4; break;
+
         case V::Reflector: r.reflect = 1; break;
         case V::ShockwaveShield: r.impact = B(8, 30); break;
         case V::Afterburner: r.move = 125; r.every = 8; r.target = 12; r.emit = B(0, 0, 0, 0, 0, 0, 0, 7); break;
@@ -182,9 +181,12 @@ public:
         if (r.reflect) add("REFLECT");
         if (r.rescue) add("CHEAT DEATH");
         if (r.clone) add("MIRROR TWIN");
-        if (r.bombs > 1) add("x%d BOMBS", r.bombs);
+        if (r.bombs) add("x%d BOMBS", r.bombs + 1);   // the pickup's own nuke and its repeats
         if (r.gold) add("GOLD RUSH");
-        if (r.pct && r.pct != 100) add(gsp::variant_family(gsp::Variant(v)) == gsp::VariantFamily::Shield || gsp::variant_family(gsp::Variant(v)) == gsp::VariantFamily::Boots ? "TIME %d%%" : "AMMO %d%%", r.pct);
+        if (r.pct && r.pct != 100) {
+            const auto fam = gsp::variant_family(gsp::Variant(v));
+            add(fam == gsp::VariantFamily::Shield || fam == gsp::VariantFamily::Boots ? "TIME %d%%" : fam == gsp::VariantFamily::Saws ? "LASTS %d%%" : "AMMO %d%%", r.pct);
+        }
         if (r.time && !r.every) add("%d SEC", (r.time + 30) / 60);
         if (r.boss) add("BOSS x%d", r.boss);
         return t;
@@ -728,7 +730,7 @@ private:
         }
     }
     void smart() {
-        const int bombs = std::max<int>(1, r_.bombs ? r_.bombs : 1), gap = r_.gap ? r_.gap : 55;
+        const int bombs = 1 + r_.bombs, gap = r_.gap ? r_.gap : 55;
         const int show = std::max<int>(r_.time, (bombs - 1) * gap);
         const int cycle = 44 + show + 85, t = frame_ % cycle;
         if (t == 0) smart_room();
@@ -847,7 +849,6 @@ private:
             }
         }
         if (b.frags) {
-            const float cone = (b.cone ? b.cone : 50) * kPi / 180;
             const float sp = (b.fspeed ? b.fspeed : 20) / 4.0f;
             const int life = b.flife ? b.flife : 16;
             int aim_at = -1;
@@ -856,16 +857,15 @@ private:
                 if (aim_at >= 0) arcs_.push_back({x, y, targets_[std::size_t(aim_at)].x, targets_[std::size_t(aim_at)].y, 7, tint_, rnd()});
             }
             for (int i = 0; i < b.frags; ++i) {
-                const float t = b.frags > 1 ? float(i) / float(b.frags - 1) - 0.5f : 0.0f;
+                const float off = float(gsp::shard_angle(b, i)) * kPi / 180;
                 float q;
                 int d = b.dir;
                 if (d == 0 && forward) d = 1;
                 switch (d) {
-                case 1: q = a + t * cone; break;
-                case 2: q = a + kPi + t * cone; break;
-                case 3: q = a + (i & 1 ? kPi / 2 : -kPi / 2) + t * cone * 0.5f; break;
-                case 4: q = (aim_at >= 0 ? std::atan2(targets_[std::size_t(aim_at)].y - y, targets_[std::size_t(aim_at)].x - x) : a) + t * cone * 0.5f; break;
-                case 5: q = std::atan2(H_ * 0.45f - y, W_ * 0.5f - x) + t * cone * 0.5f; break;
+                case 1: case 3: q = a + off; break;
+                case 2: q = a + kPi + off; break;
+                case 4: q = (aim_at >= 0 ? std::atan2(targets_[std::size_t(aim_at)].y - y, targets_[std::size_t(aim_at)].x - x) : a) + off; break;
+                case 5: q = std::atan2(H_ * 0.45f - y, W_ * 0.5f - x) + off; break;
                 default: q = (spin ? a : 0.0f) + float(i) * 2 * kPi / float(b.frags); break;
                 }
                 Shot s; s.kind = Pellet; s.x = x; s.y = y; s.vx = std::cos(q) * sp; s.vy = std::sin(q) * sp; s.life = life; s.col = tint_;

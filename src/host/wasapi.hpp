@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
 #include <vector>
 #include "stv/host/audio_resampler.hpp"
 #include "stv/host/frame_clock.hpp"
@@ -53,6 +54,7 @@ public:
     void set_online_mode(bool online) noexcept;
     bool online_mode() const noexcept { return online_mode_; }
     static constexpr uint64_t kRecoveryRetryMs = 1000;
+    static constexpr uint64_t kEndpointCheckMs = 1000;   // follow a new default output device
     // Call on the output owner with a monotonic clock, including while silent.
     // One due attempt at most; availability is the result, not a game-clock cue.
     bool service(uint64_t now_ms);
@@ -104,6 +106,7 @@ public:
 private:
     void close();
     bool open_stream(bool preserve_rate);
+    bool default_endpoint_moved();
     void recompute_queue_bounds() noexcept;
     void finish_priming(bool completed);
     bool fail(const char* stage, int32_t code);
@@ -111,6 +114,8 @@ private:
     void* device_{};
     void* client_{};
     void* render_{};
+    std::wstring endpoint_id_;             // the default device this stream was opened on
+    uint64_t endpoint_checked_ms_{};
     uint32_t rate_{48000};
     uint32_t endpoint_rate_{};
     uint32_t channels_{2};

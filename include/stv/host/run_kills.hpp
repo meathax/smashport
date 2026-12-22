@@ -83,8 +83,9 @@ public:
             score[std::size_t(p)] = bcd(longword(m, kScore[p]));
             const std::uint16_t lv = word(m, kLives[p]) & 0xffu;
             alive[std::size_t(p)] = lv != 0;
-            // A lower score is a new game (or continue) for that player: its counts restart.
-            if (score[std::size_t(p)] < score_[std::size_t(p)]) {
+            // A score back at zero is a new game (or a Classic continue) for that player: its counts
+            // restart. A Widescreen continue only takes a price off the score and the run goes on.
+            if (!score[std::size_t(p)] && score_[std::size_t(p)]) {
                 kills_[std::size_t(p)] = 0;
                 deaths_[std::size_t(p)] = 0;
             }
@@ -94,6 +95,11 @@ public:
                 final_[std::size_t(p)] = {score[std::size_t(p)], kills_[std::size_t(p)], deaths_[std::size_t(p)]};
         }
         if (!playing_ && scene == 0x10) playing_ = true;
+        // The machine forgets players 3/4 at the game over, before the initials are entered. This
+        // lasts until the next game's intro (START on the game over page skips the attract mode).
+        if (m.xplayers.game == 1 && extra_game_ != 1) extra_players_ = false;
+        extra_game_ = m.xplayers.game;
+        if (m.xplayers.any_joined) extra_players_ = true;
         if (owed_) {
             const bool rose0 = score[0] > score_[0], rose1 = score[1] > score_[1];
             int to = -1;
@@ -115,6 +121,8 @@ public:
 
     struct Stats { int player = 0; std::uint32_t kills = 0; std::uint32_t deaths = 0; };
     std::uint32_t kills(int p) const { return kills_[std::size_t(p & 1)]; }
+    // Players 3 or 4 were in the last game: its scores are not 1-2 player runs.
+    bool extra_players() const { return extra_players_; }
     std::uint32_t deaths(int p) const { return deaths_[std::size_t(p & 1)]; }
     // The player whose last non-zero score was `score`, and their kills at that score.
     std::optional<std::pair<int, std::uint32_t>> for_score(std::uint64_t score) const {
@@ -166,7 +174,8 @@ private:
     std::array<Final, 2> final_{};
     std::uint32_t owed_ = 0, owed_age_ = 0;
     std::uint64_t last_frame_ = 0;
-    bool active_ = false, playing_ = false;
+    bool active_ = false, playing_ = false, extra_players_ = false;
+    std::uint8_t extra_game_ = 0;
 };
 
 }  // namespace stv::host

@@ -26,7 +26,8 @@ namespace stv::host {
 // in sdl_main.cpp via static_assert).
 namespace sdl_scancode {
 inline constexpr int kA = 4, kD = 7, kI = 12, kJ = 13, kK = 14, kL = 15, kS = 22, kW = 26;
-inline constexpr int k1 = 30, k2 = 31, k5 = 34, k6 = 35;
+inline constexpr int kP = 19;
+inline constexpr int k1 = 30, k2 = 31, k5 = 34, k6 = 35, k9 = 38;
 inline constexpr int kEscape = 41, kF1 = 58, kF2 = 59, kF11 = 68;
 inline constexpr int kRight = 79, kLeft = 80, kDown = 81, kUp = 82;
 inline constexpr int kKp4 = 92, kKp5 = 93, kKp6 = 94, kKp8 = 96;
@@ -107,7 +108,8 @@ inline const char* sdl_pad_button_name(std::uint32_t button) {
 inline bool is_reserved_sdl_scancode(int sc) {
     return sc <= 0 || sc >= sdl_scancode::kCount ||
            sc == sdl_scancode::kEscape || sc == sdl_scancode::kF1 ||
-           sc == sdl_scancode::kF2 || sc == sdl_scancode::kF11;
+           sc == sdl_scancode::kF2 || sc == sdl_scancode::kF11 ||
+           sc == sdl_scancode::kP || sc == sdl_scancode::k9;   // the menu and Service Credit
 }
 
 // Pure Steam Deck / SteamOS detection helper for unit tests and runtime.

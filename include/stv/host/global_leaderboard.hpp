@@ -270,7 +270,7 @@ inline std::string leaderboard_age_text(std::int64_t then, std::int64_t now) {
 
 // Preserve release identity when the service shares an allowlist token.
 // Append one board per new release. Never relabel an existing board.
-inline constexpr const char* kWideReleases[] = {"1.0.24", "1.0.25", "1.0.26", "1.0.27", "1.0.28", "1.0.29", "1.0.30", "1.0.31", "1.0.32", "1.0.33"}; // starting at wide24
+inline constexpr const char* kWideReleases[] = {"1.0.24", "1.0.25", "1.0.26", "1.0.27", "1.0.28", "1.0.29", "1.0.30", "1.0.31", "1.0.32", "1.0.33", "1.0.34"}; // starting at wide24
 static_assert(kWidescreenRuleset == 23 + std::size(kWideReleases) &&
               std::string_view(kWideReleases[std::size(kWideReleases)-1]) == kPlayerVersion,
               "Add the new player version and advance the Widescreen board together");
@@ -1114,6 +1114,10 @@ inline int draw_leaderboard_board(HDC dc, int cw, int ch, const ArcadeMenuFont* 
             // Nothing is known about this board yet: say so, not "no score here".
             text({x0 + m + 4 * u, tt, x1 - m, tb}, v.loading ? "TUNING IN ..." : "NO SIGNAL  -  SCORES YOU SET ARE KEPT AND SENT LATER",
                  false, dim, plate);
+        } else if (!v.have_me) {
+            // The rows arrived, this player's own rank did not (yet): do not claim there is none.
+            text({x0 + m + 4 * u, tt, x1 - m, tb}, v.offline ? "YOUR RANK IS NOT AVAILABLE RIGHT NOW" : "LOOKING FOR YOUR BEST ...",
+                 false, dim, plate);
         } else {
             text({x0 + m + 4 * u, tt, x1 - m, tb}, kLeaderboardBoardEntry[board], false, pale, plate);
         }
@@ -1159,11 +1163,10 @@ public:
         nav = {};
         nav.board = std::clamp(board, 0, kLeaderboardBoardCount - 1);
         nav.total = -1;
-        first_request_ = true;
         replay_wanted_ = false;
     }
     // Reopen where the viewer left (after a replay), refetching nothing that is still fresh.
-    void reopen() { open_ = true; first_request_ = true; replay_wanted_ = false; }
+    void reopen() { open_ = true; replay_wanted_ = false; }
     void close() { open_ = false; }
     bool input(LeaderboardInput in) {
         if (in == LeaderboardInput::Replay) { replay_wanted_ = true; return true; }
@@ -1171,7 +1174,6 @@ public:
         if (!nav.apply(in)) { open_ = false; return false; }
         if (nav.board != board || nav.period != period) {
             nav.total = -1;
-            first_request_ = true;
             replay_note.clear();
         }
         return true;
@@ -1228,10 +1230,8 @@ public:
             nav.clamp();
             return;
         }
-        if (first_request_ || force) {
-            client.request_rank(board, period, force);
-            first_request_ = false;
-        }
+        // The client throttles repeats, so a rank that failed to load is asked for again.
+        client.request_rank(board, period, force);
         rl::lb::MyRank me;
         const bool have_me = client.rank(board, period, me);
         nav.my_row = have_me && me.found ? me.rank - 1 : -1;
@@ -1329,7 +1329,6 @@ public:
 private:
     WideStandings wide_[3];
     bool open_ = false;
-    bool first_request_ = true;
     bool replay_wanted_ = false;
 };
 

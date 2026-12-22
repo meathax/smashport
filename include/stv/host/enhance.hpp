@@ -231,13 +231,20 @@ private:
     uint64_t roomStart_{},roomClockFrame_{};uint32_t roomClockRoom_{};bool roomClock_{};std::array<float,4> stepDistance_{};std::array<unsigned,2> nextFoot_{};
     bool primed_{};
     bool bossSmokeDeath_{};
+    // One record per live explosion: every pool object has its own, and the host's synthetic
+    // blasts (turrets, companions, players 3/4; ids 0xF4000000 up) share a second range.
+    static constexpr std::size_t kBlastKeys=gsp::object_slots+256;
+    static constexpr std::size_t blast_key(uint32_t slot){
+        const uint32_t k=(slot-gsp::object_pool_base)/gsp::object_stride;
+        return slot>=gsp::object_pool_base && k<gsp::object_slots ? k : gsp::object_slots+(slot&255);
+    }
     // Per-slot explosion light age (fire colour ramp); per instance, cleared by reset().
-    std::array<uint64_t,256> blastStart_{},blastSeen_{};
+    std::array<uint64_t,kBlastKeys> blastStart_{},blastSeen_{};
     // Per-slot blast style (0..5) picked at first sighting; tints its light.
-    std::array<uint8_t,256> blastStyle_{};
+    std::array<uint8_t,kBlastKeys> blastStyle_{};
     // Chained secondary detonations: next due frame and how many remain per slot.
-    std::array<uint64_t,256> blastNext_{};
-    std::array<uint8_t,256> blastLeft_{};
+    std::array<uint64_t,kBlastKeys> blastNext_{};
+    std::array<uint8_t,kBlastKeys> blastLeft_{};
     // Ground fires left by blasts, tracked so they can light the room while they burn.
     // Lifetimes match the GPU fire exactly (ground_fire_seconds).
     struct FireGroup{float x{},y{};uint64_t start{};float frames{};uint8_t style{};uint32_t room{};};

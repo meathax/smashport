@@ -1,2 +1,3 @@
-Canonical source: D:/Arcade/AI/recomp-leaderboard/client (shared by all recomps; server in ../worker).
+Canonical source: recomp-leaderboard/client (shared by all recomps; server in ../worker).
 Original work for this project; no third-party code. Keep this copy byte-identical with the canonical client.
+22 December 2026: src/rl_leaderboard.cpp is ahead of it (a "dup" reply keeps the replay queued); port that change back.

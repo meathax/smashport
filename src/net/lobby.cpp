@@ -793,7 +793,7 @@ bool LobbyUdp::poll(Lobby& lobby, std::uint64_t now, std::string& error) {
             if (got == 0) continue; // a zero-length datagram is malformed, not an end of stream
 #ifdef _WIN32
             const int code = WSAGetLastError();
-            if (code == WSAECONNRESET || code == WSAEMSGSIZE) continue;
+            if (code == WSAECONNRESET || code == WSAEMSGSIZE || code == WSAENETRESET || code == WSAEINTR) continue;
             if (code == WSAEWOULDBLOCK) break;
 #else
             if (errno == EINTR) continue;

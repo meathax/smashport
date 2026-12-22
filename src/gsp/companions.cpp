@@ -245,6 +245,7 @@ void play_cmp_sfx(Machine& m, u8 cmd, u32 min_gap = 10) {
     const u32 fn = u32(m.frame_number);
     if (fn >= m.companions.last_sfx_frame && fn - m.companions.last_sfx_frame < min_gap) return;
     m.companions.last_sfx_frame = fn;
+    m.on_sound_write(kSoundLatch, u16(0xfd00u | cmd));   // strobe low: the board latches on this edge
     m.on_sound_write(kSoundLatch, u16(0xff00u | cmd));
 }
 
@@ -1073,10 +1074,9 @@ void fire_companion_shot(Machine& m, CompanionState& st, int slot, CompanionActo
     }
     }
 
-    // Dynamic squad cadence scaling so 3-4 simultaneous companions stay fun & never starve the pool
-    static constexpr int kSquadScalePct[5] = {100, 100, 107, 116, 128};
+    // A bigger squad fires slower, so each companion helps less than the one before and the pool holds.
     // A trial steering a human seat must fire at the same cadence as a real pad.
-    const int scale = extra_player_slot_human(m, slot) ? 100 : kSquadScalePct[clampi(active_companions, 1, 4)];
+    const int scale = extra_player_slot_human(m, slot) ? 100 : int(kCompanionCooldownPct[clampi(active_companions, 1, 4)]);
     const int base_cd = std::max<int>(6, int(w.cooldown) * scale / 100);
     if (w.burst_count > 1 && a.burst_rem == 0) {
         a.burst_rem = u8(w.burst_count - 1);
@@ -3062,8 +3062,7 @@ void companions_tick(Machine& m) {
         int stagger = 0;
         const bool someone_in_game = player_in_game(m, 0, in) || player_in_game(m, 1, in);
         for (int i = 0; i < kCompanionSlots; ++i) {
-            const bool staged_player = extra_player_slot_human(m, i) ? someone_in_game : player_in_game(m, i, in);
-            if (!st.config[i].enabled || !staged_player) {
+            if (!st.config[i].enabled || !someone_in_game) {
                 const u16 keep_kills = st.actors[i].kills;
                 const u16 keep_deaths = st.actors[i].deaths;
                 st.actors[i] = {};

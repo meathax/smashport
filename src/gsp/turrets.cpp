@@ -49,6 +49,7 @@ inline void play_turret_sfx(Machine& m, u8 cmd, u32 min_gap = 4) {
     const u32 fn = u32(m.frame_number);
     if (fn >= m.turrets.last_sfx_frame && fn - m.turrets.last_sfx_frame < min_gap) return;
     m.turrets.last_sfx_frame = fn;
+    m.on_sound_write(kSoundLatch, u16(0xfd00u | cmd));   // strobe low: the board latches on this edge
     m.on_sound_write(kSoundLatch, u16(0xff00u | cmd));
 }
 
@@ -825,13 +826,8 @@ void draw_beam_line(Machine& m, int x0, int y0, int x1, int y1, u16 glow_pen, u1
     }
 }
 
-u16 turret_max_ammo(u8 tier, u16 every) {
-    const u32 cad = std::max<u32>(4u, every ? every : 14u);
-    if (tier >= 4) return u16(clampi(int(3400u / cad), 260, 560));
-    if (tier == 3) return u16(clampi(int(2800u / cad), 120, 460));
-    if (tier == 2) return u16(clampi(int(2400u / cad), 100, 260));
-    return u16(clampi(int(2000u / cad), 90, 220));
-}
+// The recipe's `time` is how long a turret fires in all: its charges are that time in shots, and only a shot spends one.
+u16 turret_max_ammo(u16 time, u16 every) { return u16(clampi(int(time) / std::max(4, every ? int(every) : 14), 20, 560)); }
 
 bool turret_palettes_need_install(const Machine& m) {
     if (!m.enhanced || m.pens.size() < 4096) return false;
@@ -873,7 +869,7 @@ void turrets_deploy(Machine& m, int player, u16 variant_id, s32 world_x, s32 wor
 
     int slot = -1;
     u32 lowest_pct = 0xffffffffu;
-    // HARD holds 6 live turrets, the other difficulties all 8: the weakest one is replaced.
+    // At the live cap the turret with the fewest charges left is replaced.
     const int live_cap = std::clamp<int>(difficulty_tuning(m.difficulty).turrets, 1, TurretState::kMaxTurrets);
     for (int i = 0; i < live_cap; ++i) {
         if (!st.turrets[i].active) { slot = i; break; }
@@ -888,9 +884,9 @@ void turrets_deploy(Machine& m, int player, u16 variant_id, s32 world_x, s32 wor
     const u8 type = u8(variant_id - kFirstTurretVariant);
     const VariantRecipe& r = variant_recipe(Variant(variant_id));
     const u8 tier = r.tier ? r.tier : 1;
-    const u16 base_life = r.time ? r.time : 1320;
+    const u16 base_life = r.time ? r.time : 1200;
     const u16 life = u16(std::max<u32>(u32(base_life) * 2u, 3600u));
-    const u16 max_ammo = turret_max_ammo(tier, r.every);
+    const u16 max_ammo = turret_max_ammo(base_life, r.every);
     const auto& vis = turret_pack::kTurretVisual[type];
 
     auto& t = st.turrets[slot];

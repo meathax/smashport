@@ -17,7 +17,7 @@ inline constexpr std::uint8_t kWidescreenVariantMode = 1;
 enum class VariantMode : std::uint8_t { Off = 0, Rare = 1, Frequent = 2 };
 
 // Stable ids: persisted in snapshots/replays, never renumber. Ids 1..20 are the
-// original hand-coded variants; 21..300 run on the recipe engine (variants.cpp).
+// original hand-coded variants; 21..325 run on the recipe engine (variants.cpp).
 enum class Variant : std::uint16_t {
     None = 0,
     // Default gun (rolled from the helper pickup)
@@ -66,10 +66,20 @@ struct VariantBurst {
     std::uint8_t cash;               // 1 = always, n = one in n chance of a retail cash drop
     std::uint8_t stun, shake;        // freeze every enemy (frames), SHAKER ticks
 };
+// Degrees between the aim and shard i of an aimed burst (the game's and the Compendium's). Without a cone of
+// its own a burst fans its shards out: stacked on one line they looked and hit like one.
+inline constexpr int kShardFan = 12;   // degrees between two shards
+constexpr int shard_angle(const VariantBurst& b, int i) {
+    const auto fan = [&](int n, int j) {
+        const int cone = b.cone ? b.cone : kShardFan * (n - 1);
+        return n > 1 ? -cone / 2 + cone * j / (n - 1) : 0;
+    };
+    return b.dir == 3 ? ((i & 1) ? -90 : 90) + fan((b.frags + 1) / 2, i / 2) : fan(b.frags, i);   // 3: both sides in turn
+}
 
 struct VariantRecipe {
     std::uint8_t family, tier;       // VariantFamily; 1 Normal 2 Strong 3 Powerful 4 Ultra
-    std::uint8_t pct;                // ammo (weapons) or duration (shield, boots) percent; 0 = retail
+    std::uint8_t pct;                // ammo (weapons), duration (shield, boots) or wear (saws) percent; 0 = retail
     std::uint16_t time;              // frames: rifle mods, companions, extra-man perks, smart-bomb events
     // projectiles
     std::uint8_t extra, fan, pattern, speed;   // extra shots per trigger; spacing deg (lobber: px); pattern; speed % (0 = 100)

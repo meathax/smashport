@@ -44,6 +44,9 @@ public:
     SdlPads& operator=(const SdlPads&) = delete;
     bool ready() const { return ready_; }
 
+    // The caller's own event loop saw a controller arrive.
+    void rescan() { enumerated_once_ = false; }
+
     void refresh() {
         if (!ready_) return;
         SDL_PumpEvents();
@@ -51,7 +54,9 @@ public:
         SDL_UpdateGamepads();
         bool need_enum = !enumerated_once_;
         SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
+        // Only controller events: on Linux this queue also carries the window's keys and close request.
+        while (SDL_PeepEvents(&ev, 1, SDL_GETEVENT, SDL_EVENT_JOYSTICK_AXIS_MOTION,
+                              SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED) > 0) {
             if (ev.type == SDL_EVENT_JOYSTICK_ADDED || ev.type == SDL_EVENT_GAMEPAD_ADDED)
                 need_enum = true;
         }

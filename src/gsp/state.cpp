@@ -118,7 +118,19 @@ bool companions_in_snapshot(const CompanionState& c) {
     if (!legacy_companions_empty(c)) return true;
     for (int i = kMaxCompanions; i < kCompanionSlots; ++i)
         if (c.config[i].enabled || c.actors[i].state != u8(CompanionPhase::Inactive)) return true;
-    return false;
+    // The scalars outlive the bodies: the game after a player 3/4 game starts from this RNG
+    // and room tracking. A game nobody joined never moves them, so its snapshots stay the same.
+    const CompanionState fresh{};
+    return c.active_circuit != fresh.active_circuit || c.active_wave != fresh.active_wave ||
+           c.last_gamestate != fresh.last_gamestate || c.door_open_ticks != fresh.door_open_ticks ||
+           c.prev_world_x != fresh.prev_world_x || c.prev_world_y != fresh.prev_world_y ||
+           c.room1_entered != fresh.room1_entered || c.had_prev_room != fresh.had_prev_room ||
+           c.trans_door != fresh.trans_door || c.room_flags != fresh.room_flags || c.rng_state != fresh.rng_state;
+}
+// The turret RNG runs on after the last turret is gone; without it a restored game aims and
+// scatters the next turret differently from the one that was saved.
+bool turrets_in_snapshot(const TurretState& t) {
+    return !t.empty() || t.rng_state != TurretState{}.rng_state;
 }
 // XPL1 as written: the live players 3/4 plus their bodies.
 ExtraPlayerState xplayers_out(const Machine& m) {
@@ -140,6 +152,13 @@ void restore_xplayer_bodies(CompanionState& c, ExtraPlayerState& x) {
     }
 }
 
+// Every index a snapshot carries into the variant runtime (a damaged file or a peer's bytes).
+bool valid_variants(const VariantState& v) {
+    if (v.version != VariantState::kVersion || v.spawn_count > v.spawn.size()) return false;
+    for (const u8 owner : v.proc_owner) if (owner > 2) return false;
+    for (u16 i = 0; i < v.spawn_count; ++i) if (v.spawn[i].owner > 2) return false;
+    return true;
+}
 bool valid_turrets(const TurretState& ts) {
     for (const auto& t : ts.turrets) {
         if (t.active && (t.type >= kTurretTypeCount || t.owner >= 2)) return false;
@@ -277,7 +296,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         sz.pod(aim_inputs); sz.pod(shot_aim); sz.pod(shot_muzzles); sz.pod(move_inputs);
         if (variant_mode || !variant_state_empty()) { sz.raw(kVariantTag, sizeof kVariantTag); sz.pod(variants); }
         if (!skill.empty()) { sz.raw(kSkillTag, sizeof kSkillTag); sz.pod(skill); }
-        if (!turrets.empty()) { sz.raw(kTurretTag, sizeof kTurretTag); sz.pod(turrets); }
+        if (turrets_in_snapshot(turrets)) { sz.raw(kTurretTag, sizeof kTurretTag); sz.pod(turrets); }
         if (keep_companions) { sz.raw(kCompanionTag, sizeof kCompanionTag); sz.pod(cmp1); }
         if (!combat_wave.empty()) { sz.raw(kCombatWaveTag, sizeof kCombatWaveTag); sz.pod(combat_wave); }
         if (difficulty) { sz.raw(kDifficultyTag, sizeof kDifficultyTag); sz.pod(difficulty); }
@@ -295,7 +314,7 @@ void Machine::save_state(std::vector<u8>& out, u32 pc, bool with_prog) const {
         // Variants off and never used: the snapshot keeps its previous layout.
         if (variant_mode || !variant_state_empty()) { o.raw(kVariantTag, sizeof kVariantTag); o.pod(variants); }
         if (!skill.empty()) { o.raw(kSkillTag, sizeof kSkillTag); o.pod(skill); }
-        if (!turrets.empty()) { o.raw(kTurretTag, sizeof kTurretTag); o.pod(turrets); }
+        if (turrets_in_snapshot(turrets)) { o.raw(kTurretTag, sizeof kTurretTag); o.pod(turrets); }
         if (keep_companions) { o.raw(kCompanionTag, sizeof kCompanionTag); o.pod(cmp1); }
         if (!combat_wave.empty()) { o.raw(kCombatWaveTag, sizeof kCombatWaveTag); o.pod(combat_wave); }
         if (difficulty) { o.raw(kDifficultyTag, sizeof kDifficultyTag); o.pod(difficulty); }
@@ -354,12 +373,9 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
             if (chk.ok && in.size() - chk.at >= sizeof kVariantTag + sizeof(VariantState) &&
                 std::memcmp(in.data() + chk.at, kVariantTag, sizeof kVariantTag) == 0) {
                 chk.at += sizeof kVariantTag;
-                u32 ver = 0;
-                static_assert(offsetof(VariantState, version) == 0);
-                if (sizeof(ver) > in.size() - chk.at) return false;
-                std::memcpy(&ver, in.data() + chk.at, sizeof(ver));
-                if (ver != VariantState::kVersion) return false;
-                chk.skip(sizeof(VariantState));
+                VariantState vs{};
+                chk.pod(vs);
+                if (!chk.ok || !valid_variants(vs)) return false;
             }
             if (chk.ok && in.size() - chk.at >= sizeof kSkillTag + sizeof(skill) &&
                 std::memcmp(in.data() + chk.at, kSkillTag, sizeof kSkillTag) == 0) {
@@ -506,7 +522,7 @@ bool Machine::load_state(const std::vector<u8>& in, u32& pc) {
                 std::memcmp(in.data() + i.at, kVariantTag, sizeof kVariantTag) == 0) {
                 i.at += sizeof kVariantTag;
                 i.pod(staged.variants);
-                if (i.ok && staged.variants.version != VariantState::kVersion) return false;
+                if (i.ok && !valid_variants(staged.variants)) return false;
             }
             if (i.ok && in.size() - i.at >= sizeof kSkillTag + sizeof staged.skill &&
                 std::memcmp(in.data() + i.at, kSkillTag, sizeof kSkillTag) == 0) {

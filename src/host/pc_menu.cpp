@@ -144,8 +144,8 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::Vsync, "VSync", Kind::Adjustment);
         add(Item::ShowFps, "Show FPS", Kind::Adjustment);
         offline(Item::RunAhead, "Run-ahead", Kind::Adjustment);
-        add(Item::Glow, "Bloom / light spill", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
-        add(Item::Sharpen, "Adaptive sharpening", Kind::Adjustment, context.gpu_effects, "Choose a GPU picture mode");
+        add(Item::Glow, "Bloom / light spill", Kind::Adjustment, context.gpu_effects, "Needs ULTRA+ graphics and a GPU picture mode");
+        add(Item::Sharpen, "Adaptive sharpening", Kind::Adjustment, context.gpu_effects, "Needs ULTRA+ graphics and a GPU picture mode");
         add(Item::MenuBackground, "Main menu background", Kind::Adjustment);
 
         break;

@@ -119,6 +119,11 @@ public:
     // once per kSyncSpacing ticks) so both clocks meet in the middle and
     // rollbacks stay as short as the link allows.
     static constexpr int kSyncLead = 2, kSyncSpacing = 6;
+    // Live host: a guest's missing controls become neutral this many frames behind the host
+    // clock. Raised from the minimum for a guest whose link is measurably slower. The maximum
+    // stays well under kWindow, where the guests themselves stall.
+    static constexpr u32 kSealMin = 8, kSealMax = 14;
+    static constexpr u32 kRepairIdle = 550, kRepairLimit = 2475;   // host pumps: 10 s and 45 s
     int frame_advantage() const;            // (local lead - peer lead) / 2, in frames
 
     RollbackSession(FrameRunner& runner, Transport& link, int local_player);
@@ -159,6 +164,7 @@ public:
     int peer_player(int i) const { return peers_[std::size_t(i)].player; }
     u64 peer_last_receive(int i) const { return peers_[std::size_t(i)].last_rx; }
     u32 peer_confirmed(int i) const { return peers_[std::size_t(i)].ack; }   // as the peer last reported
+    bool repair_stalled(int i) const;                    // live host: guest i holds up a resync
     u64 pumps() const { return pumps_; }
     const Stats& stats() const { return stats_; }
     // called once per frame as it becomes confirmed (frame index, RAM hash after it)
@@ -198,6 +204,10 @@ private:
         bool holding = false, lead_known = false;
         int lead = 0;
         double smoothed_gap = 0;
+        u32 grace = kSealMin;              // live host: seal_late() limit for this guest
+        u64 grace_since = 0;
+        u32 repaired = 0;                  // host: most snapshot bytes reported held in this epoch
+        u64 progress = 0;
         u32 frame = 0, epoch = 0, rx_epoch = 0, rx_have = 0;
         std::array<u8, kAckBytes> chunks{};
         std::vector<u64> retry_at;         // host resync: per-chunk retry tick
@@ -209,6 +219,8 @@ private:
     bool remote_unknown(u32 f) const;
     void predict(u32 f);
     void seal_missing(u32 end, int only = 0);
+    void seal_late();
+    void begin_repair();
     void compose_live(u32 f, const PlayerInput* in, PlayerInput& p1, PlayerInput& p2) const;
     void grow(std::size_t n);
     void learn(int player, u32 g, PlayerInput v, u32& redo);
@@ -249,6 +261,7 @@ private:
     bool tx_pending_ = false, tx_active_ = false;   // host: resync wanted / snapshot being sent
     u32 epoch_ = 0;                          // host: current epoch; guest: last epoch loaded
     u32 tx_base_ = kNone;
+    u64 repair_since_ = 0;
     std::vector<u8> tx_blob_;
     u32 rx_epoch_ = 0, rx_base_ = kNone, rx_have_ = 0;
     std::vector<u8> rx_blob_;

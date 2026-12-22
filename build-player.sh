@@ -39,7 +39,7 @@ profile = {
     "inputs": original["inputs"],
     "start": {
         "program": ["SmashTV.app/Contents/MacOS/SmashTV"] if sys.platform == "darwin" else ["SmashTV"],
-        "args": ["--rom={input:rom}", "--data={data}"],
+        "args": ["--rom={input:game}", "--data={data}"],
     },
     "settings": [setting for setting in original["settings"] if setting["id"] == "profile"],
     "saves": ["{data}/cmos-l8.bin", "{data}/cmos-l8-16x9.bin"],

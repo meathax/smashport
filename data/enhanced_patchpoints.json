@@ -51,6 +51,8 @@
     {"name": "arena_pickup_window", "pc": "0xffed6b30", "instruction": "MOVI {W1},A0", "reference_imm": "0x000000ba", "enhanced_imm": "0x000000de"},
     {"name": "pickup_empty_roll_wait", "pc": "0xffed63a0", "instruction": "MOVI {W1},A0", "reference_imm": "0x000000f0", "enhanced_imm": "0x000000eb"},
     {"name": "pickup_next_wait", "pc": "0xffed6fc0", "instruction": "MOVI {W1},A0", "reference_imm": "0x0000008c", "enhanced_imm": "0x00000091"},
+    {"name": "pickup_right_bound", "pc": "0xffed6120", "instruction": "MOVI {W1},B1", "reference_imm": "0x00000154", "enhanced_imm": "0x000001e1"},
+    {"name": "cash_pile_right_bound", "pc": "0xffed8690", "instruction": "MOVI {W1},B1", "reference_imm": "0x00000104", "enhanced_imm": "0x00000191"},
     {
       "name": "player_rescue_left_bound",
       "pc": "0xffe7bec0",
@@ -313,7 +315,7 @@
       "src": "MUTOID.ASM:329",
       "role": "Mutoid right wall test (16.16 X)",
       "reference_imm": "0x00f50000",
-      "enhanced_imm": "0x013d0000"
+      "enhanced_imm": "0x01820000"
     },
     {
       "name": "x_mutoid_599",
@@ -327,7 +329,7 @@
       "src": "MUTOID.ASM:602",
       "role": "Mutoid CKBNDX right (16.16 X)",
       "reference_imm": "0x00eb0000",
-      "enhanced_imm": "0x01330000"
+      "enhanced_imm": "0x01780000"
     },
     {
       "name": "x_mutoid_2484",
@@ -341,7 +343,7 @@
       "src": "MUTOID.ASM:2488",
       "role": "Mutoid CKR right (16.16 X)",
       "reference_imm": "0x00d70000",
-      "enhanced_imm": "0x011f0000"
+      "enhanced_imm": "0x01640000"
     },
     {
       "name": "x_mutoid_225",

@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 KIT = Path(__file__).resolve().parent
 APP_ROOT = KIT.parent
@@ -446,13 +448,17 @@ def build_into_state(rom, state, logs_dir, kit_identity):
             shutil.rmtree(target / "generated", ignore_errors=True)
             shutil.rmtree(target / "obj", ignore_errors=True)
             runtime = {p.name: digest(p) for p in target.glob("*.so*")}
-            record = dict(kit=kit_identity, generation=generation, exe=digest(exe), rom=digest(cached_rom), source=digest(rom),
+            record = dict(kit=kit_identity, generation=generation, exe=digest(exe), rom=digest(cached_rom),
+                          source=digest(rom) if rom.is_file() else None,
                           runtime=runtime)
             (temp / "player.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
             target.rename(state / generation)
             os.replace(temp / "player.json", marker)
     for child in state.iterdir():
-        if child.is_dir() and is_uuid(child.name) and child.name != generation:
+        # Older players, and the work folders of setups that were killed (a day old: none still runs).
+        if child.is_dir() and ((is_uuid(child.name) and child.name != generation) or
+                               (re.fullmatch("tmp[a-z0-9_]{8}", child.name) and
+                                time.time() - child.stat().st_mtime > 86400)):
             shutil.rmtree(child, ignore_errors=True)
     print("progress 1.00 Ready", flush=True)
     return state / generation / "SmashTV", state / generation / "selected-l8.zip"
@@ -467,6 +473,8 @@ def main():
     parser.add_argument("--data", type=Path)
     args, passthrough = parser.parse_known_args()
 
+    if args.rom:
+        args.rom = args.rom.expanduser()
     data_dir = args.data.expanduser().resolve() if args.data else default_data_dir(args.portable).resolve()
     state = data_dir / "native-player"
     logs_dir = data_dir / "logs"
@@ -480,14 +488,17 @@ def main():
         reuse = digest(args.rom) in (installed.get("source"), installed["rom"])
 
     if args.prepare:
-        if not args.rom or not args.data:
+        # prepare.keeps_copy: the launcher reruns this step without the ROM once
+        # the player keeps its own copy. Rebuild from that one.
+        selected_rom = args.rom or (rom if args.data and status in ("ok", "stale", "corrupt") else None)
+        if not selected_rom or not args.data:
             print("Usage: SmashTV --prepare --rom=<retail L8 ZIP> --data=<dir>", file=sys.stderr)
             return 64
-        if reuse:
+        if reuse or (not args.rom and status == "ok"):
             print("progress 1.00 Ready (existing player verified)", flush=True)
             return 0
         try:
-            build_into_state(args.rom, state, logs_dir, kit_identity)
+            build_into_state(selected_rom, state, logs_dir, kit_identity)
         except Exception as error:
             print(f"Setup failed: {error}", file=sys.stderr)
             print(f"See {logs_dir / 'setup.log'} for details.", file=sys.stderr)

@@ -12,6 +12,8 @@ import zipfile
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+# What zipfile raises for a damaged, password-protected or unsupported archive.
+UNREADABLE_ZIP = (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error)
 PROFILE = ROOT / "docs/reference-rom-profile.json"
 LOCATIONS = ROOT / "tools/player/l8_locations.json"
 sys.path.insert(0, str(ROOT / "tools/gsp2cpp"))
@@ -62,7 +64,7 @@ def read_chips(selected):
                 try:
                     with zipfile.ZipFile(io.BytesIO(archive.read(item))) as inner:
                         clone |= collect_zip(inner, depth + 1)
-                except zipfile.BadZipFile:
+                except UNREADABLE_ZIP:
                     pass
         return clone
 
@@ -76,7 +78,7 @@ def read_chips(selected):
                 if child.suffix.lower() == ".zip":
                     try:
                         clone |= collect(child)
-                    except (zipfile.BadZipFile, ValueError, OSError):
+                    except (*UNREADABLE_ZIP, ValueError, OSError):
                         pass
                 elif child.stat().st_size in sizes:
                     offer(child.read_bytes())
@@ -93,7 +95,7 @@ def read_chips(selected):
             if sibling != selected and "smash" in sibling.name.lower():
                 try:
                     collect(sibling)
-                except (zipfile.BadZipFile, ValueError, OSError):
+                except (*UNREADABLE_ZIP, ValueError, OSError):
                     pass
             if len(found) == len(profile):
                 break
@@ -160,14 +162,15 @@ def prepare(selected, cache, generated):
                                sorted(set(unresolved_transfers(decoded)))],
             "conflicts": [],
         }), encoding="utf-8")
-        subprocess.run([sys.executable, ROOT / "tools/gsp2cpp/emit.py", "--rom", cache,
+        # UTF-8 output: a folder name outside the PC's own code page must not stop the setup.
+        subprocess.run([sys.executable, "-X", "utf8", ROOT / "tools/gsp2cpp/emit.py", "--rom", cache,
                         "--codemap", codemap, "--out", output / "l8"], check=True)
         (output / "l8_codemap.json").write_text(codemap.read_text(encoding="utf-8"),
                                                 encoding="utf-8")
         index = (output / "l8/l8_translation_index.csv").read_text().splitlines()[1:]
         if len(index) != len(locations) or any(not row.endswith(",translated") for row in index):
             raise ValueError("Incomplete main program translation")
-        subprocess.run([sys.executable, ROOT / "tools/m6809_aot/emit6809.py", cache,
+        subprocess.run([sys.executable, "-X", "utf8", ROOT / "tools/m6809_aot/emit6809.py", cache,
                         "--out", output / "snd"], check=True)
         (output / "outputs.json").write_text(json.dumps(output_hashes(output)), encoding="utf-8")
         try:
@@ -191,5 +194,5 @@ if __name__ == "__main__":
     try:
         path = prepare(args.rom.resolve(), args.cache.resolve(), args.generated.resolve())
         args.result.write_text(str(path), encoding="utf-8")
-    except (OSError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, *UNREADABLE_ZIP, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

@@ -58,6 +58,7 @@ struct EpicRooms::Impl {
     bool active{}, host{}, pending{}, failed{}, authenticating{};
     bool gameplay_pending{};
     std::string name, lobby_id, message;
+    uint64_t login_retry{};   // a token refresh that failed on a network hiccup
     uint64_t now{}, next_search{}, next_probe{}, next_id{1}, retry_at{}, backoff{5000};
     std::map<uint32_t, Route> routes;
     // Census (main menu) and the host's published seat state.
@@ -120,7 +121,7 @@ struct EpicRooms::Impl {
         });
     }
     void login() {
-        authenticating = true;
+        authenticating = true; login_retry = 0;
         EOS_Connect_Credentials creds{EOS_CONNECT_CREDENTIALS_API_LATEST,nullptr,EOS_EExternalCredentialType::EOS_ECT_DEVICEID_ACCESS_TOKEN};
         EOS_Connect_UserLoginInfo info{EOS_CONNECT_USERLOGININFO_API_LATEST,name.c_str()};
         EOS_Connect_LoginOptions o{EOS_CONNECT_LOGIN_API_LATEST,&creds,&info};
@@ -135,6 +136,10 @@ struct EpicRooms::Impl {
                     if (success(u->ResultCode)) owner.signed_in(u->LocalUserId);
                     else owner.error("Create player",u->ResultCode);
                 });
+            } else if (s.local && transient(d->ResultCode)) {
+                // Epic asks for a new token about a minute before the old one ends. The room
+                // still works until then: keep it running and ask again.
+                s.authenticating = false; s.login_retry = s.now + 5000;
             } else { s.authenticating = false; s.local = nullptr; s.error("EOS login",d->ResultCode); }
         });
     }
@@ -218,6 +223,9 @@ struct EpicRooms::Impl {
                 auto& s = *static_cast<Impl*>(d->ClientData); s.pending = false;
                 if (success(d->ResultCode)) s.published_seats = s.pending_seats;
                 else if (transient(d->ResultCode)) s.retry_at = s.now + 5000;
+                else if (d->ResultCode == EOS_EResult::EOS_NotFound) {   // Epic closed the listing: publish a new one
+                    s.lobby_id.clear(); s.published_seats = -1; s.retry_at = s.now + 5000;
+                }
                 else s.published_seats = s.pending_seats;   // the listing still works; never spam a rejected update
             });
         } else published_seats = seats;
@@ -376,6 +384,7 @@ struct EpicRooms::Impl {
             it->second.seen = now;
             room.receive({it->first,1},packet,browsing && it->second.listed,now);
         });
+        receive_gameplay();   // with no link polling, unread game packets would fill the SDK's shared queue
         room.tick(now);
         for (auto& packet : room.take_outgoing()) {
             auto it = routes.find(packet.to.ip);
@@ -459,7 +468,9 @@ void EpicRooms::close() {
 void EpicRooms::tick(Lobby* room,uint64_t now) {
     auto& s=*impl_;
     if (!s.platform) return;
-    s.now=now; EOS_Platform_Tick(s.platform); s.update_directory(room); s.publish_seats(room);
+    s.now=now; EOS_Platform_Tick(s.platform);
+    if (s.login_retry && now >= s.login_retry && !s.authenticating) s.login();
+    s.update_directory(room); s.publish_seats(room);
     s.census_tick();
     if (s.active && room && s.local && !s.failed) s.pump(*room);
 }

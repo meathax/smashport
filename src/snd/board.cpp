@@ -402,6 +402,8 @@ bool Board::load_state(const uint8_t*& p, const uint8_t* end) {
     uint8_t bk; uint32_t bb; int pi; Pia6821 pa; uint8_t d; bool h, vp, st, ab; Hc55516 cv; uint64_t ys;
     i.pod(bk); i.pod(bb); i.pod(pi); i.pod(pa); i.pod(d); i.pod(h); i.pod(vp); i.pod(st); i.pod(ab); i.pod(cv); i.pod(ys);
     std::vector<Event> events; i.vec(events, 4096);
+    for (const Event& e : events)   // indexes and jump targets in a damaged or foreign snapshot
+        if (unsigned(e.kind) > unsigned(kYmTimer) || (e.kind == kYmTimer && (e.arg0 < 0 || e.arg0 > 1))) return false;
     uint64_t sq; bool ic; Atto cb; bool rh; uint8_t yr; Atto busy; uint8_t faulted;
     i.pod(sq); i.pod(ic); i.pod(cb); i.pod(rh); i.pod(yr); i.pod(busy); i.pod(faulted);
     std::vector<uint8_t> registers; i.vec(registers, 1u << 20);

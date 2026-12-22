@@ -33,6 +33,7 @@ void AudioOut::close() {
     fade_in_remaining_ = fade_in_total_ = 0;
     underrun_latched_ = false;
     buffer_frames_ = priming_target_frames_ = servo_target_frames_ = 0;
+    endpoint_id_.clear();
     last_pad_ = UINT32_MAX;
     started_ = false;
     if (com_owned_) { CoUninitialize(); com_owned_ = false; }
@@ -71,7 +72,14 @@ bool AudioOut::service(uint64_t now_ms) {
     // An out-of-order caller timestamp must not wrap elapsed time or turn an
     // unavailable endpoint into a busy retry loop.
     now_ms = last_service_ms_ = std::max(now_ms, last_service_ms_);
-    if (!recovery_pending_) return ok();
+    if (!recovery_pending_) {
+        if (!ok() || endpoint_id_.empty() || now_ms - endpoint_checked_ms_ < kEndpointCheckMs) return ok();
+        endpoint_checked_ms_ = now_ms;
+        if (!default_endpoint_moved()) return true;
+        // The old device still works, so nothing fails by itself: reopen on the new default.
+        dropped_source_samples_ += pending_.queued();
+        return open_stream(true);   // a failure has scheduled the ordinary recovery
+    }
     if (!unavailable_observed_) {
         unavailable_observed_ = true;
         unavailable_since_ms_ = now_ms;
@@ -85,6 +93,26 @@ bool AudioOut::service(uint64_t now_ms) {
     unavailable_total_ms_ += now_ms - unavailable_since_ms_;
     unavailable_observed_ = false;
     return true;
+}
+
+namespace {
+std::wstring endpoint_id(IMMDevice* device) {
+    LPWSTR id = nullptr;
+    if (FAILED(device->GetId(&id)) || !id) return {};
+    std::wstring text(id);
+    CoTaskMemFree(id);
+    return text;
+}
+} // namespace
+
+bool AudioOut::default_endpoint_moved() {
+    if (!enumerator_) return false;
+    IMMDevice* now = nullptr;
+    if (FAILED(static_cast<IMMDeviceEnumerator*>(enumerator_)->GetDefaultAudioEndpoint(eRender, eConsole, &now)) || !now)
+        return false;   // no default at the moment: the open stream reports its own loss
+    const std::wstring id = endpoint_id(now);
+    now->Release();
+    return !id.empty() && id != endpoint_id_;
 }
 
 bool AudioOut::open() {
@@ -123,6 +151,8 @@ bool AudioOut::open_stream(bool preserve_rate) {
     hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &dev);
     if (FAILED(hr)) return fail("GetDefaultAudioEndpoint", hr);
     device_ = dev;
+    endpoint_id_ = endpoint_id(dev);
+    endpoint_checked_ms_ = last_service_ms_;
     IAudioClient* ac = nullptr;
     hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&ac));
     if (FAILED(hr)) return fail("Activate", hr);

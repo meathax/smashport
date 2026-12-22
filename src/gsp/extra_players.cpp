@@ -118,7 +118,10 @@ void message(ExtraPlayer& x, ExtraMessage msg, u32 value = 0) {
 
 // The sound code of a retail ONESND table ({priority, time, code}), straight to the latch.
 void play(Machine& m, u32 table) {
-    if (m.on_sound_write) m.on_sound_write(kSoundLatch, u16(0xff00u | (rw16(m, table + 32u) & 0xffu)));
+    if (!m.on_sound_write) return;
+    const u16 code = u16(rw16(m, table + 32u) & 0xffu);
+    m.on_sound_write(kSoundLatch, u16(0xfd00u | code));   // strobe low: the board latches on this edge
+    m.on_sound_write(kSoundLatch, u16(0xff00u | code));
 }
 
 void join(Machine& m, int k, int character, int style) {

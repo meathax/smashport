@@ -63,13 +63,13 @@ struct VariantPlayer {
     std::uint8_t damage_count{};  // deterministic reduced-damage cadence against bosses
     std::uint8_t gold_drops{};
     std::uint8_t gold_max{};      // cash drops allowed from the current gold bomb
-    std::uint8_t double_tap_circuit{}; // circuit+1 of the last DoubleTap re-detonation
+    std::uint8_t pad0a{};         // pad0a, pad1, pad2: DoubleTap's own state until ruleset 34 (the layout is serialized)
     std::uint8_t bomb_left{};     // recipe smart-bomb repeats still to fire
     std::uint8_t pump{};          // frames before a pump-action recipe (cool) may fire again
     std::uint8_t pad0b{};
     std::uint16_t gun_timer{};
     std::uint16_t clone_timer{};
-    std::uint16_t double_tap_timer{};
+    std::uint16_t pad1{};
     std::uint16_t gold_timer{};
     std::uint16_t ring_timer{};
     std::uint16_t trail_timer{};
@@ -78,7 +78,7 @@ struct VariantPlayer {
     std::uint16_t extra_frame{};  // low 16 bits of frame_number of the last recipe extra-shot volley
     std::uint16_t stun_cool{};    // frames before this player's hits may start another enemy freeze
     std::uint16_t shake_cool{};   // frames before this player's hits may queue another screen shake
-    std::uint32_t double_tap_obj{};
+    std::uint32_t pad2{};
     std::array<VariantAura, std::size_t(AuraSlot::Count)> aura{};
 };
 static_assert(sizeof(VariantPlayer) == 156);

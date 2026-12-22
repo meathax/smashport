@@ -63,7 +63,10 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // Ruleset 32 (18 December 2026): the TANK.ASM:1563 CBALL hook reads TDIR as the unaligned
 // field it is, so the Ruleset 22 tank-shot fix now applies (it was effectively inactive).
 // Ruleset 33 (21 December 2026): labels the 1.0.33 board with identical offline replay rules to 32.
-inline constexpr std::uint8_t kWidescreenRuleset = 33;
+// Ruleset 34 (22 December 2026): measured balance of the whole game - enemy counts and floor limits by difficulty,
+// circuit and team, the tank and Shrapnel limits at their real addresses, every weapon variant, turret and companion
+// gun levelled, boss endurance, pickups over the whole 16:9 floor (docs/WIDESCREEN_BALANCE.md).
+inline constexpr std::uint8_t kWidescreenRuleset = 34;
 
 class ReplayProof {
 public:

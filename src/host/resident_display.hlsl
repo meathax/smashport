@@ -616,10 +616,10 @@ float4 ps(V v):SV_Target{
  [branch]if(mode>=4&&mode<=7){
   [branch]if(sharpen>0){
    float3 neighbors=useHdr
-    ?(linearToSrgb(pbrNeutralTonemap(max(sampleHdrLayer(hdrImage,sampleUv+float2(1/sw,0)),0)))+
-      linearToSrgb(pbrNeutralTonemap(max(sampleHdrLayer(hdrImage,sampleUv-float2(1/sw,0)),0)))+
-      linearToSrgb(pbrNeutralTonemap(max(sampleHdrLayer(hdrImage,sampleUv+float2(0,1/sh)),0)))+
-      linearToSrgb(pbrNeutralTonemap(max(sampleHdrLayer(hdrImage,sampleUv-float2(0,1/sh)),0))))*.25
+    ?(linearToSrgb(pbrNeutralTonemap(max(sampleHdrMovingOnly(sampleUv+float2(1/sw,0)),0)))+
+      linearToSrgb(pbrNeutralTonemap(max(sampleHdrMovingOnly(sampleUv-float2(1/sw,0)),0)))+
+      linearToSrgb(pbrNeutralTonemap(max(sampleHdrMovingOnly(sampleUv+float2(0,1/sh)),0)))+
+      linearToSrgb(pbrNeutralTonemap(max(sampleHdrMovingOnly(sampleUv-float2(0,1/sh)),0))))*.25
     :(sampleImageOnly(sampleUv+float2(1/sw,0))+sampleImageOnly(sampleUv-float2(1/sw,0))+
       sampleImageOnly(sampleUv+float2(0,1/sh))+sampleImageOnly(sampleUv-float2(0,1/sh)))*.25;
    rgb=saturate(rgb+(rgb-neighbors)*sharpen*.2);

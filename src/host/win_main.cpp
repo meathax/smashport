@@ -141,6 +141,7 @@ struct BackgroundIo {
     std::thread worker;
     bool stopping = false;
     bool busy = false;
+    std::atomic<bool> cmos_failed{false};   // a queued CMOS image did not reach the disk
     std::wstring created_log_dir;
 
     ~BackgroundIo() { stop(); }
@@ -224,8 +225,9 @@ struct BackgroundIo {
                 if (_wfopen_s(&f, tmp.c_str(), L"wb") == 0 && f) {
                     bool ok = std::fwrite(task.bytes.data(), 1, task.bytes.size(), f) == task.bytes.size();
                     ok = std::fclose(f) == 0 && ok;
-                    if (ok) MoveFileExW(tmp.c_str(), task.path.c_str(), MOVEFILE_REPLACE_EXISTING);
-                }
+                    if (ok) ok = MoveFileExW(tmp.c_str(), task.path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+                    if (!ok) { DeleteFileW(tmp.c_str()); cmos_failed = true; }
+                } else cmos_failed = true;
             } else if (task.kind == Kind::Binary) {
                 FILE* f = nullptr;
                 if (_wfopen_s(&f, task.path.c_str(), L"wb") == 0 && f) {
@@ -274,6 +276,7 @@ u64 g_last_saved_cmos_hash = 0;
 std::size_t g_last_saved_cmos_size = 0;
 bool g_last_saved_cmos_valid = false;
 int g_menu_frames_rendered = 0;
+bool g_menu_feed_lost = false;   // the graphics device was rebuilt: upload the menu monitors' images again
 constexpr int VIS_W = VIS_MAXX - VIS_MINX + 1;   // 410
 constexpr int VIS_H = VIS_MAXY - VIS_MINY + 1;   // 256
 
@@ -2349,6 +2352,7 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
         // TDR, driver update or adapter removal. Rebuild the GPU path instead
         // of leaving a frozen image until restart.
         const bool recovered = g_resident_effects.recover(g_settings.hardware_rt);
+        g_menu_feed_lost = true;
         g_toast = recovered ? "Graphics device reset; display restored." : "Graphics device lost; using software display.";
         g_toast_until = GetTickCount64() + 5000;
         frontend_event("gpu_device_reset", recovered ? 1 : 0, g_resident_effects.error());
@@ -2893,6 +2897,7 @@ struct NetPlay {
         bool attached = false;
     };
     std::array<Arrival,3> arrivals{};
+    unsigned vacated = 0;              // live host: released seats whose player is still in the game until the drop frame
     std::unique_ptr<Machine> mr;
     // A guest retains its own latest local image independently of host CMOS.
     std::optional<std::vector<u16>> local_cmos;
@@ -3235,7 +3240,8 @@ void connect_machine_callbacks() {
             }
             for (int p = 0; p < 2; ++p) {
                 const std::uint32_t cur = g_run_kills.kills(p);
-                if (cur > g_prev_run_kills[std::size_t(p)]) {
+                // Online the other seat's kills are someone else's.
+                if (cur > g_prev_run_kills[std::size_t(p)] && (!g_net.on || p == g_net.seat - 1)) {
                     g_settings.character_kills[stv::host::character::id(player_character(p))] +=
                         std::uint64_t(cur - g_prev_run_kills[std::size_t(p)]);
                     g_char_kills_dirty = true;
@@ -3428,7 +3434,7 @@ void record_replay_sfx(std::size_t frames) {
         for (std::size_t i = 0; i < frames; ++i) g_sfx_stereo[2 * i] = g_sfx_stereo[2 * i + 1] = tap[i];
     }
     g_sfx_tap.clear();
-    g_replay_sfx.record(g_m.frame_number, g_sfx_stereo.data(), frames, g_audio.ok() ? g_audio.rate() : 48000);
+    g_replay_sfx.record(g_m.frame_number, g_sfx_stereo.data(), frames, g_mixer->out_rate());
 }
 
 // Hi-res rendering of this frame's retail-board sound into g_hifi_lr (stereo,
@@ -3502,7 +3508,7 @@ void deliver_audio(bool to_device) {
         return;
     }
     if (!g_fx_configured || !(want.hifi == g_fx_applied.hifi && want.wide == g_fx_applied.wide && want.reverb == g_fx_applied.reverb)) {
-        g_fx.configure(g_audio.ok() ? g_audio.rate() : 48000, want);
+        g_fx.configure(g_mixer->out_rate(), want);   // the PCM's own rate, also while the device is away
         g_fx_applied = want;
         g_fx_configured = true;
         g_hifi_limiter_rate = 0;           // the output chain restarts: so does its limiter
@@ -3539,14 +3545,14 @@ void deliver_audio(bool to_device) {
         }
     }
     record_replay_sfx(frames);
-    if (g_kill_tick.active()) g_kill_tick.mix(g_stereo.data(), frames, g_audio.ok() ? g_audio.rate() : 48000);
-    if (g_pickup_chime.active()) g_pickup_chime.mix(g_stereo.data(), frames, g_audio.ok() ? g_audio.rate() : 48000);
-    if (g_lb_jingle.active()) g_lb_jingle.mix(g_stereo.data(), frames, g_audio.ok() ? g_audio.rate() : 48000);
-    if (g_menu_sfx.active()) g_menu_sfx.mix(g_stereo.data(), frames, g_audio.ok() ? g_audio.rate() : 48000);
+    if (g_kill_tick.active()) g_kill_tick.mix(g_stereo.data(), frames, g_mixer->out_rate());
+    if (g_pickup_chime.active()) g_pickup_chime.mix(g_stereo.data(), frames, g_mixer->out_rate());
+    if (g_lb_jingle.active()) g_lb_jingle.mix(g_stereo.data(), frames, g_mixer->out_rate());
+    if (g_menu_sfx.active()) g_menu_sfx.mix(g_stereo.data(), frames, g_mixer->out_rate());
     g_fx.process(g_stereo.data(), frames);
     const bool limit = hires || (g_settings.hires_audio && g_voices.running());
     if (limit) {
-        const uint32_t rate = g_audio.ok() ? g_audio.rate() : 48000;
+        const uint32_t rate = g_mixer->out_rate();
         if (g_hifi_limiter_rate != rate) { g_hifi_limiter.configure(rate); g_hifi_limiter_rate = rate; }
         // After any frame that bypassed it (realignment, toggle, extended-sound
         // restart) its delay line holds stale audio from the last limited frame:
@@ -4254,9 +4260,14 @@ void service_live_seats() {
     const auto now = GetTickCount64();
     const auto mask = session.live_layout();
     unsigned pads = 0;
-    for (int k = 0; k < 2; ++k)
-        if (!(mask & (4 << k)) && (g_m.xplayers.p[k].joined || g_net.mr->xplayers.p[k].joined))
-            pads |= 4u << k;
+    for (int k = 0; k < 2; ++k) {
+        const unsigned bit = 4u << k;
+        const bool playing = g_m.xplayers.p[k].joined || g_net.mr->xplayers.p[k].joined;
+        // A departed guest's player leaves on the next played frame. While the host is paused
+        // that frame waits, and the seat is not one of the host's own controllers meanwhile.
+        if (!playing) g_net.vacated &= ~bit;
+        if (!(mask & bit) && playing && !(g_net.vacated & bit)) pads |= bit;
+    }
     session.reserve_pads(pads);
     if (g_lobby) g_lobby->reserve_pads(pads);
     else if (hub) hub->allow_walkins(g_net.capacity-1, pads);
@@ -4271,6 +4282,7 @@ void service_live_seats() {
         auto release = [&]() {
             if (a.attached) {
                 session.detach(seat);
+                g_net.vacated |= 1u << (seat-1);
                 frontend_event("player_dropped", unsigned(seat), a.name);
                 g_toast = a.name + " LEFT THE SHOW"; g_toast_until = now + 3000;
             }
@@ -4291,7 +4303,9 @@ void service_live_seats() {
 #endif
         if (a.attached) {
             for (int j = 0; j < session.peer_count(); ++j) {
-                if (session.peer_player(j) != seat || session.pumps() - session.peer_last_receive(j) < 550) continue;
+                if (session.peer_player(j) != seat) continue;
+                // Silent for ten seconds, or holding every other PC in an unfinished repair.
+                if (session.pumps() - session.peer_last_receive(j) < 550 && !session.repair_stalled(j)) continue;
                 if (g_lobby) g_lobby->release(unsigned(seat));
                 release();
                 break;
@@ -4344,22 +4358,25 @@ void net_tick(bool audio, bool& output_was_paused) {
     // A guest entering the disconnect menu must not pause the room.
     s.set_paused((g_paused || g_menu) && (!g_net.live || g_net.host));
     const bool catching = g_net.initial_catchup;
-    if (s.catching_up())
-        for (int i = 0; i < 5 && s.catching_up(); ++i)
-            if (!s.tick(0)) break;
+    const auto step = [&s] {
+        // Only the frames before this player arrived are neutral. After a short hitch the
+        // frames it catches up on still carry the controls being held.
+        const u32 f = s.frame();
+        const stv::net::PlayerInput local = g_net.initial_catchup ? 0
+            : !g_net.script.empty() ? (f < g_net.script.size() ? g_net.script[f] : 0) : local_player_input();
+        if (!s.tick(local)) return false;
+        // Pauses, resyncs and stalls consume no inputs. Count only submitted
+        // frames so they cannot swallow the coin, release or START edges.
+        if (g_net.joining && !g_net.initial_catchup && ++g_net.join_frame >= 120 * 15) g_net.joining = false;
+        return true;
+    };
+    for (int i = 0; i < 5 && s.catching_up(); ++i)
+        if (!step()) break;
     if (catching && !s.catching_up()) {
         g_net.initial_catchup = false;
         frontend_event("seat_caught_up", s.frame(), std::to_string(g_net.seat));
     }
-    const u32 f = s.frame();
-    const stv::net::PlayerInput local = s.catching_up() ? 0 : !g_net.script.empty() ? (f < g_net.script.size() ? g_net.script[f] : 0)
-                                                              : local_player_input();
-    if (s.tick(local)) {
-        ++g_simulation_steps;
-        // Pauses, resyncs and stalls consume no inputs. Count only submitted
-        // frames so they cannot swallow the coin, release or START edges.
-        if (g_net.joining && ++g_net.join_frame >= 120 * 15) g_net.joining = false;
-    }
+    if (step()) ++g_simulation_steps;
     const bool paused = g_paused || g_menu || s.paused_by_peer();
     sync_audio_pause(paused, output_was_paused);
     observe_confirmed_resync();
@@ -4376,6 +4393,7 @@ void net_tick(bool audio, bool& output_was_paused) {
         // Apply confirmed inputs inside g_m.on_vblank at the exact vblank cycle
         // before CoScheduler::start_slice() executes the post-vblank ISR,
         // matching FrameRunner (g_net.mr) so audio never diverges from video.
+        if (g_m.xplayers.any_joined && g_proof.valid()) g_proof.taint();   // as record_local_frame
         g_proof.add(stv::net::primary_input(p1), stv::net::primary_input(p2), std::nullopt);
         g_vblank_p1 = p1; g_vblank_p2 = p2; g_vblank_inputs_pending = true;
         run_one_frame();                       // to vblank 'played'
@@ -4494,7 +4512,7 @@ stv::host::PcMenuContext menu_context() {
 #if !defined(STV_PLAYER_RELEASE) || !STV_PLAYER_RELEASE
     context.development_profile_chooser = false;
 #endif
-    context.gpu_effects = g_settings.filter >= 4;
+    context.gpu_effects = g_settings.filter >= 4 && !g_settings.native_grid();   // as ResidentEffects draws them
     context.combat_feedback = g_settings.combat_feedback != 0;
     context.reduce_shake = g_settings.reduce_shake;
     context.reduce_flashing = g_settings.reduce_flashing;
@@ -4951,6 +4969,12 @@ void leaderboard_after_frame() {
         g_toast_until = GetTickCount64() + 8000;
         return;
     }
+    if (g_enhanced && g_run_kills.extra_players()) {
+        write_player_log("Leaderboard: score not submitted; players 3/4 joined this run.");
+        g_toast = "SCORE NOT RANKED: PLAYERS 3/4 JOINED THIS RUN";
+        g_toast_until = GetTickCount64() + 8000;
+        return;
+    }
     const auto changed = stv::host::non_default_adjustments(g_m.cmos);
     if (!changed.empty()) {
         const auto list = stv::host::adjustment_list(changed);
@@ -5158,6 +5182,8 @@ bool seek_replay_to(u64 target, const char* flash) {
         clear_show_overlays();
         (void)g_audio.discard_pending();
     }
+    // Nobody drains the hi-res renderer while the gap runs unheard; the next heard frame realigns it.
+    if (g_hifi) { g_snd.set_hifi(nullptr); g_hifi.reset(); }
     g_lbr_seek_from = g_lbr.frame();
     g_lbr.seek(target);
     if (flash) replay_flash(flash);
@@ -5762,25 +5788,30 @@ void save_cmos_impl(bool async) {
     }
     const std::wstring path = cmos_path();
     const u64 h = cmos_hash(*local);
+    if (!async) g_bg_io.flush();       // a pending background write finishes (or fails) first
+    if (g_bg_io.cmos_failed.exchange(false)) g_last_saved_cmos_valid = false;
     if (g_last_saved_cmos_valid && g_last_saved_cmos_path == path &&
         g_last_saved_cmos_size == local->size() && g_last_saved_cmos_hash == h)
         return;
-    g_last_saved_cmos_path = path;
-    g_last_saved_cmos_hash = h;
-    g_last_saved_cmos_size = local->size();
-    g_last_saved_cmos_valid = true;
+    const auto saved = [&] {
+        g_last_saved_cmos_path = path;
+        g_last_saved_cmos_hash = h;
+        g_last_saved_cmos_size = local->size();
+        g_last_saved_cmos_valid = true;
+    };
     if (async) {
+        saved();                       // cmos_failed takes it back if the write does not land
         g_bg_io.enqueue_cmos(path, local->data(), local->size());
         return;
     }
-    g_bg_io.flush();
+    g_last_saved_cmos_valid = false;   // valid again only once this image is on disk
     const std::wstring tmp = path + L".tmp";
     FILE* f = nullptr;
     if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f) return;
     bool ok = std::fwrite(local->data(), 2, local->size(), f) == local->size();
     ok = (std::fclose(f) == 0) && ok;
-    if (!ok) { DeleteFileW(tmp.c_str()); return; }
-    MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) { DeleteFileW(tmp.c_str()); return; }
+    saved();
 }
 
 void save_cmos() { save_cmos_impl(false); }
@@ -6075,15 +6106,20 @@ void start_lobby_search(bool epic) {
 }
 
 void service_lobby() {
+    static u64 lan_failing_since = 0;
 #if STV_HAS_EOS
     g_epic.tick(g_epic_room ? g_lobby.get() : nullptr,GetTickCount64());
 #endif
-    if (!g_lobby) return;
+    if (!g_lobby) { lan_failing_since = 0; return; }
     std::string error;
     const auto now = GetTickCount64();
-    if (!g_epic_room && !g_lobby_udp.poll(*g_lobby, now, error)) {
+    // One failed send or a brief network change recovers on its own. Give up on a join
+    // only when the socket has failed for three seconds in a row.
+    if (g_epic_room || g_lobby_udp.poll(*g_lobby, now, error)) lan_failing_since = 0;
+    else {
+        if (!lan_failing_since) lan_failing_since = now;
         g_menu_status = "LAN room: " + error;
-        if (g_connecting) g_cancel_connect = true;
+        if (g_connecting && now - lan_failing_since >= 3000) g_cancel_connect = true;
     }
     if (auto handoff = g_lobby->take_handoff()) {
         frontend_event("lobby_handoff", handoff->host ? 1 : 0,
@@ -6502,7 +6538,10 @@ bool service_frontend_requests() {
     if (g_start_solo) {
         g_start_solo = false;
         if (!g_host_solo) {
+            // The room skips the PLAY setup, so it takes the saved difficulty here.
+            g_difficulty = g_enhanced ? std::uint8_t(std::clamp(g_settings.difficulty, 0, stv::gsp::kDifficultyCount - 1)) : std::uint8_t(0);
             if (!reset_coupled_game()) return true;
+            apply_difficulty(g_m);
             g_host_booting = true;
             g_room_boot_cmos = g_m.cmos; g_room_history.clear(); g_room_frames = 0;
         }
@@ -7285,6 +7324,7 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
             }
         }
     }
+    if(g_menu_feed_lost){g_menu_feed_lost=false;feed_uploaded=-1;leaders_changed=true;}
     const bool frames_new=g_menu_title.ready&&feed_uploaded<g_menu_title.extra_count;
     if(menu_scene&&(frames_new||leaders_changed)){
         std::lock_guard guard(g_menu_title.lock);
@@ -7320,7 +7360,7 @@ void render_frame(HWND wnd, bool from_wm_paint, bool defer_present) {
     if(menu_scene&&g_resident_effects.device_lost()){
         const bool was_3d=g_settings.menu_3d&&!booth_fault;
         const bool recovered=g_resident_effects.recover(g_settings.hardware_rt);
-        feed_uploaded=-1;
+        g_menu_feed_lost=true;
         if(was_3d){booth_fault=true;g_menu_status="3D studio turned off for this session: the graphics driver reset.";}
         write_player_log(std::string("menu: graphics device lost (3D studio ")+(was_3d?"on":"off")+"), recovery "+(recovered?"ok":"failed: "+g_resident_effects.error()));
         frontend_event("gpu_device_reset", recovered ? 1 : 0, g_resident_effects.error());
@@ -8317,6 +8357,9 @@ void handle_menu_key(HWND wnd, WPARAM wp) {
                 for (int i = 0; i < ACTION_COUNT; ++i) g_keys[i] = kDefaultKeys[i];
                 g_remap = -1;
             } else {
+                // Keys the window or the cabinet switches own cannot also be a player's control.
+                if (wp == 'P' || wp == '9' || wp == VK_F1 || wp == VK_F2 || wp == VK_F9 || wp == VK_F11 ||
+                    wp == VK_LWIN || wp == VK_RWIN) return;
                 if (wp != VK_ESCAPE) g_keys[g_remap] = int(wp);
                 if (++g_remap >= ACTION_COUNT) g_remap = -1;
             }
@@ -8880,6 +8923,16 @@ void service_window_focus() {
     else window_reactivated();
 }
 
+// The key that opens a text field has already queued its own character: Space on a name row
+// would type a space into the field it just opened.
+void menu_key_down(HWND wnd, WPARAM wp) {
+    const auto editing = [] { return g_password_prompt != PasswordPrompt::None || g_name_edit || g_join_edit; };
+    const bool before = editing();
+    handle_menu_key(wnd, wp);
+    MSG typed;
+    if (!before && editing()) while (PeekMessageW(&typed, wnd, WM_CHAR, WM_CHAR, PM_REMOVE)) {}
+}
+
 LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_SETCURSOR:
@@ -8892,10 +8945,19 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_PAINT: render_frame(wnd, true, false); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_DISPLAYCHANGE:
+        // A borderless full-screen window keeps its old size when the desktop resolution changes.
+        if (g_fullscreen) {
+            MONITORINFO mi{sizeof(mi)};
+            if (GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY), &mi))
+                SetWindowPos(wnd, nullptr, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                             mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        [[fallthrough]];
     case WM_MOVE:
     case WM_SIZE:
         g_refresh_dirty = true;
         g_vrr_pacer.reset();
+        if (msg != WM_MOVE) InvalidateRect(wnd, nullptr, FALSE);   // nothing else repaints a paused game
         break;
     case WM_KILLFOCUS:
         window_left();
@@ -9011,7 +9073,7 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (g_mode_menu) {
             if ((lp & (LPARAM(1) << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_SPACE || wp == VK_BACK)) return 0;
-            handle_menu_key(wnd, wp); return 0;
+            menu_key_down(wnd, wp); return 0;
         }
         if (g_big_replay.active() && !g_menu && (wp == VK_RETURN || wp == VK_SPACE || wp == VK_ESCAPE)) {
             if (!(lp & (LPARAM(1) << 30))) g_big_replay.skip();
@@ -9027,7 +9089,7 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_menu) {
             if (g_remap >= 0 && (lp & (LPARAM(1) << 30))) return 0;
             if ((lp & (LPARAM(1) << 30)) && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_SPACE || wp == VK_BACK)) return 0;
-            handle_menu_key(wnd, wp);
+            menu_key_down(wnd, wp);
             sync_menu_input();
             return 0;
         }
@@ -9049,6 +9111,15 @@ LRESULT CALLBACK wndproc(HWND wnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_lb_client.stop();   // queued scores stay on disk for the next launch
         close_lobby();
         save_preferences(); save_cmos(); DestroyWindow(wnd); return 0;
+    case WM_ENDSESSION:
+        // Windows is signing out or shutting down: no WM_CLOSE follows, and the process may end on return.
+        if (wp) {
+            write_player_log("Session closed by Windows.");
+            retain_room_scores();
+            save_preferences(); save_cmos();
+            g_bg_io.flush();
+        }
+        return 0;
     case WM_DESTROY: g_menu_title.notify_wnd.store(nullptr, std::memory_order_release); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(wnd, msg, wp, lp);
@@ -9855,6 +9926,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             audio_status();
             if (audio && !paused) { g_audio.pump(); audio_status(); }
             observe_audio_output();
+            if (ran && ++frames_since_save >= 55 * 60) { save_cmos_async(); frames_since_save = 0; }
             if (ran && g_net.mr) {
                 apply_characters(*g_net.mr);
                 install_companion_assets(*g_net.mr);
@@ -9931,7 +10003,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             }
             // Menu sounds in a silent pause (in-game options, no menu tune).
             static u64 sfx_last_qpc = 0;
-            if (audio && g_menu_sfx.active() && !g_menu_music.running()) {
+            // A short sound alone cannot fill a drained device buffer: silence follows it until it plays.
+            if (audio && !g_menu_music.running() &&
+                (g_menu_sfx.active() || (g_audio.priming() && g_audio.pending_samples()))) {
                 if (!sfx_last_qpc) sfx_last_qpc = u64(now.QuadPart);
                 const u64 elapsed = std::min<u64>(u64(now.QuadPart) - sfx_last_qpc, std::max<u64>(1, u64(freq.QuadPart) / 20));
                 sfx_last_qpc = u64(now.QuadPart);

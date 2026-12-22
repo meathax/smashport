@@ -189,6 +189,38 @@ inline constexpr int kWeaponBlocks = 6;
 inline constexpr const char* kWeaponName[kWeaponBlocks] = {"MACHINE GUN", "STANDARD GUN", "SPREAD GUN",
                                                              "GRENADE LAUNCHER", "HEAVY GUN", "BUZZ SAW"};
 
+// Character c's pen edits by gfx offset: what gfx() writes, without its 8 MB copy of the ROM.
+// The menus draw every character once; only characters in play need the full copy.
+struct ArtEdit { std::uint32_t at; std::uint8_t pen; };
+inline const std::vector<ArtEdit>& art_edits(const gsp::Machine& m, int c) {
+    struct Entry { std::uint64_t revision = ~0ull; std::size_t size = 0; std::vector<ArtEdit> edits; };
+    static std::array<Entry, kCount> cache;
+    static const std::vector<ArtEdit> none;
+    if (c <= 0 || c >= kCount || m.gfx.empty()) return none;
+    auto& e = cache[std::size_t(c)];
+    if (e.revision == m.static_revision && e.size == m.gfx.size()) return e.edits;
+    std::vector<ArtEdit> edits;
+    const Pack& pk = kPack[c - 1];
+    for (int f = 0; f < kPackFrames; ++f) {
+        const RomFrame r = rom_frame(m, f);
+        if (!r.ok) continue;
+        for (std::uint32_t k = pk.first[f]; k < pk.first[f + 1]; ++k) {
+            const int at = pk.edits[k].at, x = at % r.w, y = at / r.w;
+            edits.push_back({std::uint32_t(r.off + std::size_t(y) * std::size_t(r.stride) + std::size_t(x)), stage_pen(pk.edits[k].pen)});
+        }
+    }
+    // Frames can share ROM art; as in gfx(), the last edit of a byte stands.
+    std::stable_sort(edits.begin(), edits.end(), [](const ArtEdit& a, const ArtEdit& b) { return a.at < b.at; });
+    std::size_t n = 0;
+    for (const ArtEdit& a : edits)
+        if (n && edits[n - 1].at == a.at) edits[n - 1] = a;
+        else edits[n++] = a;
+    edits.resize(n);
+    edits.shrink_to_fit();
+    e = {m.static_revision, m.gfx.size(), std::move(edits)};
+    return e.edits;
+}
+
 // Draw frame f of character c for player p into an RGB canvas at (x, y) = the object's
 // world position (the frame's anchor lands there), scaled by k, mirrored for right-facing
 // views. Pen 0 is transparent; keep_shadow = false drops the legs' drop-shadow dither.
@@ -197,11 +229,13 @@ inline void draw_frame(const gsp::Machine& m, int c, const std::array<std::uint3
                        bool keep_shadow = true) {
     const RomFrame r = rom_frame(m, f);
     if (!r.ok) return;
-    const auto art = gfx(m, c);
-    const std::vector<std::uint8_t>& src = art ? *art : m.gfx;
+    const auto& edits = art_edits(m, c);
+    auto edit = std::lower_bound(edits.begin(), edits.end(), r.off, [](const ArtEdit& a, std::size_t at) { return a.at < at; });
     for (int j = 0; j < r.h; ++j)
         for (int i = 0; i < r.w; ++i) {
-            const std::uint8_t pen = src[r.off + std::size_t(j) * std::size_t(r.stride) + std::size_t(i)];
+            const std::size_t at = r.off + std::size_t(j) * std::size_t(r.stride) + std::size_t(i);
+            while (edit != edits.end() && edit->at < at) ++edit;
+            const std::uint8_t pen = edit != edits.end() && edit->at == at ? edit->pen : m.gfx[at];
             if (!pen || (!keep_shadow && shadow_pen(kPackFrame[f].kind, pen))) continue;
             const int sx = mirror ? x + r.ax - i : x - r.ax + i, sy = y - r.ay + j;   // anchor (ax, ay) sits on (x, y)
             for (int b = 0; b < k; ++b)

@@ -254,6 +254,23 @@ void RollbackSession::compose_live(u32 f, const PlayerInput* in, PlayerInput& p1
                     seats & 2 ? extra_input(in[1]) : 0);
 }
 
+// How far behind the host clock a guest's controls may arrive before they are finalized as
+// neutral. A guest's input for frame f reaches the host about a round trip after the host ran
+// f, so the limit follows the lateness measured on that guest's link.
+void RollbackSession::seal_late() {
+    const u32 f = runner_.frame();
+    std::array<u32, kMaxPlayers + 1> grace;
+    grace.fill(kSealMin);
+    for (const auto& p : peers_) grace[std::size_t(p.player)] = p.grace;
+    u32 redo = kNone;
+    for (int k = 2; k <= kMaxPlayers; ++k) {
+        const u32 g = grace[std::size_t(k)];
+        auto& s = st_[std::size_t(k - 1)];
+        while (s.contiguous + g < f) learn(k, s.contiguous, 0, redo);
+    }
+    if (redo != kNone && !resimulate_from(redo)) throw std::runtime_error("rollback: lost seat snapshot");
+}
+
 void RollbackSession::seal_missing(u32 end, int only) {
     u32 redo = kNone;
     for (int k = 2; k <= 4; ++k) {
@@ -353,7 +370,7 @@ bool RollbackSession::tick(PlayerInput local) {
         // A live room follows the host clock. Missing input gets a bounded
         // rollback interval and never puts the remaining PCs into lockstep.
         const u32 f = runner_.frame();
-        if (local_ == 1 && f > 8) seal_missing(f - 8);
+        if (local_ == 1) seal_late();
         if (local_ != 1 && (!peers_[0].sequence || f > peers_[0].frame + 3)) {
             pump();
             return false;
@@ -387,7 +404,11 @@ bool RollbackSession::tick(PlayerInput local) {
 
 bool RollbackSession::advance_frame(PlayerInput local, bool publish_input) {
     const u32 f = runner_.frame();
-    if (paused_local_ || paused_by_peer() || resyncing()) return false;   // paused or resyncing: all hold
+    // The host may have finalized neutral controls for frames a live guest has not run yet. It
+    // sends the repair snapshot only when every guest has reached its confirmed frame, so the
+    // guest runs that far before it holds.
+    const bool finish = live_ && local_ != 1 && resync_wait_ && f < peers_[0].ack;
+    if (paused_local_ || paused_by_peer() || (resyncing() && !finish)) return false;   // paused or resyncing: all hold
     if (f >= confirmed_ + kWindow) {
         ++stats_.stalls;
         return false;
@@ -570,10 +591,23 @@ void RollbackSession::desync_seen(u32 f, u32 remote_hash) {
     ++stats_.desyncs;
     if (on_desync) on_desync(f, hashes_[f], remote_hash);
     if (local_ == 1) {
-        if (!tx_pending_ && !tx_active_) tx_pending_ = true, ++epoch_;
+        if (!tx_pending_ && !tx_active_) begin_repair();
     } else {
         resync_wait_ = true;
     }
+}
+
+void RollbackSession::begin_repair() {
+    tx_pending_ = true, ++epoch_, repair_since_ = pumps_;
+    for (auto& p : peers_) p.repaired = 0, p.progress = pumps_;
+}
+
+// A repair holds the whole room. True once guest i has neither run nor received anything
+// towards it for ten seconds, or has not finished it in forty-five: release that seat.
+bool RollbackSession::repair_stalled(int i) const {
+    const auto& p = peers_[std::size_t(i)];
+    return live_ && local_ == 1 && (tx_pending_ || tx_active_) && p.epoch != epoch_ &&
+           (pumps_ - p.progress > kRepairIdle || pumps_ - repair_since_ > kRepairLimit);
 }
 
 // Host: once every side holds and the host has confirmed every frame any side has
@@ -788,6 +822,15 @@ void RollbackSession::receive_input(Peer& p, const std::vector<u8>& d, u8 type, 
     u64 sequence = 0;
     const bool sequenced = get(d, at, sequence);
     if (live_ && (!sequenced || !sequence)) return;
+    if (live_ && local_ == 1 && sequence > p.sequence) {
+        // Lateness of the newest control in this datagram, plus jitter. A guest
+        // still catching up from its join snapshot says nothing about its link. Raise the
+        // limit at once; lower it one frame every two seconds of steadily earlier arrivals.
+        const u32 late = runner_.frame() > pf ? runner_.frame() - pf : 0;
+        const u32 want = std::clamp<u32>(late + 3, kSealMin, kSealMax);
+        if (late < u32(kWindow) && want >= p.grace) p.grace = want, p.grace_since = pumps_;
+        else if (late < u32(kWindow) && pumps_ - p.grace_since > 110) --p.grace, p.grace_since = pumps_;
+    }
     if (d.size() != at && !(sequenced && local_ == 1 && hold && rxe > ep && d.size() - at == kAckBytes))
         return;
     p.last_rx = pumps_;
@@ -811,7 +854,11 @@ void RollbackSession::receive_input(Peer& p, const std::vector<u8>& d, u8 type, 
     if (sequenced ? sequence <= p.sequence : p.sequence || pf < p.frame) return;
     p.sequence = sequence;
     p.paused = type == 'I' ? u8(pause ? 1u << (p.player - 1) : 0u) : pause;
-    if (local_ == 1) p.paused &= u8(1u << (p.player - 1));   // a guest pauses only for itself
+    if (local_ == 1) p.paused &= live_ ? u8(0) : u8(1u << (p.player - 1));   // a guest pauses only for itself, and never a live room
+    if (local_ == 1 && (pf > p.frame || (rxe == epoch_ && rxh > p.repaired))) {
+        if (rxe == epoch_) p.repaired = std::max(p.repaired, rxh);
+        p.progress = pumps_;
+    }
     p.holding = hold != 0, p.frame = pf, p.epoch = ep;
     // The peer's lead over the inputs it holds.
     p.lead = int(pf) - int(ack), p.lead_known = true;
@@ -821,7 +868,7 @@ void RollbackSession::receive_input(Peer& p, const std::vector<u8>& d, u8 type, 
         if (d.size() - at == kAckBytes && hold && rxe == epoch_)
             std::memcpy(p.chunks.data(), d.data() + at, kAckBytes);
         // the guest saw a desync (it holds without a resync under way)
-        if (hold && !tx_pending_ && !tx_active_ && ep == epoch_) tx_pending_ = true, ++epoch_;
+        if (hold && !tx_pending_ && !tx_active_ && ep == epoch_) begin_repair();
         // its hashes count only once it runs on the host's latest snapshot
         if (ep != epoch_) nh = 0;
     } else if (hold && ep > epoch_) {
