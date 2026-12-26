@@ -98,6 +98,9 @@ if(WIN32)
  endif()
  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/host/resident_effects.hlsl")
  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/host/resident_effects.hlsl" STV_EFFECTS_HLSL)
+ # The embedded copy is compiled from memory, so its table include is written out.
+ file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/host/fx_tables.hlsli" STV_FX_TABLES)
+ string(REPLACE "#include \"fx_tables.hlsli\"" "${STV_FX_TABLES}" STV_EFFECTS_HLSL "${STV_EFFECTS_HLSL}")
  configure_file(src/host/resident_effects_shader.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/resident_effects_shader.hpp" @ONLY)
  target_include_directories(stv_pc_frontend PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
  # Compile DXIL once during the Windows build. The player needs only the driver.
@@ -111,6 +114,8 @@ if(WIN32)
  add_custom_command(OUTPUT "${STV_SHADER_HEADER}"
    COMMAND "${Python3_EXECUTABLE}" "${STV_SHADER_BUILDER}" "${STV_FXC}" "${STV_SHADER_HEADER}"
    DEPENDS "${STV_SHADER_BUILDER}" src/host/resident_effects.hlsl src/host/resident_display.hlsl src/host/resident_menu.hlsl
+           src/host/resident_fx.hlsl src/host/fx_common.hlsli src/host/fx_tables.hlsli
+           src/host/resident_room.hlsl src/host/room_surface.hlsli src/host/room_shade.hlsli
    VERBATIM)
  set(STV_PARTICLE_HEADER "${CMAKE_CURRENT_BINARY_DIR}/particle_bytecode.hpp")
  add_custom_command(OUTPUT "${STV_PARTICLE_HEADER}"
@@ -130,11 +135,12 @@ if(WIN32)
  target_sources(stv_pc_frontend PRIVATE src/host/dxr_lighting.cpp src/host/gpu_resident.cpp src/host/gpu_filter.cpp third_party/graphics/runtime/post/post_chain.cpp)
  target_include_directories(stv_pc_frontend PRIVATE third_party/graphics/runtime/post third_party/graphics/third_party/librashader/include)
  target_compile_definitions(stv_pc_frontend PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
- target_link_libraries(stv_pc_frontend PRIVATE ws2_32 d3d11 d3d12 dxgi d3dcompiler ole32 windowscodecs)
+ target_link_libraries(stv_pc_frontend PRIVATE stv_base ws2_32 d3d11 d3d12 dxgi d3dcompiler ole32 windowscodecs)   # stv_base reads effects.fxpack
  configure_file(third_party/graphics/librashader-d3d11/librashader_d3d11.dll ${CMAKE_CURRENT_BINARY_DIR}/librashader_d3d11.dll COPYONLY)
  configure_file(third_party/graphics/third_party/librashader/bin/librashader.dll ${CMAKE_CURRENT_BINARY_DIR}/librashader.dll COPYONLY)
  configure_file(third_party/graphics/third_party/librashader/dxc/dxcompiler.dll ${CMAKE_CURRENT_BINARY_DIR}/dxcompiler.dll COPYONLY)
  file(COPY third_party/graphics/shaders DESTINATION ${CMAKE_CURRENT_BINARY_DIR})
+ configure_file(assets/fx/effects.fxpack ${CMAKE_CURRENT_BINARY_DIR}/effects.fxpack COPYONLY)
 endif()
 if(MSVC)
  target_compile_options(stv_pc_frontend PRIVATE /W4 /permissive-)

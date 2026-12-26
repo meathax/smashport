@@ -82,7 +82,7 @@ struct ParticleStyle {
         case K::Flight:shape(Wake,34+11*tier,energy*.58f,(r.curve || r.home)?2.6f:1.4f,2);break;
         case K::Bounce:shape(Fan,330+72*tier,energy*.83f,1.5f,3);break;
         case K::Impact:shape(len>.1f?Fan:Scatter,340+105*tier,energy*.79f,2,3);break;
-        case K::Blast:shape(r.impact.blasts>1?Vortex:Star,1450+610*tier,energy*1.34f,6,4);break;
+        case K::Blast:shape(r.impact.blasts>1?Vortex:Star,1450+610*tier,energy*1.34f*kBlastSize,6*kBlastSize,4);break;
         case K::Patch:shape(Pool,74+16*tier,.52f,7,1);break;
         case K::Beam:case K::Arc:case K::Solar:
             shape(a.kind==K::Arc?Arc:a.kind==K::Solar?Solar:Beam,

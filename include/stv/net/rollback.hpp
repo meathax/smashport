@@ -219,7 +219,7 @@ private:
     bool remote_unknown(u32 f) const;
     void predict(u32 f);
     void seal_missing(u32 end, int only = 0);
-    void seal_late();
+    void seal_late(u32& redo);
     void begin_repair();
     void compose_live(u32 f, const PlayerInput* in, PlayerInput& p1, PlayerInput& p2) const;
     void grow(std::size_t n);
@@ -229,7 +229,7 @@ private:
     void send_state(u32 input_end);
     void send_pair(Peer& p, u32 input_end);
     void send_star(Peer& p, u32 input_end);
-    void receive_inputs();
+    void exchange_inputs(u32 input_end);
     void receive_input(Peer& p, const std::vector<u8>& d, u8 type, u32& redo);
     void receive_snapshot_chunk(const std::vector<u8>& d);
     void finish_pump();

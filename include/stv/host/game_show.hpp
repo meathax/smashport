@@ -482,14 +482,14 @@ inline int bank_size(const Bank& b) { int n = 0; while (n < int(b.say.size()) &&
 class GameShow {
 public:
     static constexpr int kComboWindow = 90, kMaxBits = 800;
-    // Item-name labels: retail items 100 frames, variants 20 more per tier (Ultra 180 = kNameLife).
-    static constexpr int kNameBase = 100, kNameTierBonus = 20, kNameLife = kNameBase + 4 * kNameTierBonus, kMaxNames = 8;
+    // Item-name labels: retail items 60 frames, variants 10 more per tier (Ultra 100 = kNameLife).
+    static constexpr int kNameBase = 60, kNameTierBonus = 10, kNameLife = kNameBase + 4 * kNameTierBonus, kMaxNames = 8;
     static constexpr int kBannerLife = 150;
     // Call-outs: on screen for kCallLife, then at least kCallGap of silence (Normal).
     // The frequency setting only scales spacing: Rarely 3x the gap and 2x every event's
     // cooldown; Frequent under half the gap and half the cooldowns. All spacing is 5x the
     // original tuning (user request 2026-11-29: call-outs were far too frequent).
-    static constexpr int kCallLife = 150, kCallGap = 1000, kCallWait = 90, kChainGap = 30;
+    static constexpr int kCallLife = 110, kCallGap = 1000, kCallWait = 90, kChainGap = 30;
     static constexpr std::array<int, 4> kGapFor{0, 3000, kCallGap, 450};
     static constexpr std::array<int, 4> kCooldownPct{0, 1000, 500, 250};
     static constexpr std::array<int, 5> kChain{6, 10, 16, 24, 36};   // Multi1..Multi5 chain lengths
@@ -519,12 +519,20 @@ public:
         // Keep the last live viewport through the entry scroll. The selector
         // can already name the destination while the old room is still visible.
         if (f.live) {
-            if (f.room != room_) {
-                bits_.clear();
-                bits_next_ = 0;
-                volleys_.clear();
+            // The selector advances a few live frames before the camera leaves the
+            // cleared room; its celebration stays until the camera has moved on.
+            const bool selected_early = f.room != particle_room_id_ && particle_room_.w == f.width &&
+                                        std::abs(f.camera_x - particle_room_.x) < 32 &&
+                                        std::abs(f.camera_y - particle_room_.y) < 32;
+            if (!selected_early) {
+                if (f.room != particle_room_id_) {
+                    bits_.clear();
+                    bits_next_ = 0;
+                    volleys_.clear();
+                }
+                particle_room_id_ = f.room;
+                particle_room_ = {f.camera_x, f.camera_y, f.width, f.height};
             }
-            particle_room_ = {f.camera_x, f.camera_y, f.width, f.height};
         }
         step_names(f);
         step_extras(f);
@@ -715,7 +723,7 @@ public:
 
 private:
     struct Combo { int count = 0, since = 1000, tier = -1, pop = 0, final = 0, final_age = 1000; };
-    struct Call { int ev = -1, player = -1, age = 0; const char* text = nullptr; float x = 0, y = 0; std::uint64_t expire = 0; int who = -1; };
+    struct Call { int ev = -1, player = -1, age = 0; const char* text = nullptr; float x = 0, y = 0; std::uint64_t expire = 0; int who = -1; bool wall = false; };   // wall: called during the fight
 
     // Queue `e` for `player` (-1 = whole show). Waits at most `wait` ticks for the gap.
     void say(Ev e, int player, int wait = kCallWait) {
@@ -743,7 +751,7 @@ private:
         if (n > 1 && pick == last_say_[i]) pick = (pick + 1 + int(next() % std::uint32_t(n - 1))) % n;   // never twice running
         last_say_[i] = pick;
         ready_[i] = tick_ + std::uint64_t(kBanks[i].cooldown * kCooldownPct[std::size_t(calls_)] / 100);
-        call_ = pending_; pending_.ev = -1;
+        call_ = pending_; pending_.ev = -1; call_.wall = !room_cleared_;
         call_.text = kBanks[i].say[std::size_t(pick)];
         // A pack character speaks for itself: its own line for the player behind the event.
         // An event of the whole show goes to a pack character on the floor (with two, either
@@ -1044,7 +1052,7 @@ private:
     // cash item, independent of the announcer (its own toggle, no gap or
     // cooldown). A boxed plate in the item's colour BELOW the collecting
     // player (call-outs rise ABOVE the player or sit at 30% height), or at the
-    // collected prize; simultaneous labels stack instead of replacing.
+    // collected prize. A player has one label at a time, the newest: they stand in the fight.
     struct ItemName {
         const char* text = nullptr; int age = 1 << 20; int player = -1; float x = 0, y = 0; std::uint32_t color = 0;
         const char* title = nullptr; int tier = 0; int life = kNameBase;
@@ -1053,6 +1061,7 @@ private:
     void add_name(const char* text, int player, float x, float y, std::uint32_t color, const char* title = nullptr, int tier = 0) {
         ItemName* slot = &names_[0];
         for (auto& n : names_) if (n.age - n.life > slot->age - slot->life) slot = &n;   // reuse the most expired
+        if (player >= 0) for (auto& n : names_) if (n.text && n.player == player && n.age < n.life) { slot = &n; break; }
         *slot = {text, 0, player, x, y, color ? color : kGold, title, std::clamp(tier, 0, 4), kNameBase + kNameTierBonus * std::clamp(tier, 0, 4)};
     }
     void step_names(const Frame& f) {
@@ -1233,7 +1242,9 @@ private:
         // Rises briefly into place, then holds still so it can be read.
         const int w = small_width(call_.text, scale), lift = std::min(a, 8);
         int x, y;
-        if (call_.player >= 0) { x = int(call_.x) - w / 2; y = int(call_.y) - 28 - lift; }
+        // While the room is fought over, on the wall above the rear door: no words over the enemies.
+        if (call_.wall) { x = f.width / 2 - w / 2; y = 6; }
+        else if (call_.player >= 0) { x = int(call_.x) - w / 2; y = int(call_.y) - 28 - lift; }
         else { x = f.width / 2 - w / 2; y = f.height * 3 / 10 - lift / 2; }
         if (banner_ >= 0) {   // keep clear of the marquee
             const Rect b = banner_box(f);
@@ -1531,7 +1542,8 @@ private:
     std::array<int, kMaxQuipSlots> comp_last_{-1, -1, -1, -1}, comp_char_{-1, -1, -1, -1};
     bool comp_post_armed_ = false, comp_had_hold_ = false;
     int comp_delay_ = 0, comp_stage_ = 0, comp_next_slot_ = 0;
-    Rect particle_room_{};
+    Rect particle_room_{};            // the live viewport the particles belong to
+    std::uint32_t particle_room_id_ = 0;
     std::vector<Particle> bits_;
     int bits_next_ = 0;
     std::array<std::vector<Kill>, 2> attr_mine_{};

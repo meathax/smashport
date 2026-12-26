@@ -69,10 +69,17 @@ def project_metadata(stage):
         write(stage / name, json.dumps(sanitize(json.loads((ROOT / name).read_bytes()))))
 
 
-def host_objects(stage, temp, tc, eos, dxc, sdl):
+def host_objects(stage, temp, tc, eos, dxc, sdl, shader_cache=None):
     cpp = tc / "bin/clang++.exe"
     gen = temp / "shaders"
     gen.mkdir()
+    # Seed a private copy. compile_shaders verifies the compiler, included
+    # sources, entry point and optimisation key and prunes its own directory.
+    if shader_cache:
+        cache = gen / "shader-cache"
+        cache.mkdir()
+        for blob in shader_cache.glob("*.cso"):
+            copy(blob, cache / blob.name)
     fxc = dxc.with_name("fxc.exe")
     subprocess.run([sys.executable, HERE / "compile_shaders.py",
                     fxc if fxc.is_file() else "fxc.exe", gen / "resident_bytecode.hpp"], check=True)
@@ -99,7 +106,8 @@ def host_objects(stage, temp, tc, eos, dxc, sdl):
             resolved_dxc.parents[0].name.lower() in ("x64", "x86", "arm64")):
         sdk_root = resolved_dxc.parents[3] / "Include" / resolved_dxc.parents[1].name
         sdk_after = [sdk_root / name for name in ("um", "shared") if (sdk_root / name).is_dir()]
-    flags = ["-std=c++20", "-O2", "-DNDEBUG", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE",
+    path_map = "-ffile-prefix-map=" + str(ROOT) + "=."
+    flags = ["-std=c++20", "-O2", path_map, "-DNDEBUG", "-DNOMINMAX", "-DWIN32_LEAN_AND_MEAN", "-DUNICODE",
              "-D_UNICODE", "-DWINVER=0x0a00", "-D_WIN32_WINNT=0x0a00",
              "-DSTV_HAS_EOS=" + ("1" if eos else "0"), "-DSTV_PLAYER_RELEASE=1",
              "-DSTV_RECOMP_ACHIEVEMENTS", "-DSTV_LEADERBOARD_URL=L\"" + LEADERBOARD_URL + "\""]
@@ -122,7 +130,7 @@ def host_objects(stage, temp, tc, eos, dxc, sdl):
                  *sorted((rc / "src/runtime").glob("*.c")), *sorted((rc / "src/util").glob("*.c"))]
     for source in c_sources:
         subprocess.run([cpp, "-x", "c", "-std=gnu99",
-                        "-O2", "-DRC_DISABLE_LUA", "-I", achievements / "include",
+                        "-O2", path_map, "-DRC_DISABLE_LUA", "-I", achievements / "include",
                         "-I", rc / "include", "-I", rc / "src", "-I", cjson,
                         "-c", source, "-o", stage / "host" / ("ach_" + source.stem + ".o")], check=True)
     copy(achievements / "LICENSE", stage / "runtime/licenses/RecompAchievements.txt")
@@ -209,6 +217,7 @@ def runtime(stage, eos, config):
         copy(ROOT / "third_party" / lib / "LICENSE", rt / "licenses" / (lib + ".txt"))
     copy(ROOT / "third_party/fonts/pressstart2p/OFL.txt", rt / "licenses/PressStart2P-OFL.txt")
     copy(ROOT / "THIRD_PARTY_NOTICES.md", rt / "licenses/THIRD_PARTY_NOTICES.md")
+    copy(ROOT / "assets/fx/effects.fxpack", rt / "effects.fxpack")   # filmed effects, own work: no game content
 
 
 def check_host_sources(eos):
@@ -298,7 +307,7 @@ def assemble(args):
             copy(src, stage / src.relative_to(ROOT))
         project_metadata(stage)
         runtime(stage,args.eos,args.config)
-        host_objects(stage,temp,args.llvm,args.eos,args.dxc,args.sdl)
+        host_objects(stage,temp,args.llvm,args.eos,args.dxc,args.sdl,args.shader_cache)
         toolchain(stage,args.llvm)
         copy(HERE / "player_setup.py", stage / "player_setup.py")
         sign = signer(args)
@@ -330,6 +339,7 @@ if __name__ == "__main__":
     parser.add_argument("--eos", type=Path, default=ROOT / "build/dependencies/eos/1.19.2.1")
     parser.add_argument("--config", type=Path, default=ROOT / "build/dependencies/eos/eos-client.ini")
     parser.add_argument("--sdl", type=Path, default=SDL_DEFAULT)
+    parser.add_argument("--shader-cache", type=Path, help="Seed from a trusted local CMake shader-cache directory")
     parser.add_argument("--sign", action="store_true",
                         help="Authenticode-sign SmashTV.exe and unsigned kit binaries (see signer())")
     assemble(parser.parse_args())

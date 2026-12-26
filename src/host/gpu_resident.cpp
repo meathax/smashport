@@ -17,11 +17,14 @@
 #include <stdexcept>
 #include <cstring>
 #include <array>
+#include <bit>
 #include <string>
 #include <vector>
 #include <initializer_list>
 #include "resident_bytecode.hpp"
 #include "particle_field.hpp"
+#include "fx_layers.hpp"
+#include "room_layer.hpp"
 #include "dxr_lighting.hpp"
 #include "title_background.hpp"
 using Microsoft::WRL::ComPtr;
@@ -39,13 +42,13 @@ struct F4{float x,y,z,w;};
 struct CinemaParams{F4 floor,grade,boss,death;float pulse;unsigned quality,mood,pad;};
 struct Params{uint32_t width,height,casterCount,fixtureCount,tracing,tileWidth,sourceMode,pad;float dt;uint32_t reset,mask,spawns;EffectSpawn commands[stv::host::kEffectSpawnCapacity];
  int floorX,floorY,panX,panY;float brassDt;unsigned clearBrass,foregroundCount,hudCount;
- F4 foreground[96]; F4 fixtures[12]; ShadowCaster casters[420];HudRect hud[420];F4 bounds,gates;HudRect solids[420];unsigned tick,flowCount,visualLevels,roomMood;F4 vent,flowEvents[64];HudRect floorRect;int hudBanks[420];
- CinemaParams cinema,previousCinema;unsigned floorPan;float particleLag;unsigned padding[2];HudRect recesses[32];unsigned recessCount,recessPad[3];F4 casterLag[420];
- F4 fixtureDir[6]; float fixtureInner[8]; F4 studioAim;};
+ F4 foreground[96]; F4 fixtures[20]; ShadowCaster casters[420];HudRect hud[420];F4 bounds,gates;HudRect solids[420];unsigned tick,flowCount,visualLevels,roomMood;F4 vent,flowEvents[64];HudRect floorRect;int hudBanks[420];
+ CinemaParams cinema,previousCinema;unsigned floorPan;float particleLag;unsigned fullResFx,padding;HudRect recesses[32];unsigned recessCount,recessPad[3];F4 casterLag[420];
+ F4 fixtureDir[10]; float fixtureInner[12]; F4 studioAim;};
 struct Display{float sw,sh,dw,dh;uint32_t mode;float glow,sharpen,curvature,dx,dy,pad[2];float hitFlash,vignette,chromatic,padding2;uint32_t sourceMode;float hdrOn,bloomStrength,hiResDxr;float zoom,volSmoothScale,padD1,padD2;F4 heroRect[2];F4 heroLight;};
 static_assert(sizeof(Display)==144);
-struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood,footMarker[2],rimShift[2];};
-static_assert(sizeof(DisplayFxGpu)==16+8*16+16*16+16*16+8*16);
+struct DisplayFxGpu{uint32_t waveCount,beamCount;float anamorphicStrength,eyeExposure;F4 waves[8];F4 beamStart[16];F4 beamColor[16];F4 postOptics,postTemporal,postBroadcast,postMood,footMarker[markers::fighters],rimShift[markers::fighters];uint32_t rimInk[markers::fighters][4];};
+static_assert(sizeof(DisplayFxGpu)==16+8*16+16*16+16*16+4*16+markers::fighters*3*16);
 struct ActiveWave{float x,y,age,maxAge,yield;};
 struct ShowOverlayGpu{F4 showRect;F4 crossRect[2];float showPan[2],showSourceSize[2];float showZoom,showPad[3];};
 static_assert(sizeof(ShowOverlayGpu)==80);
@@ -58,9 +61,12 @@ struct GiParamsGpu {uint32_t level,levels,enabled;float emitHeight;float gain,em
  float occlude,spriteBounce,bounceScale,fogGain;int32_t cameraX,cameraY;float padA;uint32_t padB;
  uint32_t emitterCount,fogOn;float fogHaze,fogSmoke;F4 emitters[64];F4 emitterColor[24];};
 static_assert(sizeof(GiParamsGpu)==80+64*16+24*16);
+// Must match cbuffer PoolParams in resident_effects.hlsl (native-grid room light).
+struct PoolParamsGpu {uint32_t lamps,allLamps;float amount,pad;F4 ambient[2],scale[2],balance[2];GpuLight lights[RoomLightRig::MaxLights];};
+static_assert(sizeof(PoolParamsGpu)==16+6*16+320*16);
 static_assert(sizeof(Params)<=65536,"Params must fit one D3D11 constant buffer");
-// Must match PoolSlots/TileWords in resident_effects.hlsl (fire bank 1696..3743).
-constexpr unsigned kPoolSlots=3744,kTileWords=121,kCursorWords=10;
+// Must match PoolSlots/TileWords in resident_effects.hlsl (fire bank 1696..3743, gore bank 3744..5791, never binned).
+constexpr unsigned kPoolSlots=5792,kBinnedSlots=3744,kTileWords=121,kCursorWords=11;
 constexpr uint32_t kGiLevels=6; // 1365 px ray reach covers the 547 px light map
 }
 
@@ -100,13 +106,18 @@ struct ResidentEffects::Impl {
  DxrLighting hardware;
  RoomLightRig roomLighting;
  ParticleField fine;
- std::array<ComPtr<ID3D11ComputeShader>,17> cs;
+ // Gore, fire, sparks and brass at display resolution, with the light the composite gives the room's stain film.
+ FxLayers fullFx;double fxSeconds{};float nativeSecondsLeft{};
+ RoomLayer roomSurfaces;std::span<const uint16_t> pendingRoom;
+ ComPtr<ID3D11ShaderResourceView> filmLightSRV;ComPtr<ID3D11UnorderedAccessView> filmLightUAV;
+ std::array<ComPtr<ID3D11ComputeShader>,18> cs;
  // Uncapped smooth motion: the page composed without world sprites, object
  // tags at output resolution, nearby moving tags and per-object motion.
  ComPtr<ID3D11Texture2D> backIndices,outputBack,outputBackHdr,motionTagTex,motionNearTex[2];ComPtr<ID3D11Buffer> motionBuffer;
  ComPtr<ID3D11ShaderResourceView> backSRV,outputBackSRV,outputBackHdrSRV,motionTagSRV,motionNearSRV[2],motionSRV;
  ComPtr<ID3D11UnorderedAccessView> outputBackUAV,outputBackHdrUAV,motionNearUAV[2];
- int motionW{},motionH{},backW{},backH{},motionTagShift{-1},motionTagCopyW{},motionTagCopyH{};std::vector<uint16_t> motionTagRows;
+ int motionW{},motionH{},backW{},backH{},motionTagShift{-1},motionTagCopyW{},motionTagCopyH{},motionTagsUp{-1};
+ std::array<std::vector<uint16_t>,2> motionTagRows;   // for the page as drawn and the one without shadow blobs; motionTagsUp is the one on the GPU
  std::span<const uint16_t> pendingTags,pendingBack;std::span<const float> pendingMotion,pendingMotionExt;
  bool motionValid{};float motionLag{};unsigned fxTick{};
  markers::Feet playerFeet{};
@@ -141,6 +152,10 @@ struct ResidentEffects::Impl {
  ComPtr<ID3D11Buffer> giConstants,subframeConstants,bloomConstants,showOverlayConstants,displayFxConstants;
  std::array<ComPtr<ID3D11Buffer>,kGiLevels> giLevelCB;
  int giW{},giH{};ComPtr<ID3D11ShaderResourceView> lastGi[2];
+ // Native-grid room light (lightPools): half size, floor layer above wall layer.
+ ComPtr<ID3D11Texture2D> poolTex;ComPtr<ID3D11ShaderResourceView> poolLightSRV;ComPtr<ID3D11UnorderedAccessView> poolLightUAV;
+ ComPtr<ID3D11Buffer> poolConstants;int poolW{},poolH{};bool poolsReady{};
+ std::array<uint16_t,420> casterTags{};   // motion tag under each shadow caster, found once per game frame
  float fireLiveUntil{},poolSecondsLeft{};
  ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> ps,bloomDownPS,bloomUpPS,anamorphicPS,overlayPS,showOverlayPS;
  std::vector<ActiveWave> activeWaves;float eyeExposure{1.f};
@@ -394,7 +409,7 @@ struct ResidentEffects::Impl {
   b.ByteWidth=sizeof(EffectSpawn)*256;check(device->CreateBuffer(&b,nullptr,&bodyConstants),"enemy body batch");
   b.ByteWidth=sizeof(CorpseBatch);check(device->CreateBuffer(&b,nullptr,&corpseConstants),"player corpse");
   ComPtr<ID3D11ShaderResourceView> unused;structured(kCursorWords,4,cursors,unused,cursorUAV);
-  D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;check(device->CreateRasterizerState(&rd,&raster),"raster");D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;check(device->CreateSamplerState(&sd,&sampler),"linear sampler");initialized=true;
+  D3D11_RASTERIZER_DESC rd{};rd.FillMode=D3D11_FILL_SOLID;rd.CullMode=D3D11_CULL_NONE;rd.DepthClipEnable=TRUE;check(device->CreateRasterizerState(&rd,&raster),"raster");D3D11_SAMPLER_DESC sd{};sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;sd.MaxLOD=D3D11_FLOAT32_MAX;check(device->CreateSamplerState(&sd,&sampler),"linear sampler");fullFx.start(device.Get());roomSurfaces.start(device.Get());initialized=true;
  }
  void ensureGi(int w,int h){
   if(giW==w && giH==h && giEmitTex)return;
@@ -424,9 +439,9 @@ struct ResidentEffects::Impl {
  }
  // Runs after the DXR map is acquired and the composite inputs are bound.
  // Returns the cascade-0 view the composite reads as indirect irradiance.
- ID3D11ShaderResourceView* runGi(const PcSettings& s,const EffectPacket& packet,int w,int h,int offset){
+ ID3D11ShaderResourceView* runGi(const PcSettings& s,const EffectPacket& packet,int w,int h,int offset,bool filmedFire){
   static constexpr float gain[]{0.f,.45f,.75f,1.f},emit[]{0.f,.7f,.98f,1.26f},flatten[]{0.f,.25f,.4f,.5f};
-  static constexpr float haze[]{0.f,.035f,.065f,.10f} /* focused volumetric spotlight & blast shafts */,smoke[]{0.f,.12f,.18f,.26f};
+  static constexpr float haze[]{0.f,.012f,.020f,.028f} /* spotlight & blast shafts: seen in the beam, the room behind stays black */,smoke[]{0.f,.12f,.18f,.26f};
   const int level=std::clamp(s.rt_bounce,0,3),fog=std::clamp(s.vol_light,0,3);
   if(!giConstants)dynamicCB(sizeof(GiParamsGpu),giConstants,"GI params");
   GiParamsGpu g{};g.levels=kGiLevels;g.enabled=level>0;g.gain=gain[level];g.emit=emit[level];g.flatten=flatten[level];
@@ -440,8 +455,11 @@ struct ResidentEffects::Impl {
   };
   // Blast and ground-fire lights radiate from their own colour and power: the
   // procedural fire replaces the stock sprite, so there are no emitter pixels to read.
+  // Filmed fire is not on the page at all. There a bright pixel inside its box is a figure, which would glow
+  // by itself: a boss flashing white in its own blasts became a white veil. Its direct light does the work.
   for(const auto& blast:packet.dxrLights){
    const bool spot=blast.cosOuter>-1.f;
+   if(filmedFire && !spot)continue;
    const float r=spot?std::clamp(blast.radius*.16f,6.f,18.f):std::clamp(blast.radius*.25f,8.f,32.f);
    const float cx=spot?blast.x+blast.dx*r*1.25f:blast.x;
    const float cy=spot?blast.y+blast.dy*r*1.25f:blast.y;
@@ -596,13 +614,16 @@ struct ResidentEffects::Impl {
   }
   unbind();
  }
- void unbind(){ID3D11ShaderResourceView* s[24]{};ID3D11UnorderedAccessView* u[8]{};ctx->CSSetShaderResources(0,16,s);ctx->CSSetShaderResources(25,4,s);ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);ctx->PSSetShaderResources(0,24,s);ctx->OMSetRenderTargets(0,nullptr,nullptr);}
+ void unbind(){ID3D11ShaderResourceView* s[30]{};ID3D11UnorderedAccessView* u[8]{};ctx->CSSetShaderResources(0,16,s);ctx->CSSetShaderResources(25,4,s);ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);ctx->PSSetShaderResources(0,30,s);ctx->OMSetRenderTargets(0,nullptr,nullptr);}
  void texture(int w,int h,DXGI_FORMAT format,unsigned bind,ComPtr<ID3D11Texture2D>& tex){D3D11_TEXTURE2D_DESC d{};d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=1;d.Format=format;d.SampleDesc.Count=1;d.BindFlags=bind;check(device->CreateTexture2D(&d,nullptr,tex.ReleaseAndGetAddressOf()),"texture");}
  void resizeSource(int w,int h){if(w==sw&&h==sh)return;unbind();flowActive=false;rippleActive=false;for(int i=0;i<2;i++){flowSRV[i].Reset();flowUAV[i].Reset();}
   texture(w,h,DXGI_FORMAT_R32_UINT,D3D11_BIND_SHADER_RESOURCE,input);check(device->CreateShaderResourceView(input.Get(),nullptr,inputSRV.ReleaseAndGetAddressOf()),"input SRV");
   texture(w,h,DXGI_FORMAT_R32_UINT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,output);check(device->CreateShaderResourceView(output.Get(),nullptr,outputSRV.ReleaseAndGetAddressOf()),"output SRV");check(device->CreateUnorderedAccessView(output.Get(),nullptr,outputUAV.ReleaseAndGetAddressOf()),"output UAV");
   texture(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,outputHdr);check(device->CreateShaderResourceView(outputHdr.Get(),nullptr,outputHdrSRV.ReleaseAndGetAddressOf()),"output HDR SRV");check(device->CreateUnorderedAccessView(outputHdr.Get(),nullptr,outputHdrUAV.ReleaseAndGetAddressOf()),"output HDR UAV");
   texture(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,surfaceTex);check(device->CreateShaderResourceView(surfaceTex.Get(),nullptr,surfaceSRV.ReleaseAndGetAddressOf()),"surface SRV");check(device->CreateUnorderedAccessView(surfaceTex.Get(),nullptr,surfaceUAV.ReleaseAndGetAddressOf()),"surface UAV");
+  {ComPtr<ID3D11Texture2D> tex;texture(w,h,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,tex);
+   check(device->CreateShaderResourceView(tex.Get(),nullptr,filmLightSRV.ReleaseAndGetAddressOf()),"film light SRV");
+   check(device->CreateUnorderedAccessView(tex.Get(),nullptr,filmLightUAV.ReleaseAndGetAddressOf()),"film light UAV");}
   rippleW=std::max(1,(w+1)/2);rippleH=std::max(1,(h+1)/2);rippleRead=0;
   for(int i=0;i<2;++i){
    texture(rippleW,rippleH,DXGI_FORMAT_R16G16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,rippleTex[i]);
@@ -651,6 +672,7 @@ struct ResidentEffects::Impl {
    for(int y=top;y<bottom;++y)for(int x=left;x<right;++x){
     const uint16_t center=at(x,y);
     if((center&0x1000) && center!=ink)continue;
+    if((pixels[size_t(y)*stride+x]&0x9000)==0x8000)continue;            // the front wall
     unsigned dots=0,ground=0;
     uint16_t floorPen=0;
     // Read only the displayed frame, including when smoke or a blast obscures
@@ -697,7 +719,8 @@ struct ResidentEffects::Impl {
   if(!motionBuffer)dynamicStructured(ResidentEffects::kMotionTagCapacity*2,16,motionBuffer,motionSRV,"motion buffer");
  }
  // Uploads the motion layer for this page (sourceMode 2 centres the page at +68).
- void uploadMotion(int stride,int w,int h){
+ // page: as the arcade drew it; plain: the same with its tank shadows softened; bare: without its shadow blobs.
+ void uploadMotion(int stride,int w,int h,std::span<const uint16_t> page,std::span<const uint16_t> plain,int plainStride,std::span<const uint16_t> bare){
   motionValid=false;
   const auto clear=[&]{pendingTags={};pendingBack={};pendingMotion={};pendingMotionExt={};};
   const size_t need=size_t(h-1)*stride+w;
@@ -705,12 +728,21 @@ struct ResidentEffects::Impl {
   ensureMotion(w,h);
   const int shift=sourceMode==2?68:0;
   const int copy_h=std::min(h,sh), copy_w=std::min(w,std::max(0,sw-shift));
-  if(motionTagRows.size()!=size_t(sw)*sh || motionTagShift!=shift || motionTagCopyW!=copy_w || motionTagCopyH!=copy_h){
-   motionTagRows.assign(size_t(sw)*sh,0);
+  if(motionTagRows[0].size()!=size_t(sw)*sh || motionTagShift!=shift || motionTagCopyW!=copy_w || motionTagCopyH!=copy_h){
+   for(auto& rows:motionTagRows)rows.assign(size_t(sw)*sh,0);
    motionTagShift=shift;motionTagCopyW=copy_w;motionTagCopyH=copy_h;
   }
-  for(int y=0;y<copy_h;++y)std::memcpy(motionTagRows.data()+size_t(y)*sw+shift,pendingTags.data()+size_t(y)*stride,size_t(copy_w)*sizeof(uint16_t));
-  ctx->UpdateSubresource(motionTagTex.Get(),0,nullptr,motionTagRows.data(),sw*2,0);
+  // Where a page leaves out a figure's stippled shadow it shows floor, which does not glide with the figure.
+  for(int k=0;k<2;++k){
+   const auto now=k?bare:plain;const int nowStride=k?stride:plainStride;
+   if(now.empty())continue;
+   for(int y=0;y<copy_h;++y){
+    const uint16_t *was=page.data()+size_t(y)*stride,*is=now.data()+size_t(y)*nowStride,*tag=pendingTags.data()+size_t(y)*stride;
+    uint16_t* out=motionTagRows[k].data()+size_t(y)*sw+shift;
+    for(int x=0;x<copy_w;++x)out[x]=was[x]!=is[x] && !(is[x]&0x1000) ? uint16_t(0) : tag[x];
+   }
+  }
+  motionTagsUp=-1;
   ctx->UpdateSubresource(backIndices.Get(),0,nullptr,pendingBack.data(),stride*2,0);
   const size_t totalEntries=ResidentEffects::kMotionTagCapacity;
   motionCpu.assign(totalEntries*8,0.f);
@@ -754,6 +786,7 @@ struct ResidentEffects::Impl {
    shadowlessIndices.Reset();shadowlessSRV.Reset();
    indexWidth=w;indexHeight=h;
   }
+  const auto page=pixels;
   hasShadowlessFrame=!withoutBlobs.empty();
   if(hasShadowlessFrame && !shadowlessSRV)
    createSource(w,h,DXGI_FORMAT_R16_UINT,shadowlessIndices,shadowlessSRV);
@@ -786,13 +819,15 @@ struct ResidentEffects::Impl {
     }}}
   }
   ctx->UpdateSubresource(palette.Get(),0,nullptr,pens.data(),4096*4,0);
-  uploadMotion(stride,w,h);
+  uploadMotion(stride,w,h,page,pixels,sourceStride,withoutBlobs);
+  roomSurfaces.page(device.Get(),ctx.Get(),s.enhance && s.room_cinema?pendingRoom:std::span<const uint16_t>{},stride,w,h,pens);pendingRoom={};
   compose(packet,s);
  }
  void update(std::span<const uint32_t> pixels,int w,int h,const EffectPacket& packet,const PcSettings& s){
   if(w<32||h<32||w>1024||h>512||pixels.size()!=size_t(w)*h)throw std::runtime_error("Invalid resident source size");init();resizeSource(w,h);unbind();
   pixelCoverage=false;sourceMode=0;coverageValid=false;hasShadowlessFrame=false;motionValid=false;
   ctx->UpdateSubresource(input.Get(),0,nullptr,pixels.data(),w*4,0);
+  roomSurfaces.page(device.Get(),ctx.Get(),{},0,0,0,{});pendingRoom={};
   compose(packet,s);
  }
  void prepareBrass(const EffectPacket& packet,Params& p){
@@ -886,7 +921,7 @@ struct ResidentEffects::Impl {
   std::erase_if(pendingBodies,[&](const EnemyRemains& b){
    // Offscreen kills wait for their patch of floor to enter the atlas.
    if(b.x-72<floorLeft || b.x+72>=floorRight || b.y-72<floorTop || b.y+72>=floorBottom)return false;
-   batch[count++]={b.x-floorLeft,b.y-floorTop,b.scale,b.oid,b.seed,b.upper,b.lower,b.flags};
+   batch[count++]={b.x-floorLeft,b.y-floorTop,b.scale,b.oid,b.seed,std::bit_cast<unsigned>(b.blastDx),std::bit_cast<unsigned>(b.blastDy),b.flags};
    if(count==batch.size())flush();return true;
   });
   if(count)flush();
@@ -920,12 +955,14 @@ struct ResidentEffects::Impl {
   const int w=sw,h=sh;
   bool fresh=serial!=packet.serial;Params p{};p.width=w;p.height=h;p.sourceMode=sourceMode;p.pad=pixelCoverage;p.tileWidth=(w+15)/16;
   const bool testGfx=s.native_grid();
+  // With enhancements off the picture is the arcade's own: no lamps, shading or shadows.
+  const bool nativeLight=testGfx && s.enhance;
+  p.fullResFx=s.enhance && packet.in_arena && !native_effects_only && fullFx.ready();
   p.dt=fresh?packet.dt:0;p.reset=fresh&&packet.reset;p.mask=s.enhance?((s.particles?1:0)|(s.blood?2:0)|(s.debris?4:0)|(s.smoke?8:0)|(s.fire?16:0)|(s.voxels?32:0)|arena_effect_mask(s)|environment_effect_mask(s))&~(s.ultra_plus?0u:(8u|65536u)):0;
   p.visualLevels=s.enhance?environment_levels(s):0;
   if(s.enhance && s.ultra_plus && packet.in_arena) p.visualLevels|=1u<<14;
-  if(testGfx){
-   p.mask=(p.mask&~(HardwareRayTracingEffectMask|RoomCinemaEffectMask))|TestGraphicsEffectMask;
-  }
+  if(testGfx)p.mask&=~(HardwareRayTracingEffectMask|RoomCinemaEffectMask);
+  if(nativeLight)p.mask|=TestGraphicsEffectMask;
   p.roomMood=unsigned(room_theme(packet.room))|((packet.room&0xffffu)<<8);
   const int lightOffset=sourceMode==2?68:0;
   if(s.ultra_plus && s.enhance && packet.in_arena){
@@ -935,6 +972,12 @@ struct ResidentEffects::Impl {
   LightingFrame lighting;
   if(packet.in_arena && packet.geometry.floor.w>0 && packet.geometry.floor.h>0) {
    lighting=roomLighting.build(packet,w,lightOffset);
+   // The exit arrow outlives its room: through the scroll it still belongs to the
+   // room being left, and to no visible room once that one is off screen.
+   if(p.studioAim.z>0){
+    if(lighting.previousVisible)p.studioAim.z=2;
+    else if(packet.roomIntro && !lighting.holdingOrigin)p.studioAim.z=0;
+   }
    auto cinemaParams=[](const RoomLightingLook& look,const std::array<float,4>& floor) {
     const auto& cue=look.cinema;
     const auto quality=std::min(cue.quality,RoomCinemaQualityHigh);
@@ -953,6 +996,18 @@ struct ResidentEffects::Impl {
   } else if(!packet.in_arena) {
    roomLighting.reset();
   }
+  RoomLayer::Room surfaces;
+  if(s.enhance && lighting.floor[2]>0){
+   surfaces.on=1;surfaces.now=lighting.floor;if(lighting.previousVisible)surfaces.then=lighting.previousFloor;
+   surfaces.world[0]=float(packet.camera_x-lightOffset);surfaces.world[1]=float(packet.camera_y);
+   surfaces.margin=unsigned(lightOffset);
+   // The first circuit's bare decks are laid with steel plates; the later ones have tiles, mud or stone of their own.
+   const auto plates=[](unsigned mood){const unsigned room=mood>>8;return room>0 && room<24?1u:0u;};
+   surfaces.themes=(p.cinema.mood&0xffu)|((p.previousCinema.mood&0xffu)<<8)|plates(p.cinema.mood)<<16|plates(p.previousCinema.mood)<<17;
+   const auto wear=[](unsigned mood,float(&to)[2]){const unsigned room=mood>>8;to[0]=float(room*397u%1024u);to[1]=float(room*211u%1024u);};
+   wear(p.cinema.mood,surfaces.wear);wear(p.previousCinema.mood,surfaces.wearThen);
+  }
+  roomSurfaces.place(surfaces,s.room_cinema);
   playerFeet=packet.playerFeet;
   heroRects[0]=heroRects[1]={};heroLight={};
   if(testGfx && s.enhance && s.sprite_rim && packet.in_arena){
@@ -973,6 +1028,8 @@ struct ResidentEffects::Impl {
      hardware.prepare(device.Get(),ctx.Get(),false)){
       static constexpr unsigned fogSteps[]{0,4,6,8};
       lighting.volumetricSteps=fogSteps[std::clamp(s.vol_light,0,3)];
+      // Reduced flashing keeps the fire and drops the flash.
+      if(s.reduce_flashing)for(auto& light:lighting.lights)if(unsigned(light.pattern)&64u)light.intensity*=.15f;
       dxr=hardware.render(packet,std::move(lighting),w,h,lightOffset,
                           coverageValid?std::span<const uint32_t>(coverageBits):std::span<const uint32_t>());
       if(dxr)p.mask|=HardwareRayTracingEffectMask;
@@ -981,8 +1038,15 @@ struct ResidentEffects::Impl {
    p.mask&=~(1u<<24);
    p.visualLevels&=~(3u<<4);
   }
-  usesShadowlessFrame=s.hardware_rt && hasShadowlessFrame && (!s.ultra_plus || dxr);
+  // The arcade's stippled shadows give way to ray-traced ones, or on the native grid to
+  // the soft cast shadows of the Contact shadows option.
+  usesShadowlessFrame=hasShadowlessFrame && (testGfx ? nativeLight && s.contact_shadows>0 && packet.in_arena && !packet.casters.empty()
+                                                     : s.hardware_rt && (!s.ultra_plus || dxr));
   auto* arcadeIndices=usesShadowlessFrame?shadowlessSRV.Get():indicesSRV.Get();
+  if(motionValid && motionTagsUp!=int(usesShadowlessFrame)){
+   motionTagsUp=int(usesShadowlessFrame);
+   ctx->UpdateSubresource(motionTagTex.Get(),0,nullptr,motionTagRows[motionTagsUp].data(),sw*2,0);
+  }
   p.spawns=fresh&&s.enhance?unsigned(std::min(packet.spawns.size(),stv::host::kEffectSpawnCapacity)):0;
   std::copy_n(packet.spawns.begin(),p.spawns,p.commands);
   if(sourceMode==2)for(unsigned i=0;i<p.spawns;++i)
@@ -1010,49 +1074,28 @@ struct ResidentEffects::Impl {
   p.bounds={geo.left,geo.top,geo.right,geo.bottom};
   p.gates={geo.gateLeft,geo.gateRight,float(geo.openGates),float(std::min(geo.solids.size(),std::size(p.solids)))};
   std::copy_n(geo.solids.begin(),unsigned(p.gates.w),p.solids);
-  if(!dxr && (s.enhance || testGfx) && packet.in_arena && geo.floor.w>0){
-   if(testGfx){
-    // Prioritize bright transient gameplay lights (blasts/muzzles), then fill
-    // remaining slots with authored room studio lamps for atmospheric pools.
-    unsigned outIdx=0;
-    if(!packet.dxrLights.empty()){
-     std::array<RoomLamp,stv::host::MaxGameplayLights> sorted{};
-     const size_t n=std::min(packet.dxrLights.size(),sorted.size());
-     std::copy_n(packet.dxrLights.begin(),n,sorted.begin());
-     std::stable_sort(sorted.begin(),sorted.begin()+n,
-                      [](const RoomLamp& a,const RoomLamp& b){return a.power*a.radius>b.power*b.radius;});
-     const unsigned dynTake=unsigned(std::min<size_t>(n,4));
-     for(unsigned i=0;i<dynTake;++i){
-      const auto& l=sorted[i];
-      p.fixtures[outIdx*2]={l.x+float(lightOffset),l.y,l.height,l.radius};
-      p.fixtures[outIdx*2+1]={l.r,l.g,l.b,l.power};
-      p.fixtureDir[outIdx]={l.dx,l.dy,l.dz,l.cosOuter};
-      p.fixtureInner[outIdx]=l.cosInner;
-      ++outIdx;
-     }
-    }
-    for(size_t i=0;i<lighting.lights.size() && outIdx<6;++i){
-     const auto& l=lighting.lights[i];
-     if(l.intensity<=0.05f || l.radius<=8.f)continue;
-     p.fixtures[outIdx*2]={l.x,l.y,l.z,l.radius};
-     // Tag room lamps with negative cosOuter<-10 so shader keeps them subtle & atmospheric.
-     p.fixtures[outIdx*2+1]={l.r,l.g,l.b,l.intensity*0.32f};
-     p.fixtureDir[outIdx]={l.dx,l.dy,l.dz,-20.f};
-     p.fixtureInner[outIdx]=l.cosInner;
-     ++outIdx;
-    }
-    p.fixtureCount=outIdx;
-   }else if(!packet.dxrLights.empty()){
+  // Transient gameplay lights; the native-grid room lamps have their own pass (runPools).
+  if(!dxr && s.enhance && packet.in_arena && geo.floor.w>0){
+   if(!packet.dxrLights.empty()){
     std::array<RoomLamp,stv::host::MaxGameplayLights> sorted{};
     const size_t n=std::min(packet.dxrLights.size(),sorted.size());
     std::copy_n(packet.dxrLights.begin(),n,sorted.begin());
     std::stable_sort(sorted.begin(),sorted.begin()+n,
                      [](const RoomLamp& a,const RoomLamp& b){return a.power*a.radius>b.power*b.radius;});
-    p.fixtureCount=unsigned(std::min<size_t>(n,6));
+    p.fixtureCount=unsigned(std::min<size_t>(n,p.fullResFx?std::size(p.fixtureDir):6));
     for(unsigned i=0;i<p.fixtureCount;++i){
      const auto& l=sorted[i];
-     p.fixtures[i*2]={l.x+float(lightOffset),l.y,l.height,l.radius};
-     p.fixtures[i*2+1]={l.r,l.g,l.b,l.power};
+     // Beside the filmed fire a blast throws real light: far across the floor and up the figures,
+     // and for its first instants over half the room.
+     const float flash=s.reduce_flashing?0.f:std::clamp((l.power-.40f)*2.2f,0.f,1.f);
+     const float reach=!p.fullResFx?1.f:l.blast?3.1f+.9f*flash:l.fire?1.25f:1.f;
+     const float gain=!p.fullResFx?1.f:l.blast?(s.reduce_flashing?2.6f:8.5f):l.fire?2.4f:.80f;
+     // A muzzle flash burns in front of the gun.
+     const float ahead=p.fullResFx && l.cosOuter>-1.f?12.f:0.f;
+     p.fixtures[i*2]={l.x+float(lightOffset)+l.dx*ahead,l.y+l.dy*ahead,l.height,l.radius*reach};
+     // Firelight on real surfaces is a softer orange than the flame that throws it.
+     const auto soft=[&](float c){return p.fullResFx && (l.blast || l.fire)?.45f*c+.55f*std::sqrt(std::max(c,0.f)):c;};
+     p.fixtures[i*2+1]={soft(l.r),soft(l.g),soft(l.b),l.power*gain};
      p.fixtureDir[i]={l.dx,l.dy,l.dz,l.cosOuter};
      p.fixtureInner[i]=l.cosInner;
     }
@@ -1077,10 +1120,14 @@ struct ResidentEffects::Impl {
    }
   }
   prepareBrass(packet,p);
+  const float live=p.floorPan?p.brassDt:p.dt;   // the room scrolling away keeps its own clock
+  if(p.fullResFx)fullFx.place(device.Get(),ctx.Get(),int(worldFloor.x),int(worldFloor.y),int(worldFloor.w),int(worldFloor.h),cameraX,cameraY,p.clearBrass,live);
+  else fullFx.forget();
+  fxSeconds=double(packet.frame)*.01827925;
   if(fresh){
    if(p.reset || p.clearBrass || !packet.in_arena){activeWaves.clear();eyeExposure=1.f;empPulse=0.f;radialPulse=0.f;}
    else{
-    for(auto& wv:activeWaves){wv.x+=float(p.panX);wv.y+=float(p.panY);wv.age+=p.dt;}
+    for(auto& wv:activeWaves){wv.x+=float(p.panX);wv.y+=float(p.panY);wv.age+=live;}
     std::erase_if(activeWaves,[](const ActiveWave& wv){return wv.age>=wv.maxAge;});
    }
    currentRoomTheme=p.roomMood&0xffu;
@@ -1116,6 +1163,7 @@ struct ResidentEffects::Impl {
    if(!p.floorPan){
     fireLiveUntil=std::max(0.f,fireLiveUntil-p.dt);
     poolSecondsLeft=std::max(0.f,poolSecondsLeft-p.dt);
+    nativeSecondsLeft=std::max(0.f,nativeSecondsLeft-p.dt);
    }
    for(unsigned i=0;i<p.spawns;++i){
     const auto& c=p.commands[i];
@@ -1154,6 +1202,8 @@ struct ResidentEffects::Impl {
       default: life=2.0f; break;
      }
      poolSecondsLeft=std::max(poolSecondsLeft,life+0.1f);
+     // Leaking joints and the studio's smoke are drawn by the composite even with the full-resolution layers.
+     if(k==3u || k==16u || k==20u)nativeSecondsLeft=std::max(nativeSecondsLeft,life+0.1f);
     }
    }
   }
@@ -1242,7 +1292,10 @@ struct ResidentEffects::Impl {
    }
   }
   passes.mark(ctx.Get(),1);
-  ID3D11UnorderedAccessView* u[]={bodyUAV.Get(),nullptr,poolUAV.Get(),tileUAV.Get(),lightUAV.Get(),cursorUAV.Get(),floorUAV.Get(),stainUAV.Get()};ctx->CSSetUnorderedAccessViews(0,8,u,nullptr);
+  ID3D11UnorderedAccessView* u[]={bodyUAV.Get(),nullptr,poolUAV.Get(),tileUAV.Get(),lightUAV.Get(),cursorUAV.Get(),floorUAV.Get(),stainUAV.Get()};
+  const bool falling=fresh && (!pendingBodies.empty() || !packet.remains.empty());
+  if(p.fullResFx)u[1]=fullFx.marks();
+  constexpr UINT keep=~0u,counts[8]{keep,0,keep,keep,keep,keep,keep,keep};ctx->CSSetUnorderedAccessViews(0,8,u,counts);
   if((p.mask&2048) && packet.in_arena){stampBodies(packet,fresh);stampCorpses(packet,fresh);auto debris=bodyUAV.Get();ctx->CSSetUnorderedAccessViews(0,1,&debris,nullptr);}
   if(flowActive && (p.mask&1024u) && packet.in_arena && !p.reset && !p.clearBrass){
    auto flow=flowSRV[flowRead].Get();auto linear=sampler.Get();
@@ -1258,12 +1311,13 @@ struct ResidentEffects::Impl {
   // that would reappear and finish their life when a category is turned back on.
   const unsigned particleMask=(p.mask|lastParticleMask)&((1u<<21)-1);
   // Bin every pool slot except the 32 blast lights, so the fire bank is always drawn.
-  composed.binGroups=(particleMask && poolSecondsLeft>0.f)?(kPoolSlots-32+63)/64:0u;
+  composed.binGroups=(particleMask && poolSecondsLeft>0.f)?(kBinnedSlots-32+63)/64:0u;
   if(composed.binGroups){
    ctx->CSSetShader(cs[2].Get(),nullptr,0);ctx->Dispatch(composed.binGroups,1,1);
   }
   if(fresh)lastParticleMask=p.mask&((1u<<21)-1);passes.mark(ctx.Get(),4);
   unbind();
+  if(p.fullResFx && fresh)fullFx.stamp(ctx.Get(),constants.Get(),falling || p.spawns || poolSecondsLeft>0.f);
   if((p.mask&(1024u|65536u)) && packet.in_arena){
    const int flowW=(w+1)/2,flowH=(h+1)/2;
    if(!flowSRV[0])for(int i=0;i<2;i++){
@@ -1324,10 +1378,12 @@ struct ResidentEffects::Impl {
   ctx->CSSetShaderResources(15,1,&dxr);
   auto ripSrv=rippleActive?rippleSRV[rippleRead].Get():nullptr;
   ctx->CSSetShaderResources(28,1,&ripSrv);
-  if(dxr){runSurfaceAndDenoise(w,h);runGi(s,packet,w,h,sourceMode==2?68:0);}
+  if(dxr){runSurfaceAndDenoise(w,h);runGi(s,packet,w,h,sourceMode==2?68:0,p.fullResFx);}
   else{ID3D11Buffer* noGi=nullptr;ctx->CSSetConstantBuffers(1,1,&noGi);}
   passes.mark(ctx.Get(),9);auto bodies=bodySRV.Get();ctx->CSSetShaderResources(14,1,&bodies);
-  std::fill(std::begin(u),std::end(u),nullptr);u[0]=outputHdrUAV.Get();u[1]=outputUAV.Get();ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);ctx->CSSetShaderResources(0,14,srvs);ctx->CSSetShader(cs[3].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
+  if(nativeLight)runPools(lighting,w,h);else poolsReady=false;
+  std::fill(std::begin(u),std::end(u),nullptr);u[0]=outputHdrUAV.Get();u[1]=outputUAV.Get();u[2]=p.fullResFx?filmLightUAV.Get():nullptr;ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);
+  bindPools();ctx->CSSetShaderResources(0,14,srvs);ctx->CSSetShader(cs[3].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
   if(motionValid){
    // Copy foreground composite first, then re-composite only pixels covered by
    // a world sprite (motionTags != 0) to skip 85-95% of redundant background work.
@@ -1361,24 +1417,77 @@ struct ResidentEffects::Impl {
   composed.bodies=bodySRV;composed.dxr=dxr;composed.gi=dxr && lastGi[0];
   composed.giCascade=composed.gi?lastGi[0]:nullptr;composed.giLuma=composed.gi?lastGi[1]:nullptr;
   composed.frameDt=fresh?packet.dt:0.f;composed.lag=0;
+  tagCasters(p);
   *composedParams=p;composed.valid=true;
   serial=packet.serial;++frame;
+ }
+ // Room lamps of the native-grid picture as a multiplier around 1 (shader lightPools).
+ void runPools(const LightingFrame& f,int w,int h){
+  const int tw=(w+1)/2,th=((h+1)/2)*2;
+  if(poolW!=tw || poolH!=th){
+   ID3D11ShaderResourceView* none=nullptr;ctx->CSSetShaderResources(29,1,&none);
+   texture(tw,th,DXGI_FORMAT_R16G16B16A16_FLOAT,D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,poolTex);
+   check(device->CreateShaderResourceView(poolTex.Get(),nullptr,poolLightSRV.ReleaseAndGetAddressOf()),"room light SRV");
+   check(device->CreateUnorderedAccessView(poolTex.Get(),nullptr,poolLightUAV.ReleaseAndGetAddressOf()),"room light UAV");
+   poolW=tw;poolH=th;
+  }
+  if(!poolConstants)dynamicCB(sizeof(PoolParamsGpu),poolConstants,"room light constants");
+  PoolParamsGpu g{};
+  const auto four=[](const std::array<float,4>& v){return F4{v[0],v[1],v[2],v[3]};};
+  g.ambient[0]={f.mood.ambient[0],f.mood.ambient[1],f.mood.ambient[2],0};
+  g.ambient[1]={f.previousMood.ambient[0],f.previousMood.ambient[1],f.previousMood.ambient[2],0};
+  g.scale[0]=four(f.exposure.scale);g.scale[1]=four(f.previousExposure.scale);
+  g.balance[0]=four(f.exposure.balance);g.balance[1]=four(f.previousExposure.balance);
+  g.amount=.80f;
+  // The authored lamps lead each room's block; blasts and show cues follow and stay out.
+  const size_t outgoing=f.lights.size()-std::min<size_t>(f.previousRoomLights,f.lights.size());
+  g.lamps=uint32_t(std::min({size_t(f.rigLights),outgoing,RoomLightRig::MaxRoomLights}));
+  std::copy_n(f.lights.begin(),g.lamps,g.lights);
+  const size_t old=std::min({size_t(f.previousRigLights),f.lights.size()-outgoing,RoomLightRig::MaxRoomLights});
+  std::copy_n(f.lights.begin()+std::ptrdiff_t(outgoing),old,g.lights+g.lamps);
+  g.allLamps=g.lamps+uint32_t(old);
+  updateDynamic(poolConstants.Get(),g);
+  unbind();
+  ID3D11ShaderResourceView* none=nullptr;ctx->CSSetShaderResources(29,1,&none);
+  auto cb=poolConstants.Get();ctx->CSSetConstantBuffers(5,1,&cb);
+  auto out=poolLightUAV.Get();ctx->CSSetUnorderedAccessViews(0,1,&out,nullptr);
+  ctx->CSSetShader(cs[17].Get(),nullptr,0);ctx->Dispatch((tw+7)/8,(th+7)/8,1);
+  unbind();poolsReady=true;
+ }
+ void bindPools(){auto view=poolsReady?poolLightSRV.Get():nullptr;ctx->CSSetShaderResources(29,1,&view);}
+ // Which moving sprite stands in each caster's box. Between game frames only the offset
+ // of that sprite is needed, so the pixels are searched once per game frame.
+ void tagCasters(const Params& p){
+  casterTags.fill(0);
+  if(!motionValid || !(p.visualLevels&(3u<<4)))return;
+  const int shift=sourceMode==2?68:0;
+  for(unsigned i=0;i<p.casterCount && i<casterTags.size();++i){
+   const auto& c=p.casters[i];
+   casterTags[i]=spriteTag(int(c.x)+shift,int(c.y),int(c.x+c.w)+shift-1,int(c.y+c.h)-1);
+  }
  }
  // Display offset (pixels) of the moving world sprite that covers most of an
  // output-pixel box: where it is drawn `lag` of a video frame before its
  // newest picture (same glide as the display pass).
  bool spriteLag(int x0,int y0,int x1,int y1,float lag,float& ox,float& oy){
-  ox=oy=0;
-  if(!motionValid || motionTagRows.size()!=size_t(sw)*sh || motionCpu.size()<ResidentEffects::kMotionTagCapacity*8)return false;
+  return tagLag(spriteTag(x0,y0,x1,y1),lag,ox,oy);
+ }
+ uint16_t spriteTag(int x0,int y0,int x1,int y1) const {
+  const auto& rows=motionTagRows[motionTagsUp>0?1:0];
+  if(!motionValid || rows.size()!=size_t(sw)*sh || motionCpu.size()<ResidentEffects::kMotionTagCapacity*8)return 0;
   x0=std::max(x0,0);y0=std::max(y0,0);x1=std::min(x1,sw-1);y1=std::min(y1,sh-1);
   uint16_t tags[4]{};unsigned hits[4]{};
   for(int y=y0;y<=y1;y+=2)for(int x=x0;x<=x1;x+=2){
-   const uint16_t t=motionTagRows[size_t(y)*sw+x];if(!t)continue;
+   const uint16_t t=rows[size_t(y)*sw+x];if(!t)continue;
    for(int i=0;i<4;++i)if(tags[i]==t || !tags[i]){tags[i]=t;++hits[i];break;}
   }
   int best=0;for(int i=1;i<4;++i)if(hits[i]>hits[best])best=i;
-  if(!hits[best] || tags[best]>=ResidentEffects::kMotionTagCapacity)return false;
-  const float* v=&motionCpu[size_t(tags[best])*8];
+  return hits[best] && tags[best]<ResidentEffects::kMotionTagCapacity?tags[best]:uint16_t(0);
+ }
+ bool tagLag(uint16_t tag,float lag,float& ox,float& oy) const {
+  ox=oy=0;
+  if(!tag || motionCpu.size()<ResidentEffects::kMotionTagCapacity*8)return false;
+  const float* v=&motionCpu[size_t(tag)*8];
   const float* e=v+4;
   const float f=std::clamp(1.f-(v[3]+1.f-lag)/std::max(v[2],1.f),0.f,1.f);
   ox=e[0]-v[0]*f;oy=e[1]-v[1]*f;
@@ -1390,18 +1499,18 @@ struct ResidentEffects::Impl {
  void particlePass(float lag){
   if(!composed.valid || std::abs(lag-composed.lag)<.004f)return;
   auto& p=*composedParams;
-  const bool particles=composed.binGroups && composed.frameDt>0;
+  // The composite draws few particles itself once the full-resolution layers are on.
+  const bool particles=composed.binGroups && composed.frameDt>0 && (!p.fullResFx || nativeSecondsLeft>0);
   const int w=sw,h=sh;
   bool shadows=false,glyphs=false;
   std::array<CombatGlyphGpu,kCombatGlyphCapacity> moved;
   if(motionValid){
-   const int shift=sourceMode==2?68:0;
-   // Skip the 420-caster CPU scan and shadow re-marking pass when 2D contact shadows
-   // are disabled (always off under Hardware Ray Tracing and native-grid testGfx).
-   if((p.mask & TestGraphicsEffectMask)==0 && (p.visualLevels & (3u<<4))!=0){
-    for(unsigned i=0;i<p.casterCount;++i){
-     const auto& c=p.casters[i];float ox,oy;
-     spriteLag(int(c.x)+shift,int(c.y),int(c.x+c.w)+shift-1,int(c.y+c.h)-1,lag,ox,oy);
+   // Skip re-marking when 2D contact shadows are disabled (always off under Hardware
+   // Ray Tracing outside the native grid).
+   if((p.visualLevels & (3u<<4))!=0){
+    for(unsigned i=0;i<p.casterCount && i<casterTags.size();++i){
+     float ox,oy;
+     tagLag(casterTags[i],lag,ox,oy);
      if(ox!=p.casterLag[i].x || oy!=p.casterLag[i].y)shadows=true;
      p.casterLag[i]={ox,oy,0,0};
     }
@@ -1462,6 +1571,7 @@ struct ResidentEffects::Impl {
   }
   unbind();
   ID3D11ShaderResourceView* srvs[14];for(size_t i=0;i<14;++i)srvs[i]=composed.srvs[i].Get();
+  bindPools();
   auto linear=sampler.Get();ctx->CSSetSamplers(0,1,&linear);ctx->CSSetShaderResources(0,14,srvs);
   auto combatSrv=combatGlyphSRV.Get();ctx->CSSetShaderResources(16,1,&combatSrv);
   auto combatTileSrv=combatTileSRV.Get();ctx->CSSetShaderResources(17,1,&combatTileSrv);
@@ -1472,7 +1582,7 @@ struct ResidentEffects::Impl {
   else if(composed.dxr){auto gcb=giConstants.Get();ctx->CSSetConstantBuffers(1,1,&gcb);}   // volumetric constants only
   else{ID3D11Buffer* noGi=nullptr;ctx->CSSetConstantBuffers(1,1,&noGi);}
   auto bodies=composed.bodies.Get();ctx->CSSetShaderResources(14,1,&bodies);
-  ID3D11UnorderedAccessView* u[6]{};u[0]=outputHdrUAV.Get();u[1]=outputUAV.Get();ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);
+  ID3D11UnorderedAccessView* u[6]{};u[0]=outputHdrUAV.Get();u[1]=outputUAV.Get();u[2]=p.fullResFx?filmLightUAV.Get():nullptr;ctx->CSSetUnorderedAccessViews(0,6,u,nullptr);
   ctx->CSSetShader(cs[3].Get(),nullptr,0);ctx->Dispatch((w+7)/8,(h+7)/8,1);
   if(motionValid){
    ID3D11UnorderedAccessView* noOut[2]{};ctx->CSSetUnorderedAccessViews(0,2,noOut,nullptr);
@@ -1526,9 +1636,10 @@ struct ResidentEffects::Impl {
   d.bloomStrength=useHdr?(.14f+float(s.glow)*.07f):0.f;
   d.hiResDxr=(useHdr && sw<=560 && sh<=256 && dxrDenoiseSRV[1])?1.f:0.f;
   const bool fireLive=fireLiveUntil>0.f;
-  d.padding2=(!testGfx && s.enhance && s.fire && fireLive)?float(fxTick%65536u)+phase:-1.f; // blast fire clock for hiresFire
+  const bool fullRes=composedParams->fullResFx && s.filter<8;
+  d.padding2=(!testGfx && s.enhance && s.fire && fireLive && !fullRes)?float(fxTick%65536u)+phase:-1.f; // blast fire clock for hiresFire
   d.zoom=std::max(zoom,0.f);
-  static constexpr float volHaze[]{0.f,.035f,.065f,.10f};
+  static constexpr float volHaze[]{0.f,.012f,.020f,.028f};
   d.volSmoothScale=(useHdr && d.hiResDxr>.5f && s.vol_light>0)?volHaze[std::clamp(s.vol_light,0,3)]:0.f;
   d.padD1=testGfx?1.f:0.f;
   if(testGfx && combatPresentation){d.heroRect[0]=heroRects[0];d.heroRect[1]=heroRects[1];d.heroLight=heroLight;}
@@ -1538,7 +1649,7 @@ struct ResidentEffects::Impl {
   updateDynamic(displayConstants.Get(),d);auto cb=displayConstants.Get();ctx->PSSetConstantBuffers(1,1,&cb);
   DisplayFxGpu fx{};
   if(s.player_marker>0 && s.player_marker<=4 && s.filter<8){
-   for(int p=0;p<2;++p){
+   for(int p=0;p<(s.player_marker==4?markers::fighters:2);++p){
     const auto& foot=playerFeet[p];
     if(!foot.visible)continue;
     float mx=float(foot.x-markers::originX+(sourceMode==2?68:0));
@@ -1553,6 +1664,8 @@ struct ResidentEffects::Impl {
      if(foot.bank<0 || !s.pixel_rim_intensity)continue;
      const float x=float(foot.x+(sourceMode==2?68:0)),y=float(foot.y);
      fx.footMarker[p]={x,y,4.f,float(foot.bank)};
+     const auto& ink=markers::rim_inks[p];
+     fx.rimInk[p][0]=ink.top;fx.rimInk[p][1]=ink.inner;fx.rimInk[p][2]=ink.outer;fx.rimInk[p][3]=ink.corner;
      fx.rimShift[p]={mx+markers::originX-x,my+markers::originY-y,markers::rim_alpha(s.pixel_rim_intensity)/255.f,0.f};
     }else fx.footMarker[p]={mx,my,float(s.player_marker),1.f};
    }
@@ -1561,7 +1674,7 @@ struct ResidentEffects::Impl {
   }
   fx.anamorphicStrength=(useHdr && s.enhance && !s.reduce_flashing)?(.10f+float(s.glow)*.05f):0.f;
   fx.eyeExposure=(useHdr && s.enhance && !s.reduce_flashing)?eyeExposure:1.f;
-  if(useHdr && s.enhance && s.shockwaves && !activeWaves.empty()){
+  if((useHdr || (fullRes && !s.reduce_motion)) && s.enhance && s.shockwaves && !activeWaves.empty()){
    for(const auto& wv:activeWaves){
     if(fx.waveCount>=8)break;
     const float t=std::clamp(wv.age/std::max(wv.maxAge,1e-3f),0.f,1.f);
@@ -1609,6 +1722,8 @@ struct ResidentEffects::Impl {
    ID3D11ShaderResourceView* layers[]{fine.detailView(),fine.mistView()};
    ctx->PSSetShaderResources(21,2,layers);
   }
+  if(fullRes)fullFx.bind(ctx.Get(),filmLightSRV.Get());else FxLayers::unbind(ctx.Get());
+  roomSurfaces.bind(ctx.Get(),s.filter<8 && w>=int(sw)*3/2);
   updateDynamic(displayFxConstants.Get(),fx);auto fcb=displayFxConstants.Get();ctx->PSSetConstantBuffers(8,1,&fcb);
   auto srv=outputSRV.Get();ctx->PSSetShaderResources(0,1,&srv);auto filtered=s.filter==9?postSRV.Get():filteredSRV.Get();ctx->PSSetShaderResources(2,1,&filtered); // mode 9 (Modern clean) shows the post pass; 8 shows the CRT chain
   ID3D11ShaderResourceView* protectedSources[]={usesShadowlessFrame?shadowlessSRV.Get():indicesSRV.Get(),shadowSRV.Get()};
@@ -1733,14 +1848,29 @@ struct ResidentEffects::Impl {
   syncMotion=s.vsync;
   if(!menuScene && motionLag>=0)particlePass(motionLag);
   if(!menuScene && s.enhance && s.particle_budget)fine.render(ctx.Get(),motionLag);
+  if(!menuScene && composed.valid && composedParams->fullResFx){
+   fullFx.render(device.Get(),ctx.Get(),constants.Get(),poolSRV.Get(),poolsReady?poolLightSRV.Get():nullptr,
+                 usesShadowlessFrame?shadowlessSRV.Get():indicesSRV.Get(),sw,sh,baseW>0?baseW:w,baseH>0?baseH:h,
+                 composed.binGroups>0,std::max(motionLag,0.f)*composed.frameDt,frame,fxSeconds,s.reduce_flashing,s.reduce_motion);
+  }
   // Exclusive fullscreen tears natively; ALLOW_TEARING is invalid there.
   useTearing=supportsTearing&&!s.vsync&&!inExclusive;
   if(menuScene&&menuStatic)drawMenuPoster(width,height);
   else if(menuScene)drawMenuScene(width,height);
   else{
   const bool crtActive=s.filter>=5&&active==s.filter&&chain;
+  // The CRT shaders start from the arcade's own pixels.
+  if(crtActive || !composed.valid || !roomSurfaces.wanted())roomSurfaces.hide();
+  else{
+   const bool gliding=motionValid && motionLag>=0 && s.filter<8;
+   roomSurfaces.render(device.Get(),ctx.Get(),usesShadowlessFrame?shadowlessSRV.Get():indicesSRV.Get(),paletteSRV.Get(),
+                       outputSRV.Get(),composedHdr?outputHdrSRV.Get():nullptr,gliding?motionTagSRV.Get():nullptr,gliding?outputBackSRV.Get():nullptr,
+                       gliding && composedHdr?outputBackHdrSRV.Get():nullptr,sw,sh,baseW>0?baseW:w,baseH>0?baseH:h);
+  }
   shownFilter=s.filter;shownPath=crtActive?1:s.filter>=4?2:0;
-  const bool needPost=crtActive || (s.filter>=4 && !composedHdr && motionLag<0);
+  // Modern's glow and sharpening run once at page size, unless something finer than the page is to be shown.
+  const bool pageOnly=!composedHdr && motionLag<0 && !(composed.valid && composedParams->fullResFx) && !roomSurfaces.active();
+  const bool needPost=crtActive || (s.filter>=4 && pageOnly);
   const bool motionChanged=motionLag>=0 && (motionValid || composed.binGroups) && std::abs(motionLag-postLag)>=.004f;
   if(needPost && (postFrame!=frame||postGlow!=s.glow||postSharpen!=s.sharpen||postMarker!=s.player_marker||postRim!=s.pixel_rim_intensity||motionChanged)){
    PcSettings pre=s;pre.filter=4;
@@ -1756,7 +1886,7 @@ struct ResidentEffects::Impl {
    libra_viewport_t viewport{0,0,unsigned(fw),unsigned(fh)};frame_d3d11_opt_t options{};options.version=0;options.frame_direction=1;options.total_subframes=options.current_subframe=1;auto e=chainFrame(&chain,ctx.Get(),size_t(frame),postSRV.Get(),filteredRTV.Get(),&viewport,nullptr,&options);if(e){failedPreset=s.filter;active=-1;throw std::runtime_error(libraFailure("D3D11 CRT frame failed",e));}
    chainPost=postSerial;chainMode=s.filter;chainHandle=static_cast<void*>(chain);++chainFrames;}
    PcSettings final=s;final.filter=8;final.glow=final.sharpen=0;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
-  else if(s.filter>=4 && !composedHdr && motionLag<0){PcSettings final=s;final.filter=9;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
+  else if(s.filter>=4 && pageOnly){PcSettings final=s;final.filter=9;quad(target.Get(),x,y,w,h,final,dx,dy,true,false,zoom,panActive);}
   else if(s.filter>=4){PcSettings final=s;final.filter=4;quad(target.Get(),x,y,w,h,final,dx,dy,true,motionLag>=0,zoom,panActive);}
   else quad(target.Get(),x,y,w,h,s,dx,dy,true,true,zoom,panActive);
   if(replayRecord&&replayTag!=replayLast)replayCapture(s);
@@ -2023,7 +2153,9 @@ const std::string& ResidentEffects::dxr_error() const{return impl_->hardware.err
 const LightingFrame* ResidentEffects::dxr_frame() const{return impl_->hardware.last_frame();}
 bool ResidentEffects::prepare_dxr(){return prepare() && impl_->hardware.prepare(impl_->device.Get(),impl_->ctx.Get());}
 bool ResidentEffects::prepare_dxr_async(){if(!prepare())return false;impl_->hardware.prepare_async(impl_->device.Get(),impl_->ctx.Get());return true;}
+bool ResidentEffects::full_resolution_effects()const{return impl_ && !native_effects_only && impl_->fullFx.ready();}
 bool ResidentEffects::prepare(){STV_RESIDENT_TRY(impl_->init())}
+void ResidentEffects::set_room_page(std::span<const uint16_t> bare){impl_->pendingRoom=bare;}
 void ResidentEffects::set_motion_layer(std::span<const uint16_t> tags,std::span<const uint16_t> background,std::span<const float> motion,std::span<const float> motion_ext){
  impl_->pendingTags=tags;impl_->pendingBack=background;impl_->pendingMotion=motion;impl_->pendingMotionExt=motion_ext;}
 void ResidentEffects::set_show_layer(std::span<const uint32_t> pixels,int width,int height,uint64_t serial){

@@ -72,6 +72,8 @@ struct LightingFrame {
     std::vector<GpuLight> lights;
     std::array<float, 4> floor{}; // anchored current floor, light-map space
     unsigned staticLights{}, previousRoomLights{}, studioLights{}, dynamicLights{};
+    // Authored lamps at the head of each room's block of `lights` (no blasts or cues).
+    unsigned rigLights{}, previousRigLights{};
     std::array<float, 4> previousFloor{};
     RoomMood previousMood{};
     unsigned gates{}, previousGates{};
@@ -102,7 +104,7 @@ class RoomLightRig {
         Anchor anchor{};
         RoomMood mood{};
         std::array<GpuLight, MaxRoomLights> lights{};
-        size_t count{};
+        size_t count{}, rig{};
         float cameraX{}, cameraY{};
         unsigned gates{};
         float leftGate{};

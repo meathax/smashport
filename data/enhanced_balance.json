@@ -363,9 +363,9 @@
       "pc": "0xffee6280",
       "instruction": "CLR A5",
       "operands": [["R", "A5", null]],
-      "policy": "tank_shot_min_speed",
+      "policy": "tank_shot_default_velocity",
       "source": "TANK.ASM:1563",
-      "role": "TANK.ASM:1563 CBALL right after the tank velocity is loaded into A6/A7 (RETAIN TANK VELOCITY). Live Widescreen: drops any inherited tank velocity component that opposes the shot direction, so a boosted tank backing away from its aim can no longer cancel the 1.6 px/f cannonball into a crawl that stalls the room clear. Classic retains retail."
+      "role": "Widescreen CBALL clears inherited tank motion in A6/A7 before the retail XVL/YVL additions. Each direction uses its stationary launch velocity. Classic retains retail inheritance."
     }
   ]
 }

@@ -1,6 +1,14 @@
 {
   "note": "Typed enhanced-profile geometry. Source-annotated points bind to accepted source matches; explicit PC points additionally verify retail instruction shape and immediate. Geometry is selected by enhanced_scene(m), preserving native attract and diagnostics.",
   "points": [
+    {"name": "dome_exit_line_1", "pc": "0xffeca640", "instruction": "ADDI {L1},A9", "reference_imm": "0x003000c4", "enhanced_imm": "0x0030010c"},
+    {"name": "dome_exit_line_2", "pc": "0xffeca7f0", "instruction": "ADDI {L1},A9", "reference_imm": "0x005000c4", "enhanced_imm": "0x0050010c"},
+    {"name": "dome_exit_line_3", "pc": "0xffeca8f0", "instruction": "ADDI {L1},A9", "reference_imm": "0x007000c4", "enhanced_imm": "0x0070010c"},
+    {"name": "dome_exit_line_4", "pc": "0xffeca9f0", "instruction": "ADDI {L1},A9", "reference_imm": "0x009000c4", "enhanced_imm": "0x0090010c"},
+    {"name": "dome_exit_line_5", "pc": "0xffecaaf0", "instruction": "ADDI {L1},A9", "reference_imm": "0x00b000c4", "enhanced_imm": "0x00b0010c"},
+    {"name": "dome_exit_line_6", "pc": "0xffecabf0", "instruction": "ADDI {L1},A9", "reference_imm": "0x00d000c4", "enhanced_imm": "0x00d0010c"},
+    {"name": "dome_exit_camera_x", "pc": "0xffecad10", "instruction": "MOVI {L1},A0", "reference_imm": "0x0ec20000", "enhanced_imm": "0x127d0000"},
+    {"name": "dome_exit_world_yx", "pc": "0xffecadd0", "instruction": "MOVI {L1},A0", "reference_imm": "0x029e0ec2", "enhanced_imm": "0x029e127d"},
     {"name": "tank_patrol_left", "pc": "0xffede780", "instruction": "MOVI {L1},A2", "reference_imm": "0x005f0058", "enhanced_imm": "0x005f005c"},
     {"name": "tank_patrol_right", "pc": "0xffede7b0", "instruction": "MOVI {L1},A3", "reference_imm": "0x00d4013a", "enhanced_imm": "0x00d401c7"},
     {"name": "tank_turn_left", "pc": "0xffedeb40", "instruction": "MOVI {L1},A2", "reference_imm": "0x0055004e", "enhanced_imm": "0x00550052"},
@@ -745,6 +753,16 @@
       "role": "INIT_GAME camera hold: full137px extra actor path needs100 ticks; camera scroll605 vs472 at3px/tick supplies44, so hold grows56. Other wave waits stay original.",
       "reference_imm": "0x000000c8",
       "enhanced_imm": "0x00000100"
+    },
+    {
+      "name": "cobra_entrance_hold",
+      "src": "WAVES.ASM:925>SLEEP:258",
+      "pc": "0xffe7aa30",
+      "instruction": "MOVI {W1},A0",
+      "condition": "cobra_entrance",
+      "role": "SNAKELST walks right until control returns. The wider scroll alone leaves 11.625 pixels of travel, so keep the scripted walk for eight more 11/8-pixel ticks.",
+      "reference_imm": "0x0000003c",
+      "enhanced_imm": "0x00000044"
     },
     {
       "name": "hud_p1_meter_reset",

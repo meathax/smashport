@@ -2,6 +2,7 @@
 // midyunit_v.cpp / midyunit_m.cpp / tms34010.cpp / screen.cpp for lockstep;
 // divergences from MAME are marked "MAME:" where MAME's own behaviour is kept.
 #include "stv/gsp/machine.hpp"
+#include "stv/gsp/stock_pictures.hpp"
 #include "stv/gsp/variant_emblems.hpp"
 #include <cstdlib>
 #include "sprite_shadows.hpp"
@@ -145,6 +146,10 @@ void Machine::object_inserted(u32 node) {
     const u32 offset = node - object_pool_base;
     if (offset >= object_slots * object_stride || offset % object_stride) return;
     if(!drawn_history.empty())drawn_history[offset / object_stride].fill({});   // a new occupant: no motion from the old one
+    // MPROC keeps the address a process was woken at in PWAKE (+0xe0) until it sleeps. ADPCS1 never sleeps.
+    const u32 process = c.a[13];
+    machine_gore[offset / object_stride] = process >= 0x01000000u && process < 0x010ffd00u && !(process & 15u) &&
+                                          rlong(*this, process + 0xe0) == machine_gore_process;
     // Retail GANIOF/GETANIXY: ANI offset from the image header, reflected by flips.
     const u32 image = rlong(*this, node + 0x130), size = rlong(*this, node + 0xf0);
     u32 off = image ? rlong(*this, image + 0x20) : 0;
@@ -1130,12 +1135,14 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
            variant_emblem_begin(node,command,width,height,(command & 0x10) ? -1 : 1,offset >> 3,rowbytes,pal)==1)
             dma_tint=0;   // a variant icon never takes the solid recolour; its emblem identifies it
     }
-    if(valid_rec && enhanced && variants_active() && enemy_floor_frame!=frame_number && !display_queue_coverage.empty() && display_queue_coverage[rec_idx]==world_ink)
+    const u8 queued_ink=valid_rec && !display_queue_coverage.empty() ? display_queue_coverage[rec_idx] : 0;
+    const bool world_sprite=queued_ink==world_ink || queued_ink==shield_ink;
+    if(world_sprite && enhanced && variants_active() && enemy_floor_frame!=frame_number)
         if(const u32 node=display_queue_torso[rec_idx].node)enemy_floor_dma(node,command,xpos,width,height);
     dma_object_tag=0;
     dma_object_depth=(valid_rec && !display_queue_depth.empty()) ? display_queue_depth[rec_idx] : kDepthBackground;
-    const bool queued_blast=valid_rec && rec_idx<display_queue_blast.size() && display_queue_blast[rec_idx]!=0;
-    if(valid_rec && !vram_tag.empty() && display_queue_coverage[rec_idx]==world_ink){
+    const bool queued_blast=valid_rec && rec_idx<display_queue_blast.size() && display_queue_blast[rec_idx]==1;
+    if(world_sprite && !vram_tag.empty()){
         const u32 node=display_queue_torso[rec_idx].node,at=node-object_pool_base;
         if(node && at<object_slots*object_stride && at%object_stride==0){
             const usize slot=at/object_stride;
@@ -1160,12 +1167,15 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
                                     ((u32(history[0].y)&0xffffu)!=0x8000u));
             const bool still=same01 && !need_settle;
             dma_object_tag=u16(slot+1);
-            // Explosion frames (EXPb1..9, KBM1..7, ZOOM4) keep their tag and
+            // Explosion frames (EXPb1..9, KBM1..7, ZOOM4) and wall flashes keep their tag and
             // per-pixel blast_tag_bit so hide_stock_blasts replaces them with
             // the sprite-free floor even if the slot is later reused on the
             // other VRAM page.
-            const bool blast=queued_blast || is_stock_blast_image(rlong(*this,node+0x130));
-            if(still && !blast)dma_object_tag=0;
+            const u32 image=rlong(*this,node+0x130);
+            const bool blast=queued_blast || is_stock_blast_image(image) || pictures::wall_flash(image);
+            // Bodies coming apart, wreckage and shots always leave the sprite-free page: the room's floor is made from it.
+            const bool redrawn=rec_idx<display_queue_blast.size() && display_queue_blast[rec_idx]>=2;
+            if(still && !blast && !redrawn)dma_object_tag=0;
             if(blast)dma_object_tag=u16(dma_object_tag | blast_tag_bit);
         }
     } else if(valid_rec && !queued_positions.empty() && !display_queue_coverage.empty() &&
@@ -1184,7 +1194,7 @@ void Machine::dma_draw(u16 command, int width, int height, int xpos, int ypos, s
         dma_tint=0;
         return;
     }
-    const u8 foreground=valid_rec && !display_queue_coverage.empty() ? display_queue_coverage[rec_idx] : 0;
+    const u8 foreground=queued_ink==world_ink && rec_idx<display_queue_blast.size() && display_queue_blast[rec_idx]==2 ? gore_ink : queued_ink;
     const int dx = (command & 0x10) ? -1 : 1;
     const u16 color = pal | colorlo;
     u32 off = offset >> 3;
@@ -2006,30 +2016,48 @@ void Machine::ww_slow(u32 a, u16 v) {
                     const auto field=[&](u32 off){return ram[(node+off-0x01000000)>>4];};
                     const auto oid=field(0x150);
                     const u32 qimg=u32(field(0x130)) | (u32(field(0x140))<<16);
-                    is_blast=is_stock_blast_image(qimg) ? 1 : 0;
+                    is_blast=is_stock_blast_image(qimg) || pictures::wall_flash(qimg) ? 1 :
+                             is_stock_gore_image(qimg) && !oid && is_machine_gore(node) ? 1 :
+                             is_stock_gore_image(qimg) || (!oid && pictures::torn_snake(qimg)) ? 2 :
+                             pictures::shot(oid) || pictures::flame(qimg) || pictures::lightning(qimg) ||
+                             (!oid && pictures::wreck(qimg)) ? 3 : 0;   // 3: see pictures
                     // ADDBLOCK stores the tile's BAKBITS pointer in OPLINK.
                     // GETOBJ clears OPLINK but leaves the previous occupant's OID.
                     const u32 link=u32(field(0x160)) | (u32(field(0x170))<<16);
                     const bool roomTile=link-0x010dadd0u<10000u;
                     const bool lives=oid==6 && field(0xf0)==52 && field(0x100)==56;
+                    // A prize and its name are part of the panel that shows them, as its digits are.
+                    const bool announced=!oid && (pictures::prize(qimg) || pictures::prize_name(qimg)) &&
+                                         s16(field(0x90)-ram[(0x01000290u-0x01000000u)>>4])<60;
+                    // 0x0707 (SUBTIME) is the digit in the CONTINUE window, drawn over the room like the words around it.
                     const bool scoreObj=lives || oid==0x0702 || oid==0x0703 || oid==0x0704 ||
-                                        oid==0x0707 || (oid>=0x070b && oid<=0x070e);
+                                        (oid>=0x070b && oid<=0x070e) || announced;
                     const bool front=!roomTile && !scoreObj && ((caller==0xffe01530 && oid!=6 && ((oid>>8)&63)!=26) ||
                           ((caller==0xffe01370 || caller==0xffe01530) && (oid==2 || oid==3 || (oid>>8)==7)));
                     if(front){
                         const bool overlay=oid==1 || oid==2 || oid==3 || (oid&0x1f00)==0x0700;
-                        coverage=overlay ? overlay_ink : world_ink;
+                        // SUBRNG1/2 keep their identity through scanout, including the blinking cel.
+                        coverage=overlay ? overlay_ink : (oid==0x4103 || oid==0x4104) ? shield_ink : world_ink;
+                    }
+                    // The strips of the front wall: room tiles 8 to 15 rows high along the bottom of the room
+                    // that is entered or shown. Its ledge stands in front of the floor's last rows.
+                    if(roomTile && field(0x100)>=8 && field(0x100)<=16){
+                        const s16 row=s16(field(0x90));
+                        const auto low=[&](u16 top){const int y=s16(row-top);return y>=236 && y<=246;};
+                        if(low(ram[(0x010ee090u-0x01000000u)>>4]) || low(ram[(0x01000290u-0x01000000u)>>4]))
+                            coverage=front_wall_ink;
                     }
                 }
-                display_queue_torso[q_idx]={coverage?node:0,c.cyc};
+                const bool sprite=coverage && coverage!=front_wall_ink;
+                display_queue_torso[q_idx]={sprite?node:0,c.cyc};
                 display_queue_coverage[q_idx]=coverage;
                 if(q_idx<display_queue_blast.size())display_queue_blast[q_idx]=is_blast;
-                s32 q_depth=coverage==overlay_ink ? kDepthHud : kDepthBackground;
+                s32 q_depth=coverage==overlay_ink ? kDepthHud : coverage==front_wall_ink ? kDepthFrontWall : kDepthBackground;
                 if(!queued_positions.empty()){
                     auto& queued=queued_positions[q_idx];
                     queued={};
                     const s16 camx=s16(ram[(0x01000280u-0x01000000u)>>4]),camy=s16(ram[(0x01000290u-0x01000000u)>>4]);
-                    if(coverage==world_ink){
+                    if(coverage==world_ink || coverage==shield_ink){
                         // Exact 16.16 fixed-point world animation anchor (OXVAL/OYVAL + OANIOFF):
                         // sub-pixel smooth and immune to animation cel-width shifts.
                         const u32 oxval=u32(ram[(node+0x60-0x01000000u)>>4]) | (u32(ram[(node+0x70-0x01000000u)>>4])<<16);

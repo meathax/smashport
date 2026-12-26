@@ -9,6 +9,9 @@ namespace stv::host {
 class ResidentEffects {
 public:
  ResidentEffects();~ResidentEffects();
+ // Tests set this to check the native-page gore, fire and sparks: the look of a build without effects.fxpack.
+ static inline bool native_effects_only=false;
+ bool full_resolution_effects() const; // effects.fxpack has loaded and its layers are in use
  bool prepare();
  bool prepare_dxr();
  // Starts DXR setup on a worker; frames composed before it finishes use the
@@ -31,6 +34,9 @@ public:
  static constexpr size_t kMotionTagCapacity = 448;   // Machine::motion_tag_count (6 companion bodies: AI roster + players 3/4)
  void set_motion_layer(std::span<const uint16_t> tags,std::span<const uint16_t> background,
                        std::span<const float> motion,std::span<const float> motion_ext={});
+ // The room without its moving figures (Machine::presentation_back) for the next update_arcade, laid out like its indices:
+ // the drawing that the full-resolution floor is made from. Empty, or never given: the page's own pixels.
+ void set_room_page(std::span<const uint16_t> bare);
  // GPU-native game-show canvas (547x256 or 410x256 colour-keyed B8G8R8A8, uploaded
  // only when `serial` changes) and sub-pixel aim crosshairs, composited directly
  // on the GPU without touching the 4K GDI overlay.

@@ -27,6 +27,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <string_view>
 #include <vector>
 
 namespace stv::gsp {
@@ -42,6 +43,7 @@ constexpr u32 kFreeBase = 0xFF801000u;   // unused maindata space for relocated 
 constexpr int kPitch = 472;              // room pitch in world pixels
 constexpr int kArenaW = 391;             // arena template width (390..392 in practice)
 constexpr int kRackupW = 393;            // bonus rack-up screen template width
+constexpr u32 kVerticalPassage = 0xFFF6C690u; // shared by all three circuits
 
 struct Rom {
     std::vector<u16>& data;
@@ -59,6 +61,183 @@ int column(int x, int x0) { return int(std::lround(double(x - x0) / kPitch)); }
 int arena_x(int x, int widen) {
     const int m = x - 5, shift = (410 + widen - (kArenaW + widen)) / 2 - 5;
     return x + (m < 149 ? 0 : m < 242 ? widen / 2 : widen) + shift;
+}
+
+// The widened studio exposes 68/69 new columns of side wall between the corner and
+// the TV frame. Rather than stretching one wall column across them, dress the bay as
+// more of the same set: the steel rail and red/blue stripes run on, over a bulb-lit
+// show poster (the host's "big money, big prizes") between two steel pilasters. Every
+// value is an index into the wall block's own palette (FFFA2F90).
+constexpr int kStudioBayH = 106, kPosterW = 34, kPosterH = 41;
+// '.' background, k black, W white, Y/O yellow/orange, R/r red, B/c green, u/d blue.
+// The game cycles pens 58-60 (Y pulses with the bulbs) and 61-63 (left out: they change hue).
+constexpr std::array<std::string_view, kPosterH> kPosterMoney{{
+    "..................................",
+    ".....WWWWWWk..WWWWWWk..WWWWWWk....",
+    ".....WWkkkkWWkkkWWkkkWWkkkkkkk....",
+    ".....WWWWWWkkk..WWk..WWk.WWWWk....",
+    ".....YYkkkkYYk..YYk..YYk.kkYYk....",
+    ".....YYk...YYk..YYk..YYk...YYk....",
+    ".....YYYYYYkkkYYYYYYkkkYYYYYYk....",
+    ".....kkkkkkk..kkkkkkk..kkkkkkk....",
+    "..................................",
+    "................RR................",
+    "...............RRRR.......RRR.....",
+    ".......RR.....RROORR...RRRRRR.....",
+    ".......RRRRRRRROOOORRRRROOOR......",
+    ".......ROOOOOOOOYYOOOOOOOOOR......",
+    ".......ROOOOOOOkkkYOOOOYOORR......",
+    ".......ROOOYYkkkBkkkYYYYOOR.......",
+    "......RROOOYkBBBBBBBkYYYOORR......",
+    "..RRRROOOOOkBBBkBkBBBkYYOOORRR....",
+    "RRROOOOOOYYkBBkkBkkkkkYYOOOOORRR..",
+    "RRROOOYYYYYkBBBkBkkkYYYYYYYOOORR..",
+    "..RROOOYYYYYkBBBBBBkkYYYYYOOORR...",
+    "...RRROOOYYYYkkcBcBBBkYYYOOORR....",
+    ".....RROOOYkkkkkckkcccYYYOORR.....",
+    ".....RROOYYkcckkckkcckYYYOOOR.....",
+    "....RROOOYYkccckckcckYYYYYOORR....",
+    "....RROOOOOOkcccccckYYYYYYYOORR...",
+    "...RRROOOOOOYkkkckkkYOOOOOOOOORR..",
+    "...RRRRRRRROOYYkkkYYYOORRRRRRRRR..",
+    ".........RROOYYOOOOOOOORR.........",
+    "..........ROOOOORROOOORR..........",
+    "..........ROOOORRRRROORR..........",
+    "..........ROORRR...RRRR...........",
+    "..........RRRR.......RR...........",
+    "....Wk..WkRWWk.Wk.WkWWWWkWk..Wk...",
+    "....WWkWWkWkkWkWWkWkWkkkkkWkWkk...",
+    "....WkWkWkWk.WkWkWWkWWWk..kWkk....",
+    "....YkkkYkYk.YkYkkYkYkkk...Yk.....",
+    "....Yk..YkYk.YkYk.YkYk.....Yk.....",
+    "....Yk..YkkYYkkYk.YkYYYYk..Yk.....",
+    "....kk..kk.kkk.kk.kkkkkkk..kk.....",
+    "..................................",
+}};
+constexpr std::array<std::string_view, kPosterH> kPosterPrizes{{
+    "..................................",
+    ".....WWWWWWk..WWWWWWk..WWWWWWk....",
+    ".....WWkkkkWWkkkWWkkkWWkkkkkkk....",
+    ".....WWWWWWkkk..WWk..WWk.WWWWk....",
+    ".....YYkkkkYYk..YYk..YYk.kkYYk....",
+    ".....YYk...YYk..YYk..YYk...YYk....",
+    ".....YYYYYYkkkYYYYYYkkkYYYYYYk....",
+    ".....kkkkkkk..kkkkkkk..kkkkkkk....",
+    "..................................",
+    "................RR................",
+    "...............RRRR.......RRR.....",
+    ".......RR.....RROORR...RRRRRR.....",
+    ".......RRRRRRRROOOORRRRROOOR......",
+    ".......ROOOOkkkOYYkkkOOOOOOR......",
+    ".......ROOOkRRRkYkRRRkOYOORR......",
+    ".......ROOkRkrRkRkRrkRkYOOR.......",
+    "......RROOOkrrRRRRRrrkYYOORR......",
+    "..RRRROOOkkkkkkRRrkkkkkkOOORRR....",
+    "RRROOOOOOkuuuuuRRruuuuukOOOOORRR..",
+    "RRROOOYYYkuuuuuRRruuuuukYYYOOORR..",
+    "..RROOOYYkkkkkkRRrkkkkkkYYOOORR...",
+    "...RRROOOYkuuuuRRrudddkYYOOORR....",
+    ".....RROOOkuuuuRRrudddkYYOORR.....",
+    ".....RROOYkuuuuRRrudddkYYOOOR.....",
+    "....RROOOYkuuuuRRrudddkYYYOORR....",
+    "....RROOOOkuuuuRRrudddkYYYYOORR...",
+    "...RRROOOOkuuuuRRrudddkOOOOOOORR..",
+    "...RRRRRRRkkkkkkkkkkkkkRRRRRRRRR..",
+    ".........RROOYYOOOOOOOORR.........",
+    "..........ROOOOORROOOORR..........",
+    "..........ROOOORRRRROORR..........",
+    "..........ROORRR...RRRR...........",
+    "..........RRRR.......RR...........",
+    "...WWWk.WWWkRWWWkWWWWkWWWWk.WWWk..",
+    "...WkkWkWkkWkkWkkkkkWkWkkkkWkkkk..",
+    "...Wk.WkWk.Wk.Wk...WkkWWWk.kWWk...",
+    "...YYYkkYYYkk.Yk..Ykk.Ykkk..kkYk..",
+    "...Ykkk.YkYk..Yk.Ykk..Yk......Yk..",
+    "...Yk...YkkYkYYYkYYYYkYYYYkYYYkk..",
+    "...kk...kk.kkkkkkkkkkkkkkkkkkkk...",
+    "..................................",
+}};
+constexpr u8 poster_pen(char c) {
+    switch (c) {
+    case 'k': return 1;
+    case 'W': return 36;
+    case 'Y': return 58;
+    case 'O': return 30;
+    case 'R': return 22;
+    case 'r': return 19;
+    case 'B': return 45;
+    case 'c': return 44;
+    case 'u': return 13;
+    case 'd': return 7;
+    default: return 0;
+    }
+}
+std::vector<u8> studio_bay(int width, const std::array<u8, kStudioBayH>& wall,
+                           const std::array<std::string_view, kPosterH>& poster, bool mirrored) {
+    constexpr int pilaster = 10, top = 52, bottom = 102, stripes_end = 48;
+    const int x0 = pilaster + 2, x1 = width - pilaster - 3;
+    std::vector<u8> out(std::size_t(width) * kStudioBayH);
+    auto at = [&](int x, int y) -> u8& { return out[std::size_t(y) * std::size_t(width) + std::size_t(x)]; };
+    // Vertical shade ramp with the 2x2 checker the original walls use. num/den is 0..1.
+    auto shade = [](const auto& ramp, int num, int den, int x, int y) -> u8 {
+        const int last = int(ramp.size()) - 1, t = num * last, i = t / den;
+        constexpr int threshold[2][2] = {{1, 5}, {7, 3}};   // eighths
+        return ramp[std::size_t(std::min(last, i + ((t % den) * 8 > threshold[y & 1][x & 1] * den ? 1 : 0)))];
+    };
+    constexpr std::array<u8, 6> steel{31, 29, 28, 27, 24, 23};
+    constexpr std::array<u8, 5> blue{9, 7, 8, 5, 4};
+    constexpr std::array<u8, pilaster> column{27, 29, 31, 34, 34, 32, 29, 27, 23, 14};
+    constexpr std::array<u8, 5> frame{22, 21, 21, 21, 18};
+    constexpr std::array<u8, 9> collar{16, 24, 28, 31, 31, 28, 24, 16, 14};
+    for (int y = 0; y < kStudioBayH; ++y) for (int x = 0; x < width; ++x) {
+        const int edge = std::min(x, width - 1 - x);
+        const int centre = std::abs(2 * x - (width - 1));
+        u8 v = y < stripes_end ? wall[std::size_t(y)] : shade(steel, y - stripes_end, kStudioBayH - stripes_end, x, y);
+        if (y >= 4 && y <= 12 && ((edge >= 9 && edge <= 12) || centre <= 4)) {
+            v = collar[std::size_t(y - 4)];
+        } else if (y >= 15 && y <= 28) {
+            const bool rivet = edge == 3 || edge == 8 || edge == 15 || edge == 20 || edge == 25 || edge == 30;
+            if (edge == 11) v = 16;
+            else if (edge == 12) v = 34;
+            else if (rivet && (y == 17 || y == 26)) v = 36;
+            else if (rivet && (y == 18 || y == 27)) v = 16;
+        }
+        if (y > stripes_end && edge < pilaster) {
+            v = column[std::size_t(edge)];
+            if (y == 49) v = 36;
+            else if (y == 50 || y >= 104) v = 23;
+            else if (y == 103) v = 24;
+            else if ((y == 56 || y == 97) && (edge == 3 || edge == 4)) v = 16;
+            else if (y >= 62 && y <= 91 && edge >= 3 && edge <= 5)
+                v = y == 62 || y == 91 ? u8(17) : edge == 3 ? u8(21) : edge == 4 ? u8(22) : u8(19);
+        } else if (x >= x0 && x <= x1 && y >= top && y <= bottom) {
+            const int d = std::min({x - x0, x1 - x, y - top, bottom - y});
+            if (d < 5) v = frame[std::size_t(d)];
+            else if (y == top + 5 || x == x0 + 5) v = 4;       // shadow of the raised frame
+            else v = shade(blue, y - top - 5, bottom - top - 9, x, y);
+        } else if (x >= x0 - 1 && x <= x1 + 1 && y >= top - 1 && y <= bottom + 2) {
+            v = 3;
+        }
+        at(x, y) = v;
+    }
+    // Bulbs, 2x2, spaced evenly clockwise round the frame in the trim's three tones.
+    const int w = x1 - x0 - 3, h = bottom - top - 3, nx = (w + 3) / 6, ny = (h + 3) / 6;
+    int bulb = 0;
+    auto light = [&](int x, int y) {
+        const u8 v = u8(58 + bulb++ % 3);
+        at(x, y) = at(x + 1, y) = at(x, y + 1) = at(x + 1, y + 1) = v;
+    };
+    for (int k = 0; k < nx; ++k) light(x0 + 1 + k * w / nx, top + 1);
+    for (int k = 0; k < ny; ++k) light(x1 - 2, top + 1 + k * h / ny);
+    for (int k = 0; k < nx; ++k) light(x1 - 2 - k * w / nx, bottom - 2);
+    for (int k = 0; k < ny; ++k) light(x0 + 1, bottom - 2 - k * h / ny);
+    // The right bay mirrors the left, but its poster must still read left to right.
+    if (mirrored) for (int y = 0; y < kStudioBayH; ++y)
+        std::reverse(out.begin() + std::ptrdiff_t(y) * width, out.begin() + std::ptrdiff_t(y + 1) * width);
+    const int px = (width - kPosterW) / 2, py = top + 5;
+    for (int y = 0; y < kPosterH; ++y) for (int x = 0; x < kPosterW; ++x)
+        if (const u8 v = poster_pen(poster[std::size_t(y)][std::size_t(x)])) at(px + x, py + y) = v;
+    return out;
 }
 
 // Screen-relative X tables consumed by gameplay code (source table, L8 address from
@@ -533,10 +712,11 @@ bool apply_enhanced(Machine& m, int widen) {
     u32 free = kFreeBase;
     std::map<u32, u32> relocated;   // template module -> new module record
 
-    auto relocate_arena = [&](u32 mod) -> u32 {
+    auto relocate_module = [&](u32 mod) -> u32 {
         if (auto it = relocated.find(mod); it != relocated.end()) return it->second;
         const int xs = r.w(mod), ys = r.w(mod + 16), n = r.w(mod + 32);
-        if (xs < kArenaW - 1 || xs > kArenaW + 1) {
+        const bool passage = mod == kVerticalPassage;
+        if (!passage && (xs < kArenaW - 1 || xs > kArenaW + 1)) {
             relocated[mod] = mod;
             return mod;
         }
@@ -546,7 +726,8 @@ bool apply_enhanced(Machine& m, int widen) {
         const bool known_headers = hdrs == metal || hdrs == 0xFFF62AB0u ||
             hdrs == 0xFFF70370u || hdrs == 0xFFF82400u ||
             hdrs == 0xFFF8C050u || hdrs == 0xFFF94DC0u;
-        if (!known_headers || n <= 0 || n > 256 || widen <= 0 || widen > 256) {
+        if (!known_headers || n <= 0 || n > 256 || widen <= 0 || widen > 256 ||
+            (passage && (xs != 400 || ys != 102 || n != 27 || hdrs != 0xFFF62AB0u))) {
             m.fault("enhanced background is not a bound L8 template", mod);
             m.stop = true;
             return 0;
@@ -606,12 +787,18 @@ bool apply_enhanced(Machine& m, int widen) {
                 out.push_back(piece);
             }
         };
+        const auto front_strip = [](const B& b) { return b.w >= 150 && b.ht <= 17 && b.y >= 238; };
         auto extend = [&](const B& b, int extra, int insert, int from, int length, int x) {
             B dest = b;
             dest.x = u16(x);
             materialize(dest, b.w + extra, b.ht, [&](int dx, int y) {
                 const int sx = dx < insert ? dx : dx < insert + extra ?
                     from + (dx - insert) % length : dx - extra;
+                // The two mirrored front strips draw after the actors. Their inner
+                // 48 columns have a raised sill over the bottom entrance. Leave
+                // the floor clear up to the wall face without changing DMA size.
+                if (front_strip(b) && b.y + y < 245 && (b.x < 100 ? b.w - 1 - sx : sx) < 48)
+                    return u8(0);
                 return pixel(b, sx, y);
             });
         };
@@ -621,13 +808,56 @@ bool apply_enhanced(Machine& m, int widen) {
         };
         for (const B& b : original) {
             const int x = b.x, y = b.y, bw = b.w, bh = b.ht;
+            if (passage) {
+                // Keep the camera crew, walkway, gate and inner panels together.
+                // Grow only the two outside panels, without adding scroll objects.
+                if (x != 0 && x != 344) {
+                    move(b, wl);
+                    continue;
+                }
+                const bool left = x == 0;
+                if (b.h != 0x56 || bw != 56 || bh != 39 || y != 1 ||
+                    b.f != (left ? 0x4052 : 0x4042)) {
+                    m.fault("enhanced passage wall identity mismatch", mod);
+                    m.stop = true;
+                    return 0;
+                }
+                // The mirrored 56px panels overlap by two transparent columns.
+                // Repeat whole 54px bays. Absorb the remainder in plain metal
+                // (columns 20..33 from the outside), keeping each lamp intact.
+                const int extra = left ? wl : wr, width = bw + extra;
+                const int tail = extra % 54;
+                B dest = b;
+                if (!left) dest.x = u16(x + wl);
+                materialize(dest, width, bh, [&](int dx, int yy) {
+                    int col = left ? dx : width - 1 - dx;
+                    if (col >= 34 + tail) col = 2 + (col - tail - 2) % 54;
+                    else if (col >= 34) col = 33 - (33 + tail - col) % 14;
+                    return pixel(b, left ? col : bw - 1 - col, yy);
+                });
+                continue;
+            }
             if (mod == studio) {
                 // One rigid centre set keeps the podiums, cameras, door and
                 // scripted walking lane in the same relative coordinate space.
                 if (b.h == 0x000e) {
                     const bool left = x < 196;
-                    extend(b, left ? wl : wr, left ? 20 : bw - 20,
-                           left ? 19 : bw - 20, 1, left ? x : x + wl);
+                    if (bh != kStudioBayH) {
+                        m.fault("enhanced studio wall identity mismatch", mod);
+                        m.stop = true;
+                        return 0;
+                    }
+                    std::array<u8, kStudioBayH> wall;
+                    for (int yy = 0; yy < bh; ++yy) wall[std::size_t(yy)] = pixel(b, left ? 19 : bw - 20, yy);
+                    const int extra = left ? wl : wr, insert = left ? 20 : bw - 20;
+                    const auto bay = studio_bay(extra, wall, left ? kPosterMoney : kPosterPrizes, !left);
+                    B dest = b;
+                    dest.x = u16(left ? x : x + wl);
+                    materialize(dest, bw + extra, bh, [&](int dx, int yy) -> u8 {
+                        if (dx < insert) return pixel(b, dx, yy);
+                        if (dx >= insert + extra) return pixel(b, dx - extra, yy);
+                        return bay[std::size_t(yy * extra + dx - insert)];
+                    });
                 } else if (b.h == 0x0006) {
                     // The spectator banks are already mirrored repeating art.
                     // Overlap complete banks so transparent silhouettes join;
@@ -647,7 +877,7 @@ bool apply_enhanced(Machine& m, int widen) {
                 shift = x < 196 ? 0 : widen; // complete score bezels
             if (hdrs == 0xfff8c050u && b.h == 0x0082u && bw == 100 && bh == 67 && x >= 196)
                 shift = widen; // Cobra's right head hole follows the right head (+widen)
-            if (bw >= 150 && bh <= 17 && y >= 238) {
+            if (front_strip(b)) {
                 const bool left = x < 100;
                 extend(b, left ? wl : wr, left ? 120 : bw - 120,
                        left ? 88 : bw - 120, 32, left ? x : x + wl);
@@ -756,9 +986,29 @@ bool apply_enhanced(Machine& m, int widen) {
                 return 0;
             }
             tile(10, 2, 0, wl);       tile(10, 391 + wl, 0, wr);
-            tile(20, 54, 116, wl);    tile(20, 338 + wl, 116, wr);
+            // The carpet's bulbs sit six columns apart but its block is 20 wide, so plain
+            // tiling doubles a bulb at every seam. Space them evenly instead between the
+            // last original bulb before the gap and the first one after it.
+            auto carpet = [&](int x, int width, int before, int after) {
+                const B& src = original[20];
+                const int cells = (after - before + 3) / 6;
+                for (int off = 0; off < width; off += src.w) {
+                    B dest = src;
+                    dest.x = u16(x + off);
+                    dest.y = 116;
+                    materialize(dest, std::min(src.w, width - off), src.ht, [&](int xx, int yy) {
+                        const int rel = x + off + xx - before;
+                        int cell = rel * cells / (after - before);
+                        while ((cell + 1) * (after - before) / cells <= rel) ++cell;
+                        const int in = rel - cell * (after - before) / cells;
+                        return pixel(src, 1 + 6 * (cell % 3) + std::min(in, 5), yy);
+                    });
+                }
+            };
+            carpet(54, wl, 48, 55 + wl);
+            carpet(338 + wl, wr, 334 + wl, 342 + widen);
             tile(8, 1, 173, wl);      tile(8, 392 + wl, 173, wr);
-        } else if (hdrs != metal) {
+        } else if (!passage && hdrs != metal) {
             // The bottom trim can reuse the floor image with another palette
             // (FFF81EF0 has grey trim and blue interior). Bind an interior row,
             // not whichever block happens to be first in the X-sorted table.
@@ -821,17 +1071,15 @@ bool apply_enhanced(Machine& m, int widen) {
         for (int k = 0; k < 200 && r.l(e) != 0xFFFFFFFFu; ++k, e += 64) {
             const u32 mod = r.l(e);
             const u16 raw = r.w(e + 32);
-            const int mw = r.w(mod), mh = r.w(mod + 16);
+            const int mw = r.w(mod);
             if (raw != 0x8000 && raw != 0x8001) {
                 const int x = int(int16_t(raw));
                 if (mw >= kArenaW - 1 && mw <= kArenaW + 1) rooms[std::size_t(c)].push_back({x, int(int16_t(r.w(e + 48)))});
-                // pieces kept at 4:3 width sit centred in their widened column: vertical
-                // passages (400 wide, between rows of rooms, joining the top/bottom doors)
-                // and the 393x259 bonus rack-up screens below the boss rooms
-                const bool centred = (mw >= 395 && mw <= 405 && mh < 150) || mw == kRackupW;
+                // Only the 393x259 bonus rack-up screens retain a centred 4:3 origin.
+                const bool centred = mw == kRackupW;
                 r.w(e + 32) = u16(x + widen * column(x, 477) + (centred ? widen / 2 : 0));
             }
-            const u32 relocated_mod = relocate_arena(mod);
+            const u32 relocated_mod = relocate_module(mod);
             if (!relocated_mod) return false;
             r.sl(e, relocated_mod);
         }
@@ -2657,23 +2905,11 @@ void enhanced_enemy_speed(Machine& m) {
 }
 
 void enhanced_tank_shot_velocity(Machine& m) {
-    // At TANK.ASM:1563 CBALL (0xffee6280): A6/A7 = the firing tank's OXVEL/OYVEL ("RETAIN TANK
-    // VELOCITY"), A9 = torso process, TDIR (1..16) selects the XVL/YVL shot velocity added next.
-    // Retail tanks (1.125 px/f + level) already shave a 1.6 px/f cannonball when backing away
-    // from their aim; the Widescreen DO_DIFF boost lets the two cancel, leaving a ball that
-    // crawls across the arena and holds the room clear. Keep only inherited components that
-    // do not oppose the shot (a zero table axis keeps the tank's sideways drift).
-    const u32 proc = m.c.a[9];
-    if (!valid_proc(proc)) return;
-    // TDIR (PDATA+40) sits at bit offset 0x128, which is byte- but not word-aligned: m.rw()
-    // would read the word at 0x120 (ABSORB | TDIR << 8), so this must be a 16-bit field read.
-    const u32 dir = rfield(m, proc + 0x128u, 16) - 1u; // TDIR - 1
-    if (dir > 15u) return;
-    const int sx = (dir >= 1u && dir <= 7u) ? 1 : (dir >= 9u) ? -1 : 0;                  // XVL sign
-    const int sy = (dir <= 3u || dir >= 13u) ? -1 : (dir >= 5u && dir <= 11u) ? 1 : 0;   // YVL sign
-    const s32 vx = s32(m.c.a[6]), vy = s32(m.c.a[7]);
-    if ((sx > 0 && vx < 0) || (sx < 0 && vx > 0)) m.c.a[6] = 0u;
-    if ((sy > 0 && vy < 0) || (sy < 0 && vy > 0)) m.c.a[7] = 0u;
+    // CBALL (TANK.ASM:1563) just copied tank motion into A6/A7. Discard both
+    // components so only the retail XVL/YVL lookup sets speed and direction.
+    // A boosted tank backing away can otherwise cancel its own shot.
+    m.c.a[6] = 0;
+    m.c.a[7] = 0;
 }
 
 bool enhanced_snake_spawn_blocked(Machine& m) {

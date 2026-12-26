@@ -499,8 +499,9 @@ GpuLight realize(const Lamp &lamp, float fx, float fy, float fw, float fh, float
         float dx = fx + aimU * fw - g.x, dy = fy + aimV * fh - g.y, dz = -g.z;
         const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
         g.dx = dx / len; g.dy = dy / len; g.dz = dz / len;
-        g.cosOuter = std::cos(lamp.cone * Pi / 180.f);
-        g.cosInner = std::cos(lamp.cone * lamp.inner * Pi / 180.f);
+        // A lamp behind its glass has no hard rim: the light falls away over most of the pool.
+        g.cosOuter = std::cos(lamp.cone * 1.14f * Pi / 180.f);
+        g.cosInner = std::cos(lamp.cone * lamp.inner * .35f * Pi / 180.f);
     }
     g.softness = lamp.softness * std::max(.6f, scale);
     g.pattern = float(lamp.pattern);
@@ -861,6 +862,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         frame.holdingOrigin = true;
         appendSnapshot(current_);
         frame.staticLights = unsigned(frame.lights.size());
+        frame.rigLights = unsigned(current_.rig);
         return frame;
     }
     current_.anchor = {p.room, wx, wy, f.w, f.h, true};
@@ -949,6 +951,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         }
         emit(std::span<const Lamp>(studio.data(), n), current_.anchor, frame.studioLights);
     }
+    current_.rig = frame.rigLights = unsigned(frame.lights.size());
     add_boss_lights(frame, p, offset);
     // Explosions outrank boss-room shot spill; retain slots for cinema cues.
     std::array<RoomLamp, MaxGameplayLights> dynamic{};
@@ -970,6 +973,16 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         GpuLight g;
         g.x = d.x + float(offset); g.y = d.y; g.z = d.height; g.radius = d.radius;
         g.r = d.r; g.g = d.g; g.b = d.b; g.intensity = d.power;
+        if (d.blast || d.fire) {
+            // The filmed fire is as bright as real fire: its light carries across the floor and
+            // falls on surfaces as a softer orange than the flame itself. A blast is a ball of it,
+            // so its light comes from well above the floor, and at first from half the room away.
+            const float flash = d.blast ? std::clamp((d.power - .40f) * 2.2f, 0.f, 1.f) : 0.f;
+            g.radius *= d.blast ? 1.9f + .6f * flash : 1.3f;
+            g.intensity *= d.blast ? 44.f : 10.f;
+            if (d.blast) g.z += 14.f;
+            for (float *c : {&g.r, &g.g, &g.b}) *c = .45f * *c + .55f * std::sqrt(std::max(*c, 0.f));
+        }
         if (d.cosOuter > -1.f) {
             g.dx = d.dx; g.dy = d.dy; g.dz = d.dz;
             g.cosOuter = d.cosOuter;
@@ -978,11 +991,13 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
         // Bit 4 (16) marks a dynamic colored gameplay light (fire, explosion,
         // flame, muzzle flash) so dxr_lighting.hlsl preserves its full color
         // without static room-balance neutralization and always traces shadows.
-        g.pattern = 16.f;
+        // Bit 5 (32) marks filmed fire: nearly all of its light falls on the floor and the walls,
+        // little on haze, gloss and figures. Bit 6 (64): it is a blast.
+        g.pattern = d.blast ? 112.f : d.fire ? 48.f : 16.f;
         // Scale source size with reach: big fireballs cast soft wide penumbrae,
         // compact flames and muzzle flashes cast crisper moving shadows.
-        g.softness = std::clamp(d.radius * .045f, 3.f, 9.f);
-        g.samples = d.power >= 1.1f ? 3.f : 2.f;
+        g.softness = d.blast ? 8.f : std::clamp(d.radius * .045f, 3.f, 9.f);
+        g.samples = d.blast || d.power >= 1.1f ? 3.f : 2.f;
         // Like wall fixtures, a light inside a wall proxy (rear 44 high, sides
         // 30, front lip 14) would have every shadow ray blocked: keep it in the arena,
         // EXCEPT directional corridor spotlights positioned behind an open doorway
@@ -996,8 +1011,8 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             const bool leftDoorSpot = isSpot && g.dx > .3f && std::abs(g.y - midY) < 28.f && (p.geometry.openGates & 1u);
             const bool rightDoorSpot = isSpot && g.dx < -.3f && std::abs(g.y - midY) < 28.f && (p.geometry.openGates & 2u);
             if (fw > 0 && fh > 0) {
-                if (!rearDoorSpot && g.z < 48 && g.y < fy + 5 && g.y > fy - 40) g.y = fy + 5;
-                if (g.z < 34 && g.y >= fy && g.y <= fy + fh) {
+                if (!rearDoorSpot && (d.blast || g.z < 48) && g.y < fy + 5 && g.y > fy - 40) g.y = fy + 5;
+                if ((d.blast || g.z < 34) && g.y >= fy && g.y <= fy + fh) {
                     if (!leftDoorSpot && g.x < fx + 5 && g.x > fx - 40) g.x = fx + 5;
                     if (!rightDoorSpot && g.x > fx + fw - 5 && g.x < fx + fw + 40) g.x = fx + fw - 5;
                 }
@@ -1105,6 +1120,7 @@ LightingFrame RoomLightRig::build(const EffectPacket &p, int width, int offset) 
             frame.previousVisible = true;
             appendSnapshot(previous_);
             frame.previousRoomLights = unsigned(previous_.count);
+            frame.previousRigLights = unsigned(previous_.rig);
         } else {
             previous_ = {};
         }

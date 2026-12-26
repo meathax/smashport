@@ -186,12 +186,14 @@ class ParticleField {
             if(c.kind==4 && c.pad1>0 && s.fire){
                 float e=std::clamp(c.power,.25f,1.45f);
                 unsigned style=unsigned(c.radius)&7;
-                impulse(x,y,32+16*e,110*e);
+                impulse(x,y,(32+16*e)*kBlastSize,110*e);
+                // Pieces fly less far and are fewer, or the smaller cloud would be a solid one.
+                e*=kBlastSize;
                 // Give the leading edge a different silhouette for each blast
                 // shape. Carve it out of the original shower's budget.
                 static constexpr unsigned colours[]{0xff9c36,0xff591b,0x50dcff,0xffcf56,
-                                                     0xca64ff,0xffde61,0x80ff45,0xabefff};
-                static constexpr unsigned materials[]{0,0,2,4,5,0,3,1};
+                                                     0xffb648,0xffde61,0x80ff45,0xabefff};
+                static constexpr unsigned materials[]{0,0,2,4,0,0,3,1};
                 static constexpr ParticleStyle::Form fronts[]{ParticleStyle::Star,ParticleStyle::Crown,
                     ParticleStyle::Halo,ParticleStyle::Vortex,ParticleStyle::Scatter};
                 ParticleStyle front;

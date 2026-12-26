@@ -1,0 +1,123 @@
+{
+ "file": "effects.fxpack",
+ "sha256": "ec231bb649586042f3a820edf5db812e2658bce7f3eb2145ddb7e34a72578554",
+ "bytes": 26910600,
+ "origin": "In-house gas and fluid simulations, bloodstain models and meat, bone and steel models. No third-party material and no original game content.",
+ "built_by": [
+  "tools/fx/film_ground_fire.py",
+  "tools/fx/film_wall_blasts.py",
+  "tools/fx/film_gibs.py",
+  "tools/fx/pack_effects.py"
+ ],
+ "textures": {
+  "blast_fire": 15482908,
+  "blast_fire+1": 15482908,
+  "blast_fire+2": 3096604,
+  "blast_light": 8110108,
+  "blast_motion": 1622044,
+  "blood_edge": 5586972,
+  "blood_shape": 1392668,
+  "gib_colour": 3225628,
+  "gib_normal": 3225628,
+  "ground_fire": 2150428,
+  "ground_motion": 102428
+ },
+ "inputs": [
+  {
+   "file": "blasts.txt",
+   "sha256": "72f82f6ecd45cc4376eae445b0f2c0b190aacc4a27310fe283bdc354f1d4ad50"
+  },
+  {
+   "file": "wall_side_a.npz",
+   "sha256": "927a71c70274c9cbb5e9504e004c4e6d44769dab355c1f5aea36aa5db4a38877"
+  },
+  {
+   "file": "wall_side_b.npz",
+   "sha256": "07cc67e9eb45b334c6db175126fa407159ad57ed69b575cd72cfd94df1e2031e"
+  },
+  {
+   "file": "wall_side_c.npz",
+   "sha256": "ee960b2f327fa54c1d81a56f0d2a5a95e14db25cc76aabcf3259e5dffafa0272"
+  },
+  {
+   "file": "wall_rear_a.npz",
+   "sha256": "65b3553db2fe6a8bf5b57438662da93cd3c4b2604ebe49f9743c09d546eee454"
+  },
+  {
+   "file": "wall_rear_b.npz",
+   "sha256": "b256c7737a35f6b6d12f36783e49d1b42d75a152e427cea131c89a1b9b921ee6"
+  },
+  {
+   "file": "wall_front.npz",
+   "sha256": "e43fd28b8344d47d901d23eb1f531f72f659bbec82468ee1d3b7fcc06138ae73"
+  },
+  {
+   "file": "wall_corner_rear.npz",
+   "sha256": "9ab9b5d7094071cc8a58968307cfa6d3fd7419dee2e1c0563269615262c6b94d"
+  },
+  {
+   "file": "wall_corner_front.npz",
+   "sha256": "a17de5ae4419fa7377be304279d87c68831632f9e1de35419fa416d151564f8d"
+  },
+  {
+   "file": "blast_a_fire.gtex",
+   "sha256": "58a75915f102bcf6f5619aa38f8565bdce640c10e75db0faefe45b609aa83ba5"
+  },
+  {
+   "file": "blast_b_fire.gtex",
+   "sha256": "0637e6572b39651b942e0b88c2df7f96778c67fd1b2c1d68ea58db517e727525"
+  },
+  {
+   "file": "blast_c_fire.gtex",
+   "sha256": "cd2bf4cb85138dac6df2e8f8d24b8abdcfef6672557fbc0a2d73b4073753a227"
+  },
+  {
+   "file": "blast_a_light.gtex",
+   "sha256": "f4a0218aa07f5962f60ca189303862d499dea370534fa4175dd9f7940a244c14"
+  },
+  {
+   "file": "blast_b_light.gtex",
+   "sha256": "07edd6f37e98a098baa1c29da6599f50071e57103c037e716e175f46efadb2e4"
+  },
+  {
+   "file": "blast_c_light.gtex",
+   "sha256": "6a391f64f41bfd881260c725d0deded0415b020d897e69cc44a78d9d717fb7a5"
+  },
+  {
+   "file": "blast_a_motion.gtex",
+   "sha256": "8d03ef5d87d4bdb854c07c0f2ceb438ee0c8cf5ebf673ca030b3536b9c33d8df"
+  },
+  {
+   "file": "blast_b_motion.gtex",
+   "sha256": "19b0c5dd3b6ffe97b320a45358f39dd7c3eaaf839869479ed6066e5a4a4ce5d7"
+  },
+  {
+   "file": "blast_c_motion.gtex",
+   "sha256": "d70a131b9b97167f73d288119be77718a2157279bc2182a7b65b75041f7d871e"
+  },
+  {
+   "file": "splats_edge.gtex",
+   "sha256": "6906d046efb0a024bb35a4617adbce6aa50059a67a16c395a729d5e5f001202a"
+  },
+  {
+   "file": "splats_shape.gtex",
+   "sha256": "379a7af9c5ac99c0a55eb8457e56b64ef95e8e6d1e4e9331cf2f5e444fc01c8d"
+  },
+  {
+   "file": "splats.json",
+   "sha256": "f42f0acc8bb32e06a8649ef2ee22f650078dcf9d602998e3def1537a10714ab0"
+  },
+  {
+   "file": "gibs.npz",
+   "sha256": "e46a7d8b5777d53225f6fc8ec1b4a774a593588ad045235e910ed1310ee37a31"
+  },
+  {
+   "file": "ground_a.npz",
+   "sha256": "b1a39c7d3e6ee355f4cd6b56ccab886968660ace722ef02e73f41259a0c3cc10"
+  },
+  {
+   "file": "ground_b.npz",
+   "sha256": "a94a6e3986a2b850a9ed41f4725f7002099888e2f8baf11abbe68823a669dec2"
+  }
+ ]
+}

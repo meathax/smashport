@@ -36,7 +36,8 @@ struct PcSettings {
     bool test_graphics = true;
     bool ultra_plus = false;
     int particle_budget = 0; // Additional GPU simulation: off / 250k / 500k / 1M
-    bool native_grid() const { return test_graphics && !(enhance && ultra_plus); }
+    // Ultra+, and hardware ray tracing on its own, light the room themselves.
+    bool native_grid() const { return test_graphics && !(enhance ? ultra_plus : hardware_rt); }
     // Cosmetic combat feedback. Levels are 0 = off, 1 = low, 2 = medium, 3 = high.
     int combat_feedback = 1;
     int camera_shake = 1, zoom_punch = 1, hit_flash = 0, edge_effects = 0;

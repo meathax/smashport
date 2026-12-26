@@ -3,9 +3,10 @@ struct Particle { float4 shape; float4 color; float4 phase; };
 // Particle pool: 0..959 general (sparks, smoke, gore), 960..1023 group 1, 1024..1055
 // blast lights, 1056..1183 brass, 1184..1695 player bursts, 1696..3743 fire bank
 // (fireballs, ground fires, flames and igniter embers) so sparks can never evict a
-// burning fire. Per-tile bins (TileWords uints): region masks at 0/33/55/56, slot
+// burning fire, 3744..5791 blood and flesh of the full-resolution layers, which no blast can
+// cut off in mid-air (never binned). Per-tile bins (TileWords uints): region masks at 0/33/55/56, slot
 // words at 1/34/57/89, sprite-effect overlays at 54. gpu_resident.cpp matches.
-static const uint PoolSlots=3744,TileWords=121,FireBase=1696,FireCapacity=2048;
+static const uint PoolSlots=5792,TileWords=121,FireBase=1696,FireCapacity=2048,GoreBase=3744,GoreCapacity=2048;
 uint binMaskWord(uint r){return r==0?0:r==1?33:r==2?55:56;}
 uint binSlotWords(uint r){return r==0?1:r==1?34:r==2?57:89;}
 uint binSlotBase(uint r){return r==0?0:r==1?1056:r==2?1696:2720;}
@@ -14,23 +15,32 @@ cbuffer Params : register(b0) {
  uint tracing,tileWidth,sourceMode,pixelCoverage;
  float dt; uint resetPool,mask,spawnCount; float4 spawnData[1024];
  int2 floorOrigin, cameraShift;float brassDt;uint clearBrass,foregroundCount,hudCount;
- float4 foreground[96];float4 fixtures[12];float4 casters[840];float4 hud[420];float4 bounds,gates,solids[420];uint tick,flowCount;uint visualLevels,roomMood;float4 vent,flowEvents[64];float4 floorRect;int4 hudBanks[105];
+ float4 foreground[96];float4 fixtures[20];float4 casters[840];float4 hud[420];float4 bounds,gates,solids[420];uint tick,flowCount;uint visualLevels,roomMood;float4 vent,flowEvents[64];float4 floorRect;int4 hudBanks[105];
  float4 cinemaFloor,cinemaGrade,cinemaBoss,cinemaDeath;float cinemaPulse;uint cinemaQuality,cinemaMood,cinemaPad;
  float4 oldFloor,oldGrade,oldBoss,oldDeath;float oldPulse;uint oldQuality,oldMood,oldPad;
  // particleLag: seconds a re-composite between game frames draws moving
  // particles behind their simulated position (uncapped smooth motion).
- uint floorPan;float particleLag;uint2 floorPanPadding;
+ uint floorPan;float particleLag;uint fullResFx,floorPanPadding; // fullResFx: fx_layers.hpp draws gore, fire, sparks and brass
  float4 recesses[32];uint recessCount;uint doorLeft,doorRight,doorPadding;
  // Between game frames: where each caster's sprite is drawn relative to its
  // newest position (pixels), so its contact shadow glides with it.
  float4 casterLag[420];
- float4 fixtureDir[6];
- float4 fixtureInner[2];
- float4 studioAim; // player or exit prize xy, room clear, accessibility flags
+ float4 fixtureDir[10];
+ float4 fixtureInner[3];
+ float4 studioAim; // player or exit prize xy, room clear (1 current room, 2 the room scrolling away), accessibility flags
 };
 cbuffer CombatParams : register(b2) { uint combatCount,combatTileWidth,combatTileCapacity,combatPadding; };
 cbuffer SubframeParams : register(b3) { float subParticleLag; uint backPass; uint2 subPad; };
 cbuffer GiLevelParams : register(b4) { uint giCascadeLevel; uint3 giCascadeLevelPad; };
+// Room light of the native-grid picture (lightPools): the authored lamp rig as GpuLight
+// rows, current room first, then the room scrolling away. gpu_resident.cpp matches.
+cbuffer PoolParams : register(b5) {
+ uint poolLamps,poolAllLamps;float poolAmount,poolPad;
+ float4 poolAmbient[2],poolScale[2],poolBalance[2];
+ float4 poolLamp[320];
+};
+Texture2D<float4> roomPools : register(t29);
+RWTexture2D<float4> poolOut : register(u0);
 struct CombatGlyph { float x,y,dx,dy,strength;uint kind,family,color; };
 StructuredBuffer<CombatGlyph> combatGlyphs : register(t16);
 StructuredBuffer<uint> combatTileGlyphs : register(t17);
@@ -40,6 +50,7 @@ Texture2D<uint> restingBodies : register(t14);
 Texture2D<uint> source : register(t0);
 StructuredBuffer<uint> tiles : register(t2);
 struct State {float4 pos;float4 vel;float4 color;float4 misc;};
+#include "fx_tables.hlsli"
 // Where a particle is drawn: between game frames, airborne particles that the
 // integrator moves by their velocity are drawn where they were particleLag
 // seconds ago, so they glide at the display rate. Kinds with their own
@@ -56,6 +67,7 @@ StructuredBuffer<float4> lights : register(t4);
 RWTexture2D<float4> lighting : register(u0);
 RWTexture2D<float4> outputHdr : register(u0);
 RWTexture2D<uint> outputImage : register(u1);
+RWTexture2D<float4> filmLight : register(u2); // what the stain film is lit by (rgb) and how much of it shows (a)
 Texture2D<float4> dxrLight : register(t15);
 Texture2D<float4> dxrDenoised : register(t25);
 Texture2D<float4> dxrSpecDenoised : register(t26);
@@ -96,6 +108,14 @@ float casingShade(float2 delta,float2 axis,uint family,float roll){
  if(t<-.62)shade*=.55;       // open mouth
  else if(t>.70)shade*=.80;   // extractor rim
  return shade;
+}
+// Room art that stands before the floor: the front wall and its ledge (Machine::front_wall_ink).
+bool frontWallAt(int2 p){
+ if(!pixelCoverage||sourceMode==3)return false;
+ int2 q=p-int2(sourceMode==2?68:0,0);
+ int nativeWidth=sourceMode==2?int(width)-137:int(width);
+ if(q.x<0||q.x>=nativeWidth||q.y<0||q.y>=int(height))return false;
+ return (arcade.Load(int3(q,0))&0x9000u)==0x8000u;
 }
 bool spritePixel(int2 p,int4 rect,uint bank){
  if(any(p<rect.xy)||any(p>=rect.xy+rect.zw)||any(p<0)||p.x>=int(width)||p.y>=int(height))return false;
@@ -142,6 +162,55 @@ Texture2D<uint> receiverMap : register(t11);
 Texture2D<uint> backArcade : register(t7);
 RWTexture2D<uint> writeMask : register(u0);
 
+// Native grid: each figure's own drawn silhouette laid on the floor, away from the key
+// light the art is painted under (upper left), densest at the boots. Levels 1..8 are
+// stored as a bit ladder in bits 8..15 so overlapping figures keep the darkest one.
+static const float2 ShadowSlope=float2(.44,.30);
+void markShade(int2 q,float level){
+ uint n=uint(clamp(round(level),0.,8.));
+ if(n && q.x>=0 && q.x<int(width) && q.y>=25 && q.y<int(height) && !frontWallAt(q))InterlockedOr(shadowBits[q],((1u<<n)-1u)<<8);
+}
+bool castsAt(int2 p,int4 r,int shift){
+ if(any(p<r.xy) || any(p>=r.xy+r.zw) || any(p<0) || p.x+shift>=int(width) || p.y>=int(height))return false;
+ if(sourceMode==0)return true;
+ return (arcade.Load(int3(p,0))&4096)!=0 && !(shadowBits[p+int2(shift,0)]&40u);
+}
+void castShadow(uint index,uint3 lane,int shift){
+ float4 box=casters[index*2],about=casters[index*2+1];
+ int4 r=int4(box);
+ float2 lag=casterLag[index].xy;
+ int2 to=int2(shift,0);
+ if(about.w>=6){
+  // Flat floor items: a small drop shadow under the drawn icon.
+  for(int y=lane.y;y<r.w;y+=8)for(int x=lane.x;x<r.z;x+=8)
+   if(castsAt(r.xy+int2(x,y),r,shift))markShade(r.xy+int2(x,y)+to+int2(round(lag+float2(2,2))),6);
+  return;
+ }
+ // The drawn page trails the object list by a pixel or two: widen the box a little and
+ // hinge just above the boots, so the shadow always starts under the figure.
+ int4 scan=int4(r.x-3,r.y-3,r.z+6,r.w+6);
+ float hinge=about.x-1.5,top=hinge-scan.y,low=max(hinge-(scan.y+scan.w),0.);
+ int y0=int(floor(low*ShadowSlope.y)),rows=min(int(ceil(top*ShadowSlope.y)),40);
+ int cols=scan.z+int(ceil(top*ShadowSlope.x));
+ for(int y=y0+int(lane.y);y<rows;y+=8){
+  float h=(y+.5)/ShadowSlope.y,fade=8*(1-.55*saturate(h/max(top,1.)));
+  for(int x=lane.x;x<cols;x+=8){
+   int2 p=int2(floor(float2(scan.x+x+.5-h*ShadowSlope.x,hinge-h)));
+   float hits=0;
+   [unroll]for(int k=-1;k<=1;++k)hits+=castsAt(p+int2(0,k),scan,shift)?1./3.:0;
+   if(hits>0)markShade(int2(round(float2(scan.x+x,hinge+y)+lag))+to,hits*fade);
+  }
+ }
+ // Soft contact under the boots; upper body pieces hinge on another piece's feet.
+ if(about.x-(box.y+box.w)>3)return;
+ float2 radius=float2(clamp(box.z*.36,4.,30.),clamp(box.w*.06+1.8,2.5,7.));
+ int2 reach=int2(ceil(radius));
+ for(int cy=lane.y;cy<=reach.y*2;cy+=8)for(int cx=lane.x;cx<=reach.x*2;cx+=8){
+  float2 d=(float2(cx,cy)-reach)/radius;
+  float near=1-dot(d,d);
+  if(near>0)markShade(int2(round(float2(box.x+box.z*.5+cx-reach.x+1,about.x-1+cy-reach.y)+lag))+to,near*9);
+ }
+}
 [numthreads(8,8,1)] void markReceiver(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID){
  int4 r=int4(casters[group.x*2]);
  int bank=int(casters[group.x*2+1].y);
@@ -173,6 +242,7 @@ RWTexture2D<uint> writeMask : register(u0);
   }
  }
  uint level=visualLevel(2);
+ if(level && (mask&(1u<<30))){castShadow(group.x,lane,shift);return;}
  if(level){
   // Floor items (material 6 icon, 7 mine) lie flat: a thin occlusion ring
   // centred under the item, not an ellipse hanging off its bottom edge.
@@ -205,6 +275,7 @@ float noise(float2 p) {
  float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
  return lerp(lerp(hash(i),hash(i+float2(1,0)),f.x),lerp(hash(i+float2(0,1)),hash(i+1),f.x),f.y);
 }
+static const float BlastSize=.60;   // kBlastSize in enhance.hpp
 // Explosion styles: 0 high explosive, 1 thermobaric, 2 plasma, 3 thermite,
 // 4 annihilation, 5 toroidal, 6 toxic acid, 7 arctic cryo. Colour comes from temperature/element.
 float3 blackbody(float t){
@@ -598,6 +669,15 @@ float3 roomTint(uint mood) {
   case 11:return float3(.64,.78,1); default:return float3(.66,.78,1);
  }
 }
+// Sprite ink anywhere on the page. Shading that compares neighbouring pixels needs this one: the HUD strip's
+// limit in spriteAtOutput is no edge of the drawing, and would light a line across whatever crosses it.
+bool spriteInkAt(int2 p) {
+ if(!pixelCoverage||sourceMode==3)return false;
+ int2 q=p-int2(sourceMode==2?68:0,0);
+ int nativeWidth=sourceMode==2?int(width)-137:int(width);
+ if(q.x<0||q.x>=nativeWidth||q.y<0||q.y>=int(height))return false;
+ return (arcade.Load(int3(q,0))&4096)!=0;
+}
 bool spriteAtOutput(uint2 p) {
  if(!pixelCoverage||sourceMode==3)return false;
  int2 q=int2(p)-int2(sourceMode==2?68:0,0);
@@ -612,6 +692,18 @@ float3 decoded(uint c) {
 // Native 4:3 pages keep the original image centred with black sides
 // (title_background.hpp). No artwork is shipped or synthesised.
 Texture2D<uint> palette : register(t6);
+// The arcade's own death frames beside filmed gore: the same drawing, soaked in the same blood.
+// Cloth and skin colours sink to dark red, bone and steel keep some of their pale.
+uint soakedPixel(uint c){
+ float3 rgb=float3((c>>16)&255,(c>>8)&255,c&255)/255.;
+ float y=dot(rgb,float3(.33,.50,.17)),peak=max(rgb.r,max(rgb.g,rgb.b)),low=min(rgb.r,min(rgb.g,rgb.b));
+ float grey=peak>0?1-(peak-low)/peak:0;
+ float3 blood=lerp(float3(.13,.010,.012),float3(.60,.085,.060),smoothstep(.02,.72,y));
+ float3 pale=rgb*float3(.80,.62,.54);
+ float3 soaked=lerp(lerp(blood,rgb,.14),pale,smoothstep(.55,.90,grey)*.75);
+ uint3 o=(uint3)(saturate(soaked)*255+.5);
+ return (o.x<<16)|(o.y<<8)|o.z;
+}
 uint originalPixel(uint2 pos) {
  if(sourceMode==0)return source[pos];
  if(sourceMode==2) {
@@ -620,9 +712,11 @@ uint originalPixel(uint2 pos) {
  }
  uint index=arcade[pos];
  uint color=palette[uint2(index&4095,0)];
+ if(fullResFx && pixelCoverage && sourceMode!=3 && (index&0x9000)==0x9000)return soakedPixel(color);
  // The indexed upload resolves identified tank-shadow stipple to floor
  // coverage. Half-opacity black matches the checkerboard's average coverage.
- return pixelCoverage && (index&8192)!=0 && !(mask&(1u<<21)) ? (color&0xfefefe)>>1 : color;
+ // Bit 13 on a sprite is force-field ink, not a floor shadow.
+ return pixelCoverage && (index&0x3000)==0x2000 && !(mask&(1u<<21)) ? (color&0xfefefe)>>1 : color;
 }
 // ---- Test Graphics (Golden Axe native-grid pixel-art pipeline helpers) ----
 float3 testGfxDecode(uint c){return float3((c>>16)&255,(c>>8)&255,c&255)/255.0;}
@@ -659,82 +753,163 @@ float3 testGfxBackFloor(int2 p){
  return w>0.5?sum/w:float3(0.08,0.08,0.09);
 }
 // Arena floor/wall AO + depth gradient (Golden Axe TerrainShading analog).
-float testGfxRawTerrainAo(int2 p, float4 rf){
+float testGfxTerrainAo(float2 fp,float4 rf){
  if(rf.z<=0 || rf.w<=0)return 0.0;
- float2 fp=float2(p)+0.5;
  if(fp.x<rf.x-10.0 || fp.x>rf.x+rf.z+10.0 || fp.y<rf.y-12.0 || fp.y>rf.y+rf.w+4.0)return 0.0;
  float dTop=max(0.0,fp.y-rf.y);
  float dLeft=max(0.0,fp.x-rf.x);
  float dRight=max(0.0,(rf.x+rf.z)-fp.x);
  float dBot=max(0.0,(rf.y+rf.w)-fp.y);
- float depthGrad=saturate(1.0-dTop/max(rf.w,1.0))*0.18;
- float backWall=saturate(1.0-dTop/18.0); backWall*=backWall*0.24;
- float sideWall=saturate(1.0-min(dLeft,dRight)/14.0); sideWall*=sideWall*0.18;
+ float depthGrad=saturate(1.0-dTop/max(rf.w,1.0))*0.10;
+ float backWall=saturate(1.0-dTop/18.0); backWall*=backWall*0.30;
+ float sideWall=saturate(1.0-min(dLeft,dRight)/14.0); sideWall*=sideWall*0.24;
  float corner=backWall*sideWall*2.6; // deepen inner wall corners
- float frontLip=saturate(1.0-dBot/8.0); frontLip*=frontLip*0.10;
+ float frontLip=saturate(1.0-dBot/8.0); frontLip*=frontLip*0.12;
  float inside=step(rf.x,fp.x)*step(fp.x,rf.x+rf.z)*step(rf.y,fp.y)*step(fp.y,rf.y+rf.w);
  float wallBase=(fp.y<rf.y)?saturate(1.0-(rf.y-fp.y)/10.0)*0.16:0.0;
  return saturate(inside*(depthGrad+max(backWall,max(sideWall,frontLip))+corner)+wallBase);
 }
-// Sprite-immune, color-similarity-weighted bilateral AO blur (Golden Axe TerrainShading.Blend).
-float testGfxBilateralAo(int2 p, float4 rf, float3 centerRgb){
- if(rf.z<=0 || rf.w<=0)return 0.0;
- float total=testGfxRawTerrainAo(p,rf)*96.0;
- float wTotal=96.0;
- static const int offs[4]={-4,-2,2,4};
- static const float wts[4]={2.0,3.0,3.0,2.0};
- [unroll]for(int i=0;i<4;++i){
-  int2 qx=clamp(p+int2(offs[i],0),int2(0,0),int2(int(width)-1,int(height)-1));
-  if(!testGfxIsSprite(qx)){
-   float3 cx=testGfxDecode(originalPixel(uint2(qx)));
-   float diffX=(abs(centerRgb.r-cx.r)+abs(centerRgb.g-cx.g)+abs(centerRgb.b-cx.b))*255.0;
-   float simX=max(0.0,24.0-diffX*0.25);
-   float wx=wts[i]*simX;
-   total+=wx*testGfxRawTerrainAo(qx,rf); wTotal+=wx;
-  }
-  int2 qy=clamp(p+int2(0,offs[i]),int2(0,0),int2(int(width)-1,int(height)-1));
-  if(!testGfxIsSprite(qy)){
-   float3 cy=testGfxDecode(originalPixel(uint2(qy)));
-   float diffY=(abs(centerRgb.r-cy.r)+abs(centerRgb.g-cy.g)+abs(centerRgb.b-cy.b))*255.0;
-   float simY=max(0.0,24.0-diffY*0.25);
-   float wy=wts[i]*simY;
-   total+=wy*testGfxRawTerrainAo(qy,rf); wTotal+=wy;
-  }
+// Room lamps and floor shading for the native-grid picture, evaluated once per game
+// frame at half size. The upper half holds the floor, the lower half walls and margins,
+// so a smoothed read never mixes the two across the skirting. The rig's average is matched
+// to the art (room_exposure): the result is a multiplier around 1, never added light.
+float3 poolLight(float3 P,float3 N,uint first,uint limit){
+ float3 sum=0;
+ for(uint k=first;k<limit;k++){
+  float4 at=poolLamp[k*4],col=poolLamp[k*4+1],dir=poolLamp[k*4+2];
+  float3 d=at.xyz-P;float d2=dot(d,d);
+  if(d2>=at.w*at.w)continue;
+  float dist=max(sqrt(d2),.25),x=dist/at.w,x2=x*x,win=1-x2*x2;
+  d/=dist;
+  float att=col.w*win*win/(1+5*x2);
+  if(dir.w>-1)att*=smoothstep(dir.w,poolLamp[k*4+3].x,-dot(d,dir.xyz));
+  sum+=col.rgb*att*saturate((dot(N,d)+.12)/1.12);
  }
- return saturate(total/max(wTotal,1.0));
+ return sum;
 }
-// Golden Axe PixelScreenData.LiftColor: screen-style light lifting (never blows out brights).
+[numthreads(8,8,1)] void lightPools(uint3 id:SV_DispatchThreadID){
+ uint w,h;poolOut.GetDimensions(w,h);
+ if(id.x>=w || id.y>=h)return;
+ uint layer=h/2;bool walls=id.y>=layer;
+ float2 pixel=(float2(id.x,walls?id.y-layer:id.y)+.5)*2;
+ uint old=oldFloor.z>0 && all(pixel>=oldFloor.xy-float2(30,44)) && all(pixel<oldFloor.xy+oldFloor.zw+float2(30,15));
+ float4 room=old?oldFloor:cinemaFloor;
+ poolOut[id.xy]=1;
+ // Only what the picture can read of each layer, plus the smoothing margin.
+ bool nearFloor=all(pixel>=room.xy-3) && all(pixel<room.xy+room.zw+3);
+ bool deepFloor=all(pixel>=room.xy+3) && all(pixel<room.xy+room.zw-3);
+ if(room.z<=0 || (walls?deepFloor:!nearFloor))return;
+ float3 P=float3(pixel,0),N=float3(0,0,1);
+ float ambientShare=1,lit=1.5,scale=poolScale[old].x;
+ if(walls){
+  bool span=pixel.x>=room.x-30 && pixel.x<=room.x+room.z+30;
+  lit=1;ambientShare=.62;scale=poolScale[old].z;
+  if(span && pixel.y<room.y+3 && pixel.y>=room.y-60){
+   P=float3(pixel.x,room.y+.6,clamp(room.y-pixel.y,0.,44.));N=float3(0,1,0);
+   ambientShare=.64;scale=poolScale[old].y;
+  }else if(span && pixel.y>=room.y+room.w-3)P=float3(pixel.x,pixel.y+14,14.4);
+ }
+ float3 E=(poolAmbient[old].rgb*ambientShare+poolLight(P,N,old?poolLamps:0,old?poolAllLamps:poolLamps)*lit)*poolBalance[old].rgb*scale;
+ float y=max(dot(E,float3(.2126,.7152,.0722)),1e-3);
+ // Pools and dark corners read clearly; the picture as a whole keeps its exposure.
+ float gain=clamp(1+(y-1.08)*poolAmount,.58,1.95);
+ float3 hue=lerp(float3(1,1,1),E/y,poolScale[old].w*.62);
+ poolOut[id.xy]=float4(hue*gain*(1-testGfxTerrainAo(pixel,room)),1);
+}
+float3 testGfxRoomLight(float2 pixel,float4 room){
+ if(room.z<=0)return 1;
+ uint w,h;roomPools.GetDimensions(w,h);
+ if(!w)return 1;
+ bool onFloor=all(pixel>=room.xy) && all(pixel<room.xy+room.zw);
+ float layer=h/2;
+ float2 at=float2(pixel.x*.5,clamp(pixel.y*.5,.5,layer-.5)+(onFloor?0:layer));
+ return roomPools.SampleLevel(smokeSampler,at/float2(w,h),0).rgb;
+}
+// Room light on an upright figure: the floor light where it stands, brightness only.
+float testGfxActorLight(float2 pixel,float4 room){
+ if(room.z<=0)return 1;
+ float3 e=testGfxRoomLight(clamp(pixel,room.xy+1,room.xy+room.zw-1),room);
+ return lerp(1,dot(e,float3(.2126,.7152,.0722)),.34);
+}
+// Light multiplies the art, so black stays black and a colour keeps its hue. Dark paint
+// brightens in proportion; the brightest channel only approaches 1 and never clips.
+float3 testGfxRelight(float3 base,float3 light){
+ float g=max(light.r,max(light.g,light.b)),p=max(base.r,max(base.g,base.b));
+ if(p<=1e-3 || g<=1e-3)return base*light;
+ float q=g<=1?p*g:1-pow(1-min(p,1.),g);
+ return base*(light/g)*(q/p);
+}
+// Screen-style tint for the player rim and the HUD halo only.
 float3 testGfxLift(float3 baseCol, float3 lightCol, float strength){
  return baseCol+(1.0-baseCol)*saturate(lightCol)*saturate(strength);
 }
-// Native-grid soft-ellipse light accumulation from gameplay blasts + room lamps,
-// plus dominant direction for 1px sprite rim wrap and peak hot-blast intensity for heat shimmer.
-void testGfxGatherLight(float2 pixel, out float3 lightColor, out float lightStrength, out float2 lightDir, out float heatAmt){
- lightColor=0; lightStrength=0; lightDir=0; heatAmt=0;
- float wSum=0;
- [loop]for(uint i=0;i<fixtureCount && i<6u;++i){
-  float4 posR=fixtures[i*2];
-  float4 colP=fixtures[i*2+1];
-  bool isRoomLamp=fixtureDir[i].w<-10.0;
-  float rx=max(posR.w*(isRoomLamp?0.65:0.55),14.0);
-  float ry=max(posR.w*(isRoomLamp?0.40:0.32),10.0);
-  float2 toLight=posR.xy-pixel;
-  float2 d=toLight/float2(rx,ry);
-  float cov=1.0-dot(d,d);
-  if(cov<=0.0)continue;
-  float s=saturate(colP.w*(isRoomLamp?0.55:0.46))*cov*cov;
-  lightColor+=colP.rgb*s;
-  wSum+=s;
-  lightStrength=min(0.82,lightStrength+s);
-  if(!isRoomLamp){
-   float len=max(length(toLight),1.0);
-   lightDir+=(toLight/len)*s;
-   heatAmt=max(heatAmt,saturate(colP.w*0.55)*cov*cov);
-  }
+// How much of a blast's light a floor pixel misses behind the figures standing between them. The ray climbs from the
+// floor to the fire; a figure stops it where its picture is that high above its own feet.
+float blastShade(float2 pixel,float3 from){
+ float2 way=from.xy-pixel;float len=length(way);
+ if(len<3 || !casterCount)return 0;
+ float reach=min(1,46/len),dark=0;
+ [loop]for(int k=0;k<18;++k){
+  float s=(k+.6)/18.*reach,up=from.z*s;
+  if(up>26)break;
+  float2 at=pixel+way*s;
+  uint who=receiverMap.Load(int3(int2(floor(float2(at.x,at.y-up))),0));
+  if(!who || who>casterCount)continue;
+  float gap=abs(casters[(who-1)*2+1].x-1-at.y);                     // from the ray to the line the figure stands on
+  dark=max(dark,saturate(1.6-gap*.42)*(1-.45*s/reach));
  }
- if(wSum>1e-4)lightColor=saturate(lightColor/wSum);
+ return dark;
+}
+// Blasts, fires and muzzle flashes: a foreshortened pool on the floor with a real falloff,
+// the direction to the strongest of them and the heat for the shimmer.
+// A spot on a wall, as it stands in the room: how far (page pixels, depth and height drawn out to true length) the light
+// is from it, and how squarely it falls there. Ledges lie above the fire and the dark outside the set takes none.
+float wallLight(float2 pixel,float3 from,out float3 way){
+ float up=floorRect.y-pixel.y,left=floorRect.x-pixel.x,right=pixel.x-(floorRect.x+floorRect.z);
+ float outward=max(left,right),front=pixel.y-(floorRect.y+floorRect.w);
+ way=0;
+ if(outward>24 || front>11 || up>45)return 0;
+ if(front>=0){way=float3(from.x-pixel.x,(floorRect.y+floorRect.w-from.y)*1.5,14);return front>3?.30:.6;}
+ bool side=outward*2.5>up;
+ float rise=side?min(outward/.47,38):min(up,38);
+ way=side?float3(max(left>right?from.x-floorRect.x:floorRect.x+floorRect.z-from.x,0),(from.y-pixel.y-.3*rise)*1.5,(from.z-rise)*1.2)
+         :float3(from.x-pixel.x,max(from.y-floorRect.y,0)*1.5,(from.z-rise)*1.2);
+ float square=(side?way.x:way.y)/max(length(way),1);
+ return (side?outward>18:up>38)?.22:.45+.75*square;
+}
+void testGfxGatherLight(float2 pixel,out float3 light,out float2 lightDir,out float heatAmt,bool shaded=false){
+ light=0;lightDir=0;heatAmt=0;
+ bool onWall=fullResFx && floorRect.z>0 && (any(pixel<floorRect.xy) || any(pixel>=floorRect.xy+floorRect.zw));
+ [loop]for(uint i=0;i<fixtureCount && i<10u;++i){
+  float4 posR=fixtures[i*2],colP=fixtures[i*2+1];
+  float2 toLight=posR.xy-pixel;
+  float2 d=toLight*float2(1,1.5)/max(posR.w*.60,16.);
+  float x2=dot(d,d),square=1;
+  [branch]if(onWall){
+   float3 way;square=wallLight(pixel,posR.xyz,way);
+   way/=max(posR.w*.60,16.);x2=dot(way,way);
+  }
+  if(x2>=1 || square<=0)continue;
+  // A blast (its light stands 24 and higher) carries right across the room on a long thin tail.
+  bool burst=fullResFx && posR.z>=24;
+  float win=(1-x2)*(1-x2)*(burst?1:fullResFx?1-.6*x2:1),s=colP.w*win*square/(1+(burst?7.5:fullResFx?1.9:3.2)*x2);
+  [branch]if(shaded && burst && s>.03)s*=1-.90*blastShade(pixel,posR.xyz);
+  light+=colP.rgb*s;
+  lightDir+=toLight/max(length(toLight),1.)*s;
+  heatAmt=max(heatAmt,saturate(colP.w*.55)*win);
+ }
+ // Several blasts at once stay one bright pool, not a white-out.
+ float peak=max(light.r,max(light.g,light.b));
+ light/=1+(fullResFx?.40:.45)*peak;
  float dLen=length(lightDir);
  if(dLen>1e-4)lightDir/=dLen;
+}
+// Cast shadow over a 3x3 tent of the marked levels (markReceiver, bits 8..15).
+float testGfxShadow(int2 p){
+ float sum=0;
+ [unroll]for(int dy=-1;dy<=1;++dy)[unroll]for(int dx=-1;dx<=1;++dx)
+  sum+=countbits((shadows[p+int2(dx,dy)]>>8)&255u)*float((2-abs(dx))*(2-abs(dy)));
+ return sum*(1./128.);
 }
 // Golden Axe DrawFireballHeatHaze: 1-pixel horizontal refraction wave near hot blasts/fires.
 float3 testGfxHeatHaze(int2 p, float3 rgb, float heatAmt){
@@ -813,16 +988,18 @@ bool testGfxHeroSolid(int2 q,uint pid){
  bool d=testGfxHumanPlayer(q+int2(0,1))==pid || testGfxHumanPlayer(q+int2(0,2))==pid;
  return (l && r) || (u && d);
 }
-void testGfxHeroRim(int2 p,uint pid,inout float3 rgb,float3 fxCol,float fxStr,float2 fxDir){
+void testGfxHeroRim(int2 p,uint pid,inout float3 rgb,float3 fx,float2 fxDir){
+ // Beside a blast the body stays darker than the floor it stands on, so the player is never lost in the light.
+ rgb=testGfxRelight(rgb,1+fx*(fullResFx?.16:.45));
  float2 n=0;float minD=9.;
  [loop]for(int dy=-2;dy<=2;++dy)[loop]for(int dx=-2;dx<=2;++dx){
   if((dx==0 && dy==0) || testGfxHeroSolid(p+int2(dx,dy),pid))continue;
   float2 o=float2(dx,dy);float l=length(o);
   n+=o/(l*l*l);minD=min(minD,l);
  }
- if(minD>2.9){rgb=testGfxLift(rgb,fxCol,fxStr*.28);return;}   // interior: flat blast fill only
+ if(minD>2.9)return;   // interior: flat blast fill only
  float luma=dot(rgb,float3(.299,.587,.114));
- if(luma<=.14){rgb=testGfxLift(rgb,fxCol,fxStr*.28);return;}   // ink contour and dark detail stay dark
+ if(luma<=.14)return;   // ink contour and dark detail stay dark
  float nl=length(n);float2 nh=nl>1e-3?n/nl:float2(0,-1);
  // A one-pixel ink outline between this pixel and open space does not push the rim inward.
  if(minD>1.1){
@@ -832,7 +1009,7 @@ void testGfxHeroRim(int2 p,uint pid,inout float3 rgb,float3 fxCol,float fxStr,fl
  float depthW=exp(-(minD-1.)*1.7);
  float lean=floorRect.z>0?clamp((floorRect.x+floorRect.z*.5-(p.x+.5))/(floorRect.z*.5),-1.,1.)*.55:0.;
  float fk=saturate(dot(nh,normalize(float2(lean,-1.)))*.6+.4);fk*=fk;
- float fd=(fxStr>.001 && dot(fxDir,fxDir)>.25)?saturate(dot(nh,fxDir)*.7+.3):0.;
+ float fd=dot(fxDir,fxDir)>.25?saturate(dot(nh,fxDir)*.7+.3):0.;
  // Enemies pressing close raise the rig, so the edge holds up inside a crowd.
  static const int2 ring[8]={int2(6,0),int2(-6,0),int2(0,6),int2(0,-6),int2(4,4),int2(-4,4),int2(4,-4),int2(-4,-4)};
  float crowd=0;
@@ -840,7 +1017,7 @@ void testGfxHeroRim(int2 p,uint pid,inout float3 rgb,float3 fxCol,float fxStr,fl
  float gain=1.+.45*crowd;
  // Capped so a bright costume pixel on the lit side keeps its hue instead of clipping to white.
  rgb=testGfxLift(rgb,testGfxPlayerRimColor(pid,fk),min((.18+.56*fk)*depthW*gain,.62));
- rgb=testGfxLift(rgb,fxCol,fxStr*(.28+1.15*fd*depthW));
+ rgb=testGfxRelight(rgb,1+fx*1.1*fd*depthW);
 }
 // Deposits belong on drawn walls and floors. Holes the boss tears in a wall,
 // pits and the black outside the set are near-black in the ROM image: a 9-tap
@@ -929,7 +1106,8 @@ float3 oilColor(float2 p,float wet){
  float glint=smoothstep(.82,.97,noise(p*.3+3.1))*wet;
  return float3(.016,.015,.019)+rainbow*(.025+.075*wet)+glint*float3(.30,.32,.36);
 }
-bool oilDrop(float3 c){return c.b>=c.r;} // droplets are dark blue-black, blood is red
+// Anything a machine or a blast throws: blue-black oil, and steel from cold to warm grey. Blood and meat are far redder than green.
+bool oilDrop(float3 c){return c.r<=c.g*2;}
 bool inFloorRect(float2 xy){
  return !(floorRect.z>0 && (any(xy<floorRect.xy)||any(xy>=floorRect.xy+floorRect.zw)));
 }
@@ -952,6 +1130,22 @@ float recessFade(float2 xy){
 }
 bool floorPixel(float2 xy){
  return inFloorRect(xy) && (!recessCount || recessGap(xy)>.75);
+}
+// The sill of a door: the strip of its opening next to the floor. room is the floor the opening belongs to.
+bool doorSill(float2 xy,float4 room){
+ float2 q=xy-room.xy;
+ if(room.z<=0 || any(q<-10) || q.x>=room.z+10)return false;
+ return (q.y<4 && abs(q.x-room.z*.5)<37) || ((q.x<4 || q.x>=room.z-4) && q.y>=65 && q.y<122);
+}
+// The floor's blood laps over the foot of the rear and side walls (floorSpill in resident_fx.hlsl) as one sheet. What lies
+// there takes the light of the floor beside it, easing into the wall's own light higher up. Returns the floor's share.
+float wallFoot(float2 xy,float4 room,out float2 foot){
+ foot=xy;
+ if(room.z<=0 || xy.y>=room.y+room.w)return 0;
+ float over=max(room.y-xy.y,max(room.x-xy.x,xy.x-(room.x+room.z)));
+ if(over<=0 || over>=22)return 0;
+ foot=clamp(xy,room.xy+.5,room.xy+room.zw-.5);
+ return 1-smoothstep(9,22,over);
 }
 // Only contact drips, attached tissue and bullet wall gouges can mark raised surfaces.
 bool wallStain(uint type){return type==3 || (type>=9 && type<=12) || type==14 || type==15;}
@@ -1023,7 +1217,7 @@ float floorCoverage(float2 xy){
  // Only the front edge feathers: against the rear and side walls blood runs
  // right up to the skirting and carries on up the wall.
  float distance=floorRect.w-local.y;
- float rim=floorRect.z>0?smoothstep(0,9,distance*(.7+.65*noise(local*.24))):1.;
+ float rim=floorRect.z>0?smoothstep(0,2.5,distance*(.7+.65*noise(local*.24))):1.;
  return rim*recessFade(xy);
 }
 float2 placeOnFloor(float2 xy,float radius){
@@ -1318,7 +1512,7 @@ void evalDynamicFixtures(uint2 pid,float2 pixel,bool visibleSprite,float4 roomFl
    [unroll]for(int dx=-2;dx<=2;++dx){
     if(dx==0 && dy==0)continue;
     int2 q=int2(pid)+int2(dx,dy);
-    bool inside=q.x>=0 && q.y>=0 && q.x<int(width) && q.y<int(height) && spriteAtOutput(uint2(q));
+    bool inside=q.x>=0 && q.y>=0 && q.x<int(width) && q.y<int(height) && spriteInkAt(q);
     if(!inside){float2 d=float2(dx,dy);grad+=d/dot(d,d);}
    }
   }
@@ -1399,7 +1593,7 @@ float3 studioAccent(uint mood){
  }
 }
 float celHeight(int2 q,uint bank){
- if(!spriteAtOutput(uint2(q)))return 0;
+ if(!spriteInkAt(q))return 0;
  uint pen=arcade.Load(int3(q-int2(sourceMode==2?68:0,0),0));
  if((pen&4032)!=bank)return 0;
  return .38+.62*dot(decoded(originalPixel(uint2(q))),float3(.28,.57,.15));
@@ -1471,7 +1665,7 @@ float3 studioDeck(float3 rgb,int2 pos,float2 xy,float2 span,uint mood,float puls
   }else if(rim<1.16)rgb*=v.y<0?1.24:.79;
  }
  float3 lamp=lerp(tint,float3(1,.74,.25),((mood&255)==10)?chase:0.);
- rgb+=lamp*(strip*.54+spill*.115)*(.62+.38*smoothstep(.52,1,chase)+.18*pulse);
+ rgb+=lamp*(strip*(fullResFx?.16:.54)+spill*.115)*(.62+.38*smoothstep(.52,1,chase)+.18*pulse);
  // Paired moving spots with a soft penumbra.
  float2 centre=float2(.27+.16*sin(t*.57),.46+.23*sin(t*.83));
  float2 a=(uv-centre)*float2(5.5,3.2),b=(uv-1+centre)*float2(5.5,3.2);
@@ -1507,6 +1701,24 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   rgb=lerp(rgb,h<.33?float3(.98,.35,.56):h<.67?float3(.36,.94,1):float3(1,.82,.25),.82);
  return rgb;
 }
+// Room lamps, blast light, cast shadows and the HUD drop shadow on a floor or wall pixel.
+// Share of the room's light left to the stain film under the figures' cast shadows; they fill in beside a blast.
+float3 filmShadow(int2 p,float3 fx){
+ return 1-testGfxShadow(p)*(.34+.12*visualLevel(2))*float3(1,.98,.92)*saturate(1-max(fx.r,max(fx.g,fx.b))*.45);
+}
+float3 testGfxGround(int2 p,float3 rgb,float4 room,float3 fx){
+ float2 pixel=float2(p)+.5;
+ float3 light=testGfxRoomLight(pixel,room);
+ uint level=visualLevel(2);
+ if(level && casterCount && room.z>0 && all(pixel>=room.xy) && all(pixel<room.xy+room.zw)){
+  float shade=testGfxShadow(p)*(.34+.12*level);
+  // Shadows keep a trace of the cool ambient light and fill in beside a blast.
+  light*=1-shade*float3(1,.98,.92)*saturate(1-max(fx.r,max(fx.g,fx.b))*.45);
+ }
+ rgb=testGfxRelight(rgb,light+fx*1.5)+fx*(fullResFx?.10:.035);
+ testGfxHudHalo(p,rgb);
+ return rgb;
+}
 [numthreads(8,8,1)] void composite(uint3 id:SV_DispatchThreadID) {
  if(id.x>=width||id.y>=height)return;
  if(backPass && motionTags.Load(int3(id.xy,0))==0u)return;
@@ -1518,7 +1730,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  }
  int2 nativePixel=int2(id.xy)-int2(sourceMode==2?68:0,0);
  uint ink=pixelCoverage && sourceMode!=3?arcade.Load(int3(nativePixel,0)):0;
- bool visibleSprite=(ink&4096)!=0;
+ bool visibleSprite=(ink&4096)!=0,wallInk=(ink&0x9000)==0x8000;
  uint hudBits=hudCount?shadows[id.xy]:0;
  bool studio=(visualLevels&(1u<<14))!=0;
  bool protectedHud=(hudBits&8)!=0;
@@ -1533,7 +1745,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
                 all(pixel<oldFloor.xy+oldFloor.zw+float2(30,15));
  float4 roomFloor=departing?oldFloor:cinemaFloor;
  bool frontWall=roomFloor.z>0 && pixel.x>=roomFloor.x-30 && pixel.x<roomFloor.x+roomFloor.z+30 &&
-                pixel.y>=roomFloor.y+roomFloor.w && pixel.y<roomFloor.y+roomFloor.w+15;
+                pixel.y>=roomFloor.y+roomFloor.w && pixel.y<roomFloor.y+roomFloor.w+11 || wallInk;
  float3 groundLight=1,groundSpec=0;
  bool hasGroundLight=false;
  float3 spriteHdr=0;
@@ -1572,8 +1784,8 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
      lit=min(inkColor*min(body.rgb+cachedGiAvg*giSpriteBounce*.25,float3(1.,1.,1.))*giKeep(giSpriteBounce),float3(.86,.86,.86));
     }else{
      // Directional GI wrap on sprites: nearby fires & neon tint the facing silhouette edge!
-     float2 sEdge=float2((spriteAtOutput(id.xy-uint2(1,0))?0.:-1.)+(spriteAtOutput(id.xy+uint2(1,0))?0.:1.),
-                         (spriteAtOutput(id.xy-uint2(0,1))?0.:-1.)+(spriteAtOutput(id.xy+uint2(0,1))?0.:1.));
+     float2 sEdge=float2((spriteInkAt(int2(id.xy)-int2(1,0))?0.:-1.)+(spriteInkAt(int2(id.xy)+int2(1,0))?0.:1.),
+                         (spriteInkAt(int2(id.xy)-int2(0,1))?0.:-1.)+(spriteInkAt(int2(id.xy)+int2(0,1))?0.:1.));
      float giWrap=1.0+clamp(dot(sEdge,cachedGiDir)*0.55,-0.16,0.48);
      lit=inkColor*(body.rgb+cachedGiAvg*giWrap*giSpriteBounce)*giKeep(giSpriteBounce)+shine*((tag&128)?.68:.28);
     }
@@ -1606,59 +1818,69 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
    original=(c8.x<<16)|(c8.y<<8)|c8.z;
   }
  }
- if(testGfx && !protectedHud){
+ // Native grid: ground light is applied after stains, debris and brass (testGfxGround
+ // below), so everything lying on the floor shares the same pools and shadows.
+ float3 fxLight=0;float2 fxLightDir=0;
+ bool nativeGround=false;
+ if(testGfx && !protectedHud && !scorePanel){
   float3 baseRgb=testGfxDecode(original);
-  float3 fxLightCol; float fxLightStr; float2 fxLightDir; float heatAmt;
-  testGfxGatherLight(pixel,fxLightCol,fxLightStr,fxLightDir,heatAmt);
-  bool playerRimOn=(visualLevel(1)>0u) && (casterCount>0u);
-  uint selfPlayerPid=playerRimOn?testGfxHumanPlayer(int2(id.xy)):0u;
-  if(visibleSprite && !scorePanel){
-   // Williams-aware silhouette outline softening + directional 1px pixel-grid light wrap.
-   float2 silN=testGfxSilhouetteNormal(int2(id.xy));
-   bool onEdge=dot(silN,silN)>0.25;
+  float heatAmt;
+  testGfxGatherLight(pixel,fxLight,fxLightDir,heatAmt,!visibleSprite && roomFloor.z>0 && all(pixel>=roomFloor.xy) && all(pixel<roomFloor.xy+roomFloor.zw));
+  if(visibleSprite){
+   uint selfPlayerPid=((visibleSprite && visualLevel(1)>0u) && casterCount>0u)?testGfxHumanPlayer(int2(id.xy)):0u;
+   baseRgb*=testGfxActorLight(pixel,roomFloor);
    if(selfPlayerPid!=0u){
-    testGfxHeroRim(int2(id.xy),selfPlayerPid,baseRgb,fxLightCol,fxLightStr,fxLightDir);
+    testGfxHeroRim(int2(id.xy),selfPlayerPid,baseRgb,fxLight,fxLightDir);
    }else{
-    if(onEdge){
-     float luma=dot(baseRgb,float3(0.299,0.587,0.114));
+    // Williams-aware silhouette outline softening + directional 1px pixel-grid light wrap.
+    float2 silN=testGfxSilhouetteNormal(int2(id.xy));
+    float body=.55,edge=.9;
+    [branch]if(fullResFx && any(fxLight>.01)){
+     // The side towards the fire takes the light and the far side stays dark.
+     edge=1.5;body=.62;
+     uint who=casterCount?receiverMap[id.xy]:0;
+     if(who && who<=casterCount){
+      float4 box=casters[(who-1)*2];
+      float2 n=(pixel-float2(box.x+box.z*.5+(sourceMode==2?68:0),box.y+box.w*.5))/max(box.zw*.5,2);
+      body=lerp(.22,1.30,smoothstep(-.75,.80,dot(n,fxLightDir)));
+     }
+    }
+    float luma=dot(baseRgb,float3(0.299,0.587,0.114));
+    if(dot(silN,silN)>0.25){
      if(luma<=0.14){
-      float3 bg=testGfxBackFloor(int2(id.xy));
-      float ao=testGfxBilateralAo(int2(id.xy),roomFloor,bg);
-      bg*=(1.0-ao);
-      if(fxLightStr>0.001)bg=testGfxLift(bg,fxLightCol,fxLightStr);
+      float3 bg=testGfxRelight(testGfxBackFloor(int2(id.xy)),testGfxRoomLight(pixel,roomFloor)+fxLight*1.5);
       // Pure black outer edge -> 48% translucent black; dark charcoal -> smooth floor melt.
       float3 softOutline=lerp(bg*(1.0-125.0/255.0),bg*0.58+baseRgb*0.42,smoothstep(0.03,0.08,luma));
       baseRgb=lerp(softOutline,baseRgb,smoothstep(0.03,0.14,luma));
-     }else if(fxLightStr>0.001){
-      // 1px directional rim glint on silhouette edges facing a blast/muzzle flash.
-      float facing=saturate(dot(normalize(silN),fxLightDir));
-      baseRgb=testGfxLift(baseRgb,fxLightCol,fxLightStr*(0.28+0.34*facing));
-     }
-    }else if(fxLightStr>0.001){
-     baseRgb=testGfxLift(baseRgb,fxLightCol,fxLightStr*0.28);
-    }
+     }else baseRgb=testGfxRelight(baseRgb,1+fxLight*(body+edge*saturate(dot(normalize(silN),fxLightDir))));
+    }else baseRgb=testGfxRelight(baseRgb,1+fxLight*body);
    }
    // Write back to original (no early return) so sparks/fireballs still composite in front of sprites!
    uint3 s8=(uint3)(saturate(baseRgb)*255.0+0.5);
    original=(s8.x<<16)|(s8.y<<8)|s8.z;
   }else{
-   // Ground & wall pixel: 1px heat shimmer -> bilateral terrain AO -> Screen-Lift light -> color-matched HUD halo.
-   float3 lit=testGfxHeatHaze(int2(id.xy),baseRgb,heatAmt);
-   float ao=testGfxBilateralAo(int2(id.xy),roomFloor,lit);
-   lit*=(1.0-ao);
-   if(fxLightStr>0.001)lit=testGfxLift(lit,fxLightCol,fxLightStr);
-   testGfxHudHalo(int2(id.xy),lit);
-   uint3 t8=(uint3)(saturate(lit)*255.0+0.5);
+   nativeGround=true;
+   uint3 t8=(uint3)(saturate(testGfxHeatHaze(int2(id.xy),baseRgb,heatAmt))*255.0+0.5);
    original=(t8.x<<16)|(t8.y<<8)|t8.z;
+  }
+ }
+ if(testGfx && scorePanel){
+  // The panel keeps its own colours but a blast beside it lights it like the floor around it.
+  float heatAmt;
+  testGfxGatherLight(pixel,fxLight,fxLightDir,heatAmt);
+  if(any(fxLight>.004)){
+   uint3 l8=(uint3)(saturate(testGfxRelight(testGfxDecode(original),1+fxLight*1.5))*255.0+0.5);
+   original=(l8.x<<16)|(l8.y<<8)|l8.z;
   }
  }
  float3 cinemaRgb=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
  uint pixelMood=departing?oldMood:roomMood;
  if(studio && !protectedHud && !scorePanel && roomFloor.z>0 && roomFloor.w>0){
   float2 xy=pixel-roomFloor.xy;
-  if(!visibleSprite && all(xy>=0) && all(xy<roomFloor.zw))
+  if(!visibleSprite && !wallInk && all(xy>=0) && all(xy<roomFloor.zw))
    cinemaRgb=studioDeck(cinemaRgb,int2(id.xy),xy,roomFloor.zw,pixelMood,departing?oldPulse:cinemaPulse,departing?oldBoss:cinemaBoss,departing?oldDeath:cinemaDeath);
-  if(!departing && !visibleSprite && all(xy>=0) && all(xy<roomFloor.zw) && cinemaQuality)
+  // The clear show belongs to the cleared room, also while it scrolls away.
+  if(departing==(studioAim.z>1.5) && !visibleSprite && !wallInk && all(xy>=0) && all(xy<roomFloor.zw) && (departing?oldQuality:cinemaQuality))
    cinemaRgb=studioShow(cinemaRgb,pixel,roomFloor,pixelMood);
   if(!dxrOn && visibleSprite && casterCount && receiverMap[id.xy])
    cinemaRgb=studioCel(cinemaRgb,cinemaRgb,int2(id.xy),ink,studioAccent(pixelMood),float2(-.58,-.74));
@@ -1668,9 +1890,43 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   uint3 cinema8=(uint3)(saturate(cinemaRgb)*255+.5);
   original=(cinema8.x<<16)|(cinema8.y<<8)|cinema8.z;
  }
+ if(fullResFx){
+  float3 light=1;float show=protectedHud || scorePanel?0:1;
+  float2 foot;float floorShare=wallFoot(pixel,roomFloor,foot);
+  if(testGfx){
+   light=testGfxRoomLight(pixel,roomFloor);
+   if(nativeGround && visualLevel(2) && casterCount && roomFloor.z>0 && all(pixel>=roomFloor.xy) && all(pixel<roomFloor.xy+roomFloor.zw))
+    light*=filmShadow(int2(id.xy),fxLight);
+   light+=fxLight*1.5;
+   [branch]if(floorShare>0 && show>0){
+    float3 blast;float2 blastDir;float blastHeat;
+    testGfxGatherLight(foot,blast,blastDir,blastHeat,true);
+    float3 below=testGfxRoomLight(foot,roomFloor);
+    if(visualLevel(2) && casterCount)below*=filmShadow(int2(foot),blast);
+    light=lerp(light,below+blast*1.5,floorShare);
+   }
+  }else if(dxrOn){
+   light=hasGroundLight?groundLight:sampleGroundLight(id.xy,frontWall,roomFloor);
+   if(floorShare>0)light=lerp(light,sampleGroundLight(uint2(foot),false,roomFloor),floorShare);
+  }else{
+   light+=nonDxrDiff;
+   [branch]if(floorShare>0 && hasNonDxrDyn){
+    float3 footDiff,footSpec;
+    evalDynamicFixtures(uint2(foot),foot,false,roomFloor,footDiff,footSpec);
+    light=lerp(light,1+footDiff,floorShare);
+   }
+  }
+  if(show>0 && !visibleSprite){
+   // The dark of an open doorway is no void where the floor runs into it.
+   show=doorSill(pixel,roomFloor)?1:drawnSurface(id.xy);
+   // Most of what lies under a fallen player stays under him.
+   if((mask&2048) && (restingBodies.Load(int3(int2(id.xy)+floorOrigin,0))>>24)==1)show*=.35;
+  }
+  filmLight[id.xy]=float4(light,show);
+ }
  uint tile=(id.y/16)*tileWidth+id.x/16;
  uint overlays=tiles[tile*TileWords+54];
- bool spriteEffect=((overlays&1) && (mask&(1u<<20))) || ((overlays&2) && (mask&1024)) || ((overlays&4) && (mask&16));
+ bool spriteEffect=((overlays&1) && (mask&(1u<<20))) || (!fullResFx && (((overlays&2) && (mask&1024)) || ((overlays&4) && (mask&16))));
  bool protectedSprite=visibleSprite && !scorePanel && !spriteEffect;
  bool combatProtected=protectedHud || (visibleSprite && !scorePanel);
  if(protectedSprite || protectedHud || mask==0 ||
@@ -1688,10 +1944,11 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
    outputImage[id.xy]=(c8.x<<16)|(c8.y<<8)|c8.z;return;
   }
   float3 direct=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
-  if(hasNonDxrDyn && !visibleSprite && !scorePanel && any(nonDxrDiff+nonDxrSpec>1e-4)){
+  if(hasNonDxrDyn && (!visibleSprite || scorePanel) && any(nonDxrDiff+nonDxrSpec>1e-4)){
    float3 lin=srgbToLinear(direct)*(1.+nonDxrDiff)+nonDxrSpec*.30;
    direct=linearToSrgb(pbrNeutralTonemap(lin));
   }
+  if(nativeGround)direct=testGfxGround(int2(id.xy),direct,roomFloor,fxLight);
   if(!combatProtected)applyCombatGlyphs(direct,float2(id.xy)+.5);
   float3 hdrOut=hasSpriteHdr?spriteHdr:srgbToLinear(direct);
   if(visibleSprite){uint pb=(ink&4032u)>>6u;if(pb==50u || pb==51u || pb==54u || pb==58u)hdrOut=min(hdrOut,float3(.86,.86,.86));}
@@ -1710,7 +1967,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  float3 rgb=float3((original>>16)&255,(original>>8)&255,original&255)/255.;
  uint owner=casterCount?receiverMap[id.xy]:0;
  bool ground=!owner;
- if(pixelCoverage)ground=!visibleSprite;
+ if(pixelCoverage)ground=!visibleSprite && !wallInk;
  else if(owner)ground=casters[(owner-1)*2+1].w==4;
  float surface=-1; // computed once, only where a deposit exists
  float wetDeposit=0;
@@ -1731,7 +1988,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  // produced light-blue outlines around characters on studio backdrops.
  if(!frontWall && !visibleSprite && !scorePanel && !testGfx && contactLevel && (shadows[id.xy]&16))
   rgb*=1-(.035+.025*contactLevel);
- if((mask&(2048|32768)) && ground && !scorePanel){
+ if((mask&(2048|32768)) && ground && !scorePanel && !fullResFx){
   int2 wallCell=int2(id.xy);bool doorway=!doorCell(wallCell);
   uint mark=doorway?0:stains.Load(int3(wallCell+floorOrigin,0));
   bool sideWall;float rise=(mask&2048)?wallRise(float2(id.xy),sideWall):0;
@@ -1811,7 +2068,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
    }
   }
  }
- if((mask&2048) && ground && !scorePanel){
+ if((mask&2048) && ground && !scorePanel && !fullResFx){
   int2 bodyCell=int2(id.xy)+floorOrigin;
   uint piece=restingBodies.Load(int3(bodyCell,0));
   if((piece>>24)>1){ // alpha 1 is a fallen player, drawn under the stains above
@@ -1854,7 +2111,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   float3 spill=max(c1-.68,0)*.7+max(c2-.68,0)*.3;
   rgb+=spill*(.07+.025*spillLevel)*(1+.35*saturate(noise(base*.11)));
  }
- if(!visibleSprite && !scorePanel && (mask&512)){
+ if(!visibleSprite && !wallInk && !scorePanel && (mask&512) && !fullResFx){
   uint mark=restingBrass.Load(int3(int2(id.xy)+floorOrigin,0));
   if(mark!=0){
    bool covered=false;
@@ -1869,6 +2126,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
    }
   }
  }
+ if(nativeGround)rgb=testGfxGround(int2(id.xy),rgb,roomFloor,fxLight);
  float3 smokeScatter=0;float smokeOpacity=0;float3 smokeFlash=0;
  if((!visibleSprite || scorePanel) && (mask&(1024|65536))){
   float4 fog=smokeField.SampleLevel(smokeSampler,(float2(id.xy)+.5)/(ceil(float2(width,height)*.5)*2.),0);
@@ -1881,7 +2139,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
    float filament=smoothstep(.16,.88,wisp1*.66+wisp2*.34);
    float edge=smoothstep(.014,.20,fog.z*(.48+.95*filament));
    float rawAlpha=(1.-exp(-fog.z*(.28+.88*filament)))*edge;
-   smokeOpacity=min(.28,rawAlpha*.34)*(owner?.48:1.);
+   smokeOpacity=min(.28,rawAlpha*.34)*(owner?.48:1.)*(fullResFx?.5:1.); // the filmed smoke lies over it
    // Cool slate-silver cordite in shadow, luminous pearl-gray on lit crests.
    float3 tone=lerp(float3(.26,.28,.33),float3(.78,.80,.82),filament);
    smokeScatter=tone;
@@ -1897,7 +2155,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   }
  }
  else if(dxrOn && hasSpriteHdr)rgb=spriteHdr;
- else if(hasNonDxrDyn && !visibleSprite && !scorePanel && any(nonDxrDiff+nonDxrSpec>1e-4)){
+ else if(hasNonDxrDyn && (!visibleSprite || scorePanel) && any(nonDxrDiff+nonDxrSpec>1e-4)){
   float3 lin=srgbToLinear(rgb)*(1.+nonDxrDiff)+nonDxrSpec*(.25+.35*wetDeposit);
   rgb=linearToSrgb(pbrNeutralTonemap(lin));
   if(smokeOpacity>0)rgb=lerp(rgb,smokeScatter*sceneTint,smokeOpacity)+smokeFlash*.75;
@@ -1914,6 +2172,8 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
  uint tileBase=tile*TileWords;
  // Regions still to visit: main, brass/bursts (when enabled), the two fire banks.
  uint pending=1u|((mask&(512|262144))?2u:0u)|12u;
+ // At full resolution only leaking joints and the studio's dense smoke are still drawn here.
+ if(fullResFx)pending=(overlays&1) || (mask&(8|65536))?1u:0u;
  uint groups=0, slots=0, group=0,slotBase=0,slotWords=0;
  // Visit occupied slots in original pool order for deterministic blending.
  [loop] while(true) {
@@ -1935,10 +2195,12 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   state.pos.xyz=drawnPosition(state);
   Particle p;p.shape=float4(state.pos.x,state.pos.y-state.pos.z,state.color.w,state.misc.x);
   uint kind=(uint)state.misc.x;
+  if(fullResFx && kind!=20 && kind!=3 && kind!=16)continue;
   // Floor/wall stains stay beneath the score panel (ground && !scorePanel), while
   // airborne explosions, smoke, sparks and effects draw on top of it.
   bool blastBall=kind==4 && state.misc.w>0;
   // Pickup glints sit on the polished cash/prize icon itself, so they draw over sprites.
+  if(wallInk && (kind==1 || kind==2 || kind==5 || kind==9 || kind==13 || kind==18 || kind==19))continue; // behind the front wall
   bool pickupGlint=kind==0 && state.misc.y>.5 && uint(state.color.x+.5)==6;
   if(visibleSprite && kind!=10 && !blastBall && !pickupGlint &&(kind==20 ? (ink&0xfc0)!=uint(state.misc.w) : !scorePanel))continue;
   float fadeTime=(kind==3 || kind==4 || kind==16)?.8:.4;
@@ -2166,7 +2428,7 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   }
   if(kind==9) {
    if(!(mask&512))continue;
-   float2 axis=state.misc.yz;
+   float2 axis=float2(cos(state.misc.w),sin(state.misc.w));
    uint family=(uint)state.color.x;
    float coverage=casingCoverage(delta,axis,family);
    if(coverage<=0)continue;
@@ -2336,7 +2598,9 @@ float3 studioShow(float3 rgb,float2 p,float4 deck,uint mood){
   // Focused volumetric spotlight & blast shafts in air plus live smoke plumes.
   float plume=(mask&65536)?smokeField.SampleLevel(smokeSampler,(float2(id.xy)+.5)/(ceil(float2(width,height)/4)*4),0).z:0;
   float smoke=1-exp(-plume*4.5);
-  float density=giFogHaze+giFogSmoke*smoke;
+  // The filmed smoke is lit where it is drawn. The simulated plume behind it stays a trace, or every
+  // searchlight that crosses one shows up as a pale disc on the floor.
+  float density=giFogHaze+giFogSmoke*smoke*(fullResFx?.05:1);
   float3 scatter=giVolumetric(id.xy)*density*giFogGain;
   // Preserve contrast in unlit dark pockets while keeping stacked blast scatter from washing out the arena.
   float lum=dot(rgb,float3(.2126,.7152,.0722));
@@ -2367,6 +2631,38 @@ RWStructuredBuffer<uint> cursors : register(u5);
 uint rng(inout uint v){v^=v<<13;v^=v>>17;v^=v<<5;return v;}
 float random(inout uint v){return (rng(v)&65535)/65535.;}
 RWTexture2D<uint> brassFloor : register(u6);
+// ---- Marks of the full-resolution stain film (fx_layers.hpp, resident_fx.hlsl) ----
+// The native floor layers keep the record the simulation reads (boot soak) and the look without the effects file. The
+// same events each append one filmed mark here. With nothing bound an append does nothing.
+struct FxDecal {float2 pos,axis,size;uint cell,kind;float amount,grow;float2 spare;};
+static const uint FxBlood=0,FxOil=1,FxWall=2,FxSoot=3,FxSolid=4,FxCase=5,FxPock=6,FxScorch=7;
+AppendStructuredBuffer<FxDecal> fxDecals : register(u1);
+uint fxHash(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x;}
+float fxRand(uint x){return float(fxHash(x)&0xffffffu)/16777216.;}
+void fxMark(uint kind,uint cell,float2 pos,float2 axis,float2 size,float amount,float grow,float2 spare){
+ if(!fullResFx)return;
+ FxDecal d;d.pos=pos;d.axis=axis;d.size=size;d.cell=cell;d.kind=kind;d.amount=amount;d.grow=grow;d.spare=spare;
+ fxDecals.Append(d);
+}
+// One sheet mark: reach is half its length in page pixels, broad widens it against its true proportions,
+// grow the seconds it takes to run out (0 lands finished).
+void fxSplat(uint first,uint count,float2 pos,float2 axis,float reach,float broad,bool oil,float amount,float grow,uint seed){
+ fxMark(oil?FxOil:FxBlood,first+fxHash(seed)%count,pos,axis,float2(reach,broad),amount,oil?0:grow,0);
+}
+float2 fxTurn(uint seed){float a=fxRand(seed)*6.2831853;return float2(cos(a),sin(a));}
+// Which filmed piece a flying or resting chunk is, how far it has turned, and half the size of its card.
+struct FxPiece {uint cell;float angle,span;};
+FxPiece fxPiece(State s,float lag){
+ FxPiece o;uint kind=uint(s.misc.x);
+ bool steel=(kind==19 && s.misc.y>1.5) || (kind==13 && s.misc.y>.5);
+ float pick=frac(s.misc.z*97.31+.17);
+ uint piece=steel?GibOrganic+uint(pick*GibSteel):boneShard(s.misc.z)?GibOrganic-GibBones+uint(pick*GibBones):uint(pick*(GibOrganic-GibBones));
+ float spin=s.misc.w-lag*(4+8*s.misc.z);
+ o.cell=piece*GibTurns+uint(frac(spin*.13+pick)*GibTurns);
+ o.angle=spin*.55;
+ o.span=(steel?.85+s.color.w*.80:.80+s.color.w*.72)*gibScale[piece];
+ return o;
+}
 
 // Resolve at ground coordinates. Sprite height only affects drawing and floor bounces.
 void collideArena(inout State p,float2 old){
@@ -2398,9 +2694,9 @@ void collideArena(inout State p,float2 old){
 // misc.w in-plane angle, misc.z in-plane spin (rad/s), color.y roll about the
 // case's own axis, color.z roll rate. Airborne tumble, bouncing tinkle, then a
 // short roll across its axis before it settles.
+float2 caseAxis(State p){return float2(cos(p.misc.w),sin(p.misc.w));}
 bool stepBrass(inout State p,float step){
  p.misc.w+=step*p.misc.z;
- p.misc.yz=float2(cos(p.misc.w),sin(p.misc.w));
  p.color.y+=step*p.color.z;
  float2 before=p.pos.xy;
  p.pos.xyz+=p.vel.xyz*step;
@@ -2416,7 +2712,7 @@ bool stepBrass(inout State p,float step){
   return false;
  }
  p.vel.z=0;
- float2 axis=p.misc.yz,across=float2(-axis.y,axis.x);
+ float2 axis=caseAxis(p),across=float2(-axis.y,axis.x);
  float roll=dot(p.vel.xy,across)*exp(-step*6.5),slide=dot(p.vel.xy,axis)*exp(-step*16);
  p.vel.xy=across*roll+axis*slide;
  p.misc.z*=exp(-step*9);
@@ -2429,16 +2725,19 @@ void settleBrass(State p){
  if(recessCount && recessGap(p.pos.xy)<=0)return; // the case drops out of sight
  int2 base=int2(floor(p.pos.xy))+floorOrigin;
  uint family=(uint)p.color.x;
+ float2 axis=caseAxis(p);
+ float2 laid=float2(caseShape[family&7].x+caseShape[family&7].y,caseShape[family&7].y)*.94;
+ fxMark(FxCase,family&7,p.pos.xy,axis,laid*float2(1.25,2.2),1,0,float2(laid.x/laid.y,p.color.y));
  uint w,h;brassFloor.GetDimensions(w,h);
  for(int y=-3;y<=3;y++)for(int x=-3;x<=3;x++){
   int2 cell=base+int2(x,y);
   if(any(cell<0)||any(cell>=int2(w,h)))continue;
   float2 delta=float2(cell-floorOrigin)+.5-p.pos.xy;
-  float coverage=casingCoverage(delta,p.misc.yz,family);
+  float coverage=casingCoverage(delta,axis,family);
   uint opacity=uint(round(coverage*255));
-  uint shade=uint(round(saturate(casingShade(delta,p.misc.yz,family,p.color.y)/1.6)*255));
+  uint shade=uint(round(saturate(casingShade(delta,axis,family,p.color.y)/1.6)*255));
   // A faint contact shadow just below the case grounds it on the floor.
-  float contact=casingCoverage(delta-float2(.35,.8),p.misc.yz,family)*.38;
+  float contact=casingCoverage(delta-float2(.35,.8),axis,family)*.38;
   if(uint(round(contact*255))>opacity){opacity=uint(round(contact*255));shade=14;}
   if(opacity)InterlockedMax(brassFloor[cell],(opacity<<11)|(shade<<3)|family);
  }
@@ -2489,6 +2788,21 @@ bool stickToWall(State p,float2 old){
   float2 spot=side?float2(hit.x+sign(travel.x)*min(1.+rise*.4,15.),hit.y-rise*.3)
                   :float2(hit.x,floorRect.y-rise);
   float lean=side?0:clamp(travel.x/max(1.,abs(travel.y)),-1.5,1.5);
+  if(fullResFx){
+   uint ws=fxHash(asuint(p.misc.w)^asuint(p.color.w)*31u^tick*0x9e3779b9u);
+   float roll=fxRand(ws),scale=clamp(p.color.w,.6,3.2);
+   if(tissueHit){
+    // Meat bursts on the wall: a fan thrown upwards, and runs down from it.
+    float2 thrown=normalize(float2(lean*.8+(fxRand(ws^1u)-.5)*1.3,-1));
+    fxMark(FxWall,SplatSpatter+ws%SplatSpatterCount,spot,thrown,float2(4+scale*1.5,1),1,0,float2(side,0));
+    fxMark(FxWall,SplatDrip+ws%SplatDripCount,spot,thrown,float2(1.6+scale*.9,1.1),1,0,float2(side,0));
+    fxMark(FxWall,SplatRun+(ws>>4)%SplatRunCount,spot,float2(0,1),float2(min(4+scale*1.7,rise*.52+1),1.1),.95,2.6,float2(side,0));
+   }else if(roll<.45){
+    float2 flown=normalize(float2(lean,-.75+1.1*fxRand(ws^2u)));
+    fxMark(FxWall,(roll<.20?SplatCast+ws%5:SplatDrip+ws%SplatDripCount),spot,flown,float2(.9+scale*1.15,1),.95,0,float2(side,0));
+    if(roll<.17)fxMark(FxWall,SplatRun+(ws>>4)%SplatRunCount,spot,float2(0,1),float2(min(1.6+scale*2.3*fxRand(ws^3u),rise*.52+.5),.9),.85,2.6,float2(side,0));
+   }
+  }
   // Finer marks the higher the spray lands; slamming meat chunks paint a heavy wall smear.
   float drop=clamp(p.color.w*(tissueHit?1.35:1.),.6,2.8)*lerp(1.,.58,saturate(rise/36.));
   for(int k=0;k<6;k++){
@@ -2553,6 +2867,21 @@ void settlePlayerGore(State p){
  float2 satellite=axis*size*(1.45+stretch*.85);
  float2 sat2=axis*size*(2.3+stretch*1.05)+float2(-axis.y,axis.x)*size*(frac(p.misc.z*19.3)-.5)*1.4;
  bool bone=tissue && !metal && boneShard(p.misc.z);
+ if(fullResFx && floorPixel(p.pos.xy)){
+  uint fs=fxHash(asuint(p.misc.w)^asuint(p.pos.x)*31u^asuint(p.color.w));
+  if(tissue){
+   FxPiece piece=fxPiece(p,0);
+   // Torn meat bleeds out where it comes to rest.
+   if(!metal && !bone)fxSplat(SplatPool,SplatPoolCount,p.pos.xy+float2(0,.6),fxTurn(fs),piece.span*(.75+.5*fxRand(fs^3u)),1,false,.95,5,fs);
+   // A wrecked machine sheds far more parts than a body: the smallest are not worth a place on the floor.
+   if(!metal || fxRand(fs^11u)<.58)fxMark(FxSolid,piece.cell,p.pos.xy,float2(cos(piece.angle),sin(piece.angle)),piece.span.xx*(metal?.86:1),1,0,float2(metal,0));
+  }else if(fxRand(fs)<.34){
+   // Slow drops land round, fast ones as long thin streaks (the cast cells run from short to long).
+   float drawn=saturate((speed-28)/110),r=.55+size*(.55+.75*fxRand(fs^9u));
+   if(drawn>.05)fxSplat(SplatCast+uint(drawn*7),1,p.pos.xy,axis,r*(1.1+1.5*drawn),1,oil,.95,0,fs);
+   else fxSplat(SplatDrip,SplatDripCount,p.pos.xy,axis,r,1,oil,.95,0,fs);
+  }
+ }
  for(int y=-4;y<=4;y++)for(int x=-4;x<=4;x++){
   int2 cell=int2(floor(p.pos.xy))+int2(x,y);
   if(!floorPixel(cell)||any(cell+floorOrigin<0)||any(cell+floorOrigin>=int2(w,h)))continue;
@@ -2599,6 +2928,11 @@ void settlePlayerGore(State p){
    if(stickToWall(p,old)){p.pos.w=0;break;}
    collideFloor(p,old);
    p.vel.z-=230*step;
+   if(fullResFx && kind!=13 && !(kind>=18 && p.misc.y>.5)){
+    // Air stops the fine spray short and lets the heavy drops fly on: a burst strings out behind its leaders.
+    float fine=fxRand(id^0x3c6ef372u);
+    p.vel.xy*=exp(-step*(.25+7.5*fine*fine));
+   }
    p.misc.w+=step*(4+8*p.misc.z);
    // Heavy meat and debris tumble, bounce and slide; steel rings off the floor.
    bool chunk=((kind==19 || kind==18) && p.misc.y>.5) || kind==13;
@@ -2612,6 +2946,11 @@ void settlePlayerGore(State p){
      storeStain(dcell,0,.48+.45*random(drip));
      if(p.color.w>2.2)storeStain(dcell+int2(sign(p.vel.x),0),0,.35);
     }
+    uint fs=fxHash(asuint(p.misc.w*613.)^id*0x2545f491u^tick);
+    if(fullResFx && fxRand(fs)<.075){
+     float v=length(p.vel.xy);
+     fxSplat(v>45?SplatCast+fs%4:SplatDrip,v>45?1:SplatDripCount,p.pos.xy,p.vel.xy/max(v,.01),1+p.color.w*.42,1,false,.9,0,fs);
+    }
    }
    if(p.pos.z<=0){
     if(chunk){
@@ -2620,6 +2959,12 @@ void settlePlayerGore(State p){
      p.vel.z=p.vel.z< -24 ? -p.vel.z*(steel?.37:.20) : 0;
      p.vel.xy*=exp(-step*(steel?4.7:6.8));
      if((mask&2048) && bleeds){
+      if(fullResFx){
+       float v=length(p.vel.xy);float2 way=v>1?p.vel.xy/v:fxTurn(id^tick);uint fs=fxHash(id*0x2545f491u^tick*31u);
+       if(hitVz<-30)fxSplat(SplatSpatter,SplatSpatterCount,p.pos.xy,way,2.2+p.color.w*1.35,1,false,.95,0,fs);
+       // Meat that stops bouncing slides on and drags a smear behind it.
+       else if(hitVz<-4.5 && v>16)fxSplat(SplatSmear,SplatSmearCount,p.pos.xy,way,v/6.8/1.9+1.2,1.5,false,.9,.45,fs);
+      }
       // Wet impact splash on hard bounce, then a thick skid smear along its slide.
       float2 across=normalize(float2(-p.vel.y,p.vel.x)+.0001);
       int2 baseCell=int2(p.pos.xy);
@@ -2655,7 +3000,19 @@ void settlePlayerGore(State p){
  }
  if(resetPool || !(mask&(1<<kind))){p.pos.w=0;pool[id]=p;return;}
  if(floorPan && p.pos.w>0){
+  // The room is left behind while the camera moves on: what burns or flies there ends in its own time,
+  // clear of the walls and gates of the next room.
   p.pos.xy+=cameraShift;
+  p.pos.w=max(0.,p.pos.w-brassDt);
+  if(kind==7)p.color.w=4+28*max(p.misc.y,.01)*pow(saturate(1-p.pos.w/p.vel.w),.4);
+  bool hangs=kind==6 || kind==7 || kind==15 || kind==20 || (kind==10 && p.color.z<.5) || (kind==4 && p.misc.w<-.5) ||
+             (kind==0 && p.color.x>5.5 && p.color.x<6.5);
+  if(!hangs){
+   bool puff=kind!=0 || (p.color.x>3.5 && p.color.x<7.5);
+   p.pos.xyz+=p.vel.xyz*brassDt;p.vel.xy*=exp(-brassDt*(puff?3.:.8));
+   if(!puff)p.vel.z-=180*brassDt;
+   if(p.pos.z<0){p.pos.z=0;p.vel.xyz=0;}
+  }
   pool[id]=p;return;
  }
  if(p.pos.w<=0||dt==0)return;
@@ -2674,6 +3031,7 @@ void settlePlayerGore(State p){
    uint streamMark=id*0x9e3779b9u;streamMark^=streamMark>>15;streamMark*=0x2c1b3c6du;streamMark^=streamMark>>12;
    if((streamMark&3)==0 && (age<.43 || frac(age*8)>.45)){
     storeStain(int2(end),13,.85);
+    if(fxRand(id^tick*0x9e3779b9u)<.35 && floorPixel(end))fxSplat(SplatDrip,SplatDripCount,end,float2(p.misc.y,.2),1.1+fxRand(id*31u^tick)*1.2,1,true,.9,0,id^tick);
     storeStain(int2(end)+int2(0,1),13,.47);
    }
   }
@@ -2719,7 +3077,7 @@ void settlePlayerGore(State p){
       float r1=frac(p.misc.z*53.7+id*.6180339),r2=frac(p.misc.z*91.3+id*.3819660);
       float life=(2.4+r1*r1*3.2)*.40,style=p.misc.y-1;
       p.pos.w=life;p.vel=float4(0,0,0,life);
-      p.color=float4(0,1,1,(8.5+r2*6.5)*1.45);
+      p.color=float4(0,1,1,(8.5+r2*6.5)*1.45*BlastSize);
       p.misc=float4(4,style,1+r1+r2,-1);
       pool[id]=p;return;
      }
@@ -2812,6 +3170,21 @@ cbuffer BodyBatch : register(b2){BodyStamp bodies[256];};
  uint seed=(b.seed|1)^(0x9e3779b9*(part+1))^(group.y*0x45d9f3b);
  float angle=random(seed)*6.2831853;
  float2 dir=float2(cos(angle),sin(angle));
+ if(part==0 && fullResFx){
+  float2 at=placeOnFloor(b.pos-floorOrigin,3);uint fs=fxHash(b.seed*31u+7u);
+  float big=clamp(b.scale,.8,1.5)*(boss?1.55:1);
+  float2 push=asfloat(uint2(b.upper,b.lower));float thrown=length(push);
+  push=thrown>1?push/thrown:fxTurn(fs^9u);
+  fxSplat(SplatPool,SplatPoolCount,at,fxTurn(fs),(metal?6.5:blast?10.5:9)*big*(.8+.45*fxRand(fs^1u)),1,metal,metal?.9:1,9,fs^2u);
+  if(blast){
+   // Blown apart: a long gout the way it was thrown and shorter ones round about.
+   fxSplat(SplatGush,SplatGushCount,at-push*2,push,(metal?9:14)*big*(.85+.3*fxRand(fs^3u)),1,metal,.95,.4,fs^4u);
+   for(uint arm=0;arm<3;arm++){
+    float2 way=fxTurn(fs^(arm*977u+11u));
+    fxSplat(SplatSpatter,SplatSpatterCount,at+way*2,way,(6+6*fxRand(fs^(arm*131u+5u)))*big,1,metal,.9,0,fs^(arm*57u+23u));
+   }
+  }
+ }
  float spread=(blast?34:18)*(boss?1.25:1);
  float2 center=placeOnFloor(b.pos-floorOrigin+dir*random(seed)*spread,4)+floorOrigin;
  float size=(part<12?.8+random(seed)*1.5:1.2+random(seed)*2)*(boss?1.2:1);
@@ -2901,6 +3274,8 @@ void stampTrack(float2 pos,float4 b){
   if(!remaining)return;
   float load=float(remaining)/float(full);
   float ink=pow(load,.75);
+  if(tread)fxMark(FxBlood,SplatSmear+remaining%SplatSmearCount,pos,across,float2(4.4,.55),.7*ink,0,0);
+  else fxMark(FxBlood,SplatPrint+remaining%SplatPrintCount,pos,axis,float2(3.3,1),.25+.7*ink,0,0);
   for(int y=-5;y<=5;y++)for(int x=-5;x<=5;x++){
    float2 uv=float2(x,y);float t=dot(uv,axis),v=abs(dot(uv,across));
    bool covered;
@@ -2921,7 +3296,7 @@ void stampTrack(float2 pos,float4 b){
 uint mixSeed(uint x){x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;return x|1;}
 // Splat drops per stain (main pool plus directional satellites) and the main pool scale.
 static const uint SplatDrops=9;
-static const float SplatPool=.85;
+static const float SplatMain=.85;
 // One splat stamped by a 64-thread group: every lane derives the same drop
 // shapes from the stain seed and stripes over the cells of each drop.
 void stampSplat(float2 pos,float4 b,uint seed,uint lane){
@@ -2932,7 +3307,7 @@ void stampSplat(float2 pos,float4 b,uint seed,uint lane){
   uint ds=mixSeed(seed^(drop*0x9e3779b9u));
   float scatter=random(ds),along=drop?scatter*scatter*b.w*4.2:0;
   float2 center=pos+axis*along+perp*(random(ds)-.5)*(.5+along*.62);
-  float radius=drop?.85+random(ds)*1.85:b.w*.76*SplatPool;
+  float radius=drop?.85+random(ds)*1.85:b.w*.76*SplatMain;
   float stretch=drop?(1.+scatter*.85):1.15;
   int reach=min(9,int(ceil(radius*stretch*1.25))),side=2*reach+1;
   for(uint c=lane;c<uint(side*side);c+=64){
@@ -2949,13 +3324,18 @@ void stampSplat(float2 pos,float4 b,uint seed,uint lane){
 }
 // Particle-pool group of a pooled spawn kind (kind 6 lights and the kind 18
 // burst slots are handled separately).
-// Pool cursor per spawn group: 0 general, 1, 2 lights, 4 brass, 9 fire bank.
+// Pool cursor per spawn group: 0 general, 1, 2 lights, 4 brass, 9 fire bank, 10 gore bank.
 // Fire (kind 4) and igniter embers (kind 0, b.z 7) burn in the fire bank.
-uint spawnGroup(uint kind,float4 b){return kind==9?4:kind==6?2:kind==5?1:(kind==4 || (kind==0 && b.z>6.5 && b.z<7.5))?9:0;}
+uint spawnGroup(uint kind,float4 b){return fullResFx && (kind==1 || kind==2 || kind==19)?10:kind==9?4:kind==6?2:kind==5?1:(kind==4 || (kind==0 && b.z>6.5 && b.z<7.5))?9:0;}
 bool pooledSpawn(uint kind,float4 a,float4 b){
  if(!(mask&(1u<<kind)))return false;
  if(kind==15 && b.z>=5)return false;
  return kind!=6 && kind!=11 && kind!=18;
+}
+// A body bursts in a few ragged jets, not in an even ring: bends a launch angle towards the nearest jet.
+float burstJet(float angle,uint seed){
+ float jets=4+float(seed%4u);
+ return angle+sin(angle*jets+fxRand(seed^0x51ed270bu)*6.2831853)*.86/jets;
 }
 void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
    if(kind==9){
@@ -2998,8 +3378,10 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
     float jitter=random(seed),angle=6.2831853*random(seed);
     if(dot(b.xy,b.xy)>.5 && i%5!=0)
      angle=atan2(b.y,b.x)+(jitter-.5)*(heavy?1.45:2.1);
+    if(fullResFx && !steel && !heavy)angle=burstJet(angle,fxHash(asuint(a.x)^asuint(a.y)*31u));
     float2 dir=float2(cos(angle),sin(angle));
     float speed=(heavy?52:95)+(heavy?85:118)*random(seed);
+    if(fullResFx && !steel && !heavy)speed*=.45+1.0*fxRand(seed^0x2f0b4c47u);
     p.pos.xy=placeOnFloor(a.xy,0);p.pos.z=5+random(seed)*8;
     p.vel.xyz=float3(dir*speed*b.w,(26+random(seed)*72)*(.55+.45*b.w));
     p.misc.y=oil?0:steel?2:heavy?1:0;p.misc.z=random(seed);p.misc.w=angle;
@@ -3046,17 +3428,17 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
     uint style=uint(b.x);
     p.pos.z=3;p.vel=float4(0,0,style==1?5.2:4.0,0);
     p.pos.w=(style==1?1.08:style==4?.78:style==2?.86:style==3?.82:style==6?.94:style==7?.82:.94)*(.85+.22*energy);
-    p.color=float4(clamp(b.z,0.,5.),1,1,min(45.,(style==1?55.:style==3?47.:52.)*.70*pow(energy,.58)*(.92+.20*random(seed))));
+    p.color=float4(clamp(b.z,0.,5.),1,1,BlastSize*min(45.,(style==1?55.:style==3?47.:52.)*.70*pow(energy,.58)*(.92+.20*random(seed))));
     p.misc.y=style;p.misc.z=b.w+random(seed);p.misc.w=energy;
    }else if(kind==4 && b.w<0){
-    // Ground fire: b=(style,energy,variant,-seed). Fixed on the floor; misc.w=-1 marks it.
+    // Ground fire: b=(style,energy,variant,-seed), variant+8 when a blast lit it. Fixed on the floor; misc.w=-1 marks it.
     float energy=max(b.y,.3);
     p.pos.z=0;p.vel=0;
     // Fires burn on the floor, never on a wall face.
     if(floorRect.z>0)p.pos.xy=clamp(p.pos.xy,floorRect.xy+float2(5,7),floorRect.xy+floorRect.zw-float2(5,3));
     p.pos.w=(2.3+frac(-b.w*7.31)*1.8)*(.84+.24*energy)*.40;   // matches enhance.cpp ground_fire_seconds
     // color.w covers the flames plus the smoke rising off them (groundFire uses extent/1.45).
-    p.color=float4(clamp(b.z,0.,4.),1,1,min(32.,(10.5+random(seed)*6.5)*(.80+.28*energy)*1.45));
+    p.color=float4(clamp(b.z>7.5?b.z-8:b.z,0.,4.),1,1,(b.z>7.5?BlastSize:1.)*min(32.,(10.5+random(seed)*6.5)*(.80+.28*energy)*1.45));
     p.misc.y=uint(b.x);p.misc.z=-b.w+random(seed);p.misc.w=-1;
    }else if(kind==0 && b.w>0){
     // Blast / ricochet spark: fast incandescent fragment thrown up and out.
@@ -3142,7 +3524,7 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
      p.vel.z=48+random(seed)*30;
      if(b.z==3 || b.z==4)p.vel.xyz*=.8;  // heavy shells
      float axisAngle=atan2(fwd.y,fwd.x)+(random(seed)-.5)*.7; // leaves the port along the barrel
-     p.misc.yz=float2(cos(axisAngle),sin(axisAngle));p.misc.w=axisAngle;
+     p.misc.w=axisAngle;
      p.misc.z=(16+random(seed)*16)*(random(seed)<.5?-1:1);
      p.color.y=random(seed)*6.283;p.color.z=(random(seed)-.5)*70;}
     if(kind==5){p.pos.w=4+random(seed)*3;p.color=float4(lerp(float3(.30,.018,.032),float3(.46,.040,.052),step(.5,random(seed))),.28+random(seed)*.42);}
@@ -3171,9 +3553,9 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
 [numthreads(1,1,1)] void spawn(uint id:SV_DispatchThreadID) {
  if(clearBrass)cursors[4]=0;
  if(clearBrass || resetPool || !(mask&2048)){for(uint lane=5;lane<=8;lane++)cursors[lane]=0;}
- if(resetPool){cursors[0]=0;cursors[1]=0;cursors[2]=0;cursors[3]=0x51a7b10d;cursors[9]=0;}
+ if(resetPool){cursors[0]=0;cursors[1]=0;cursors[2]=0;cursors[3]=0x51a7b10d;cursors[9]=0;cursors[10]=0;}
  uint seed=cursors[3];if(!seed)seed=0x51a7b10d;
- uint totals[10]={0,0,0,0,0,0,0,0,0,0};
+ uint totals[11]={0,0,0,0,0,0,0,0,0,0,0};
  for(uint e=0;e<spawnCount;e++) {
   float4 a=spawnData[e*2],b=spawnData[e*2+1];uint kind=(uint)a.z;if(!(mask&(1<<kind)))continue;
   if(kind==11 && uint(b.z)==2){stampTrack(a.xy,b);continue;}
@@ -3195,8 +3577,38 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
   }
  }
  // emitSpawns places this frame's particles just behind the advanced cursors.
- cursors[0]+=totals[0];cursors[1]+=totals[1];cursors[4]+=totals[4];cursors[9]+=totals[9];
+ cursors[0]+=totals[0];cursors[1]+=totals[1];cursors[4]+=totals[4];cursors[9]+=totals[9];cursors[10]+=totals[10];
  cursors[3]=mixSeed(rng(seed)^tick);
+}
+// The filmed marks of one command: hits, torn bodies, scorched floor, bullet pocks, a player's death.
+void fxCommandMarks(uint kind,float4 a,float4 b,uint seed){
+ float reach=length(b.xy);float2 way=reach>.05?b.xy/reach:fxTurn(seed^1u);
+ float r=fxRand(seed^2u);
+ if(kind==11 && uint(b.z)==2)return;   // a step or a tread: stampTrack prints it, and only from a wet sole
+ if(kind==11 && (mask&2048)){
+  // Blood leaves the wound at chest height and lands behind the body.
+  float2 at=placeOnFloor(a.xy+float2(0,5)+way*2.5,1);
+  bool oil=uint(b.z)==1;
+  if(floorPixel(at))fxSplat(SplatSpatter,SplatSpatterCount,at,way,clamp(1.5+b.w*1.05,3.2,10.)*(.7+.6*r),.95,oil,oil?.85:.95,0,seed^3u);
+ }else if(kind==19 && (mask&2048)){
+  bool oil=b.z>.5;float2 at=placeOnFloor(a.xy+float2(0,4),1);
+  float big=clamp(a.w/18.,.7,1.9);
+  if(floorPixel(at))fxSplat(oil?SplatSpatter:SplatGush,oil?SplatSpatterCount:SplatGushCount,at,way,(oil?7:10.5)*big*(.8+.4*r),1,oil,oil?.85:1,.39,seed^4u);
+ }else if(kind==18 && (mask&2048)){
+  float2 at=placeOnFloor(a.xy,2);
+  fxSplat(SplatPool,SplatPoolCount,at,way,16,1,false,1,7,seed^5u);
+  for(uint i=0;i<6;i++){
+   float t=(i+fxRand(seed^(i*71u+3u))*.7)*1.0472;float2 out1=float2(cos(t),sin(t));
+   bool gush=i%2==0;
+   fxSplat(gush?SplatGush:SplatSpatter,gush?SplatGushCount:SplatSpatterCount,at+out1*3,out1,(gush?14:10)*(.8+.4*fxRand(seed^(i*37u+9u))),1,false,1,gush?.39:0,seed^(i*113u+17u));
+  }
+ }else if(kind==15 && (mask&32768) && b.z==2){
+  fxMark(FxSoot,0,a.xy+float2(0,2),fxTurn(seed^6u),(BlastSize*(15+7*r)).xx,.72+.2*r,0,float2(fxRand(seed^7u),0));
+  // Beside a wall the fire blackens that too.
+  float3 gap=float3(a.x-floorRect.x,floorRect.x+floorRect.z-a.x,a.y-floorRect.y);
+  if(floorRect.z>0 && min(gap.x,min(gap.y,gap.z))<24*BlastSize)fxMark(FxScorch,0,a.xy,float2(1,0),52,.62+.2*r,BlastSize*(27+8*r),float2(fxRand(seed^9u),0));
+ }
+ else if(kind==15 && (mask&32768) && b.z<1.5)fxMark(FxPock,0,a.xy,float2(1,0),(1+.5*r).xx,.95,0,float2(fxRand(seed^8u),0));
 }
 // Parallel part: group (e, 0) writes command e's particles, groups (e, 1..7)
 // its blood stains (hit splats, billow scorch and the seven blast jets).
@@ -3206,8 +3618,9 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
  uint cmdSeed=mixSeed(cursors[3]^(e*0x9e3779b9u));
  if(g.y){
   uint jet=g.y-1;
+  if(fullResFx && jet==0 && lane==0)fxCommandMarks(kind,a,b,cmdSeed);
   if(kind==11 && uint(b.z)!=2 && jet==0)stampSplat(a.xy,b,cmdSeed,lane);
-  else if(kind==15 && b.z==2 && jet==0)stampSplat(a.xy,float4(0,0,4,5.6),cmdSeed,lane);
+  else if(kind==15 && b.z==2 && jet==0)stampSplat(a.xy,float4(0,0,4,5.6*BlastSize),cmdSeed,lane);
   else if(kind==15 && b.z<1.5 && (mask&32768) && jet==0 && lane<9){
    // Chipped bullet pockmark / floor & wall impact gouge (type 15).
    int gx=int(lane%3u)-1,gy=int(lane/3u)-1;
@@ -3232,8 +3645,10 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
    uint seed=mixSeed(cmdSeed^(n*0x27d4eb2du));
     bool tissue=n<32;
     float angle=rotation+(n%11)*.5712+(random(seed)-.5)*.58;
+    if(fullResFx && !tissue)angle=burstJet(angle,cmdSeed);
     float2 dir=float2(cos(angle),sin(angle));
     float speed=18+random(seed)*(tissue?69:112);
+    if(fullResFx && !tissue)speed*=.55+.95*fxRand(seed^0x2f0b4c47u);
     State piece=(State)0;
     piece.pos=float4(a.xy+dir*(random(seed)*4),max(5,b.x),1);
     piece.vel=float4(dir*speed,28+random(seed)*(tissue?88:108),1);
@@ -3246,7 +3661,7 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
  }
  if(!pooledSpawn(kind,a,b))return;
  uint group=spawnGroup(kind,b);
- uint base=group==9?FireBase:group==4?1056:group==1?960:0,capacity=group==9?FireCapacity:group==4?128:group==1?64:960;
+ uint base=group==10?GoreBase:group==9?FireBase:group==4?1056:group==1?960:0,capacity=group==10?GoreCapacity:group==9?FireCapacity:group==4?128:group==1?64:960;
  uint before=0,total=0;
  for(uint k=0;k<spawnCount;k++){
   float4 ka=spawnData[k*2],kb=spawnData[k*2+1];uint kk=(uint)ka.z;
@@ -3262,9 +3677,10 @@ void emitParticle(uint kind,float4 a,float4 b,uint i,uint slot,inout uint seed){
 }
 [numthreads(64,1,1)] void binParticles(uint index:SV_DispatchThreadID) {
  uint slot=index>=1024?index+32:index;   // lights (1024..1055) are not binned
- if(slot>=PoolSlots)return;
+ if(slot>=GoreBase)return;
  uint region=slot<1024?0:slot<FireBase?1:slot<2720?2:3;
  State p=pool[slot];
+ if(fullResFx && p.misc.x!=20 && p.misc.x!=3 && p.misc.x!=16)return;   // drawn by the full-resolution layers
  if(p.pos.w>0){
   p.pos.xyz=drawnPosition(p);
   float2 centre=float2(p.pos.x,p.pos.y-p.pos.z);
@@ -3362,6 +3778,7 @@ bool smokeSolid(float2 p){
   float4 e=flowEvents[j*2],v=flowEvents[j*2+1];float2 delta=p-e.xy;
   if(v.x==4){
    // A blast leaves a rising hot core and a cooler rolling collar.
+   delta/=BlastSize;
    float d2=dot(delta,delta);
    if(d2<900.){
     // Break the circular fog disk into two rising counter-rotating
@@ -3469,6 +3886,8 @@ RWTexture2D<float2> giLumaWrite : register(u2);
    // Saturated, near-white art (neon strips, lamps, toxic pools) glows on its own.
    float sat=(maxc-minc)/max(maxc,1e-3);
    float density=smoothstep(.76,.96,maxc)*smoothstep(.42,.82,sat)*.36;
+   // The Pleasure Dome's whole floor is a bright pure blue. It is paint: as a lamp it floods the room.
+   if((roomMood&255u)==11u && all(float2(p)>=floorRect.xy) && all(float2(p)<floorRect.xy+floorRect.zw))density=0;
    emit=float4(c*c*giEmit*.88*density,density);
   }
  }
@@ -3685,7 +4104,7 @@ float bgLumaAt(int2 p){
   }
   if((mask&(2048|32768)) && (isFloor || isWall)){
    int2 cell=int2(id.xy)+floorOrigin;
-   uint mark=stains.Load(int3(cell,0));
+   uint mark=fullResFx?0:stains.Load(int3(cell,0));   // the film at display resolution has its own wetness
    if(mark){
     uint type=(mark>>8)&15;
     float cov=(mark&255)/255.;

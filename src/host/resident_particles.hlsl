@@ -428,22 +428,22 @@ void shadeMist(uint3 id:SV_DispatchThreadID) {
     float3 density=1.-exp2(-m.xyz*float3(.00135,.00094,.00050));
     float heat=1.-exp2(-m.w*.00165);
     float sheen=saturate((delta.x+delta.y)/560.);
-    float3 wet=lerp(float3(.042,.092,.135),float3(.57,.015,.028),m.x/max(1.,m.x+m.y));
+    float3 wet=lerp(float3(.014,.014,.017),float3(.46,.012,.016),m.x/max(1.,m.x+m.y));
     float3 film=wet*min(scene+.46,1.25)+sheen*sheen*scene*.58;
     float a=min(.40,density.x*.44+density.y*.26);
     float3 rgb=film*a;
     float haze=density.z*.23;
-    float3 scatter=float3(.28,.34,.43)*scene+float3(1.,.37,.08)*heat;
+    float3 scatter=float3(.31,.31,.33)*scene+float3(1.,.37,.08)*heat;
     rgb=rgb*(1.-haze)+scatter*haze;
     a+=haze*(1.-a);
     // Aggregate even subpixel droplets and fragments. A grazing highlight
     // changes from cool metal to copper as a wave of hot sparks passes.
     float2 veil=1.-exp2(-flecks*float2(.0023,.0029));
     float spray=veil.x*.155;
-    rgb=lerp(rgb,float3(.58,.013,.024)*min(1.35,scene+.57),spray);
+    rgb=lerp(rgb,float3(.46,.011,.015)*min(1.35,scene+.57),spray);
     a+=spray*(1.-a);
     float shine=veil.y*((flags&1)?.05:.115);
-    rgb+=lerp(float3(.46,.65,.86)*scene,float3(1.,.46,.08),heat)*shine;
+    rgb+=lerp(float3(.58,.60,.64)*scene,float3(1.,.46,.08),heat)*shine;
     a+=shine*.32;
     float glow=heat*((flags&1)?.08:.24);
     rgb+=float3(1.,.42,.078)*glow;
@@ -460,7 +460,7 @@ void fleck(int2 q,float3 colour,float alpha){
 }
 float3 tintOf(uint style) {
     if(style==2)return float3(.19,.80,1.);
-    if(style==4)return float3(.80,.29,1.);
+    if(style==4)return float3(1.,.55,.16);
     if(style==6)return float3(.46,1.,.12);
     if(style==7)return float3(.55,.96,1.);
     if(style==5)return float3(1.,.79,.16);
@@ -533,8 +533,9 @@ void splatFine(uint tid:SV_DispatchThreadID) {
             }
         }else{
             if(p.pos.z<.6)return;
-            col=k==BLOOD?lerp(float3(.36,.006,.018),float3(.98,.08,.045),rnd):
-                        lerp(float3(.22,.56,.82),float3(.92,.98,1.),sparkle);
+            // Machines bleed black oil; it shows by the light it catches as it turns.
+            col=k==BLOOD?lerp(float3(.30,.006,.010),float3(.80,.050,.030),rnd):
+                        lerp(float3(.016,.016,.019),float3(.50,.50,.52),pow(sparkle,9.));
             strength=fade*(k==BLOOD?.72:.39);
         }
         int lengthPx=clamp(int(speed*(hot?.069:.030)),1,hot?15:5);
@@ -553,8 +554,8 @@ void splatFine(uint tid:SV_DispatchThreadID) {
             // Dark torn material with occasional pale edges, distinct from steel.
             col=lerp(float3(.24,.012,.018),rnd>.89?float3(.98,.73,.43):float3(.84,.085,.04),sparkle);
         }else{
-            float3 edge=((p.bits>>3)&7u)==2u?float3(.72,.89,1.):float3(1.,.48,.09);
-            col=lerp(float3(.15,.14,.18),lerp(float3(.42,.61,.80),edge,life),sparkle);
+            float3 edge=((p.bits>>3)&7u)==2u?float3(.86,.87,.90):float3(1.,.48,.09);
+            col=lerp(float3(.13,.13,.14),lerp(float3(.52,.54,.57),edge,life),sparkle);
         }
         strength=fade*(.28+.57*sparkle)*(show?1.:.78);
         if(k==CHIP)strength*=.35+.65*saturate(p.pos.z*.25);

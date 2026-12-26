@@ -2583,7 +2583,7 @@ void blit_companion_frame(Machine& m, int slot, u32 hdr, int anchor_sx, int anch
             const u16 pres_val = u16(out_pen | (u16(is_shadow ? 2u : Machine::world_ink) << 12));
             if (is_shadow) {
                 if (has_pres) {
-                    if (m.presentation_frame[off] & 0x1000u) continue;
+                    if (m.presentation_frame[off] & 0x9000u) continue;   // figures and the front wall
                     m.presentation_frame[off] |= 0x2000u;
                 } else {
                     if (!has_depth || m.presentation_depth[off] == Machine::kDepthBackground)

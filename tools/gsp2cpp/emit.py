@@ -939,7 +939,12 @@ def main():
                     # "studio" points belong to the widened TV studio even when the
                     # writer runs on a native page (contestants for circuits 2 and 3
                     # are placed and scripted during the bonus tally).
-                    guards = {"scene": "enhanced_scene(m)", "studio": "enhanced_studio(m)"}
+                    guards = {
+                        "scene": "enhanced_scene(m)",
+                        "studio": "enhanced_studio(m)",
+                        # Match SCRIPTPLAY's SNAKELST selector (ROBOATT.ASM:1180-1186).
+                        "cobra_entrance": "enhanced_scene(m) && m.rw(0x010eb610u) == 2 && m.rw(0x010eb630u) == 7",
+                    }
                     if pt.get("condition", "scene") not in guards:
                         raise SystemExit(f"patch point {pt['name']}: unknown condition")
                     guard = guards[pt.get("condition", "scene")]
@@ -1229,7 +1234,7 @@ def main():
                         if i.text != "MOVE A1,*A13({W1}),1":
                             raise SystemExit(f"Changed DO_DIFF HSPD store at {i.pc:08x}")
                         body.insert(0, "if (enhanced_combat(m)) enhanced_enemy_speed(m);")
-                    elif rule.get("policy") == "tank_shot_min_speed":
+                    elif rule.get("policy") == "tank_shot_default_velocity":
                         if note != "TANK.ASM:1563" or i.text != "CLR A5":
                             raise SystemExit(f"Changed TANK CBALL velocity site at {i.pc:08x}")
                         body.insert(0, "if (m.enhanced) enhanced_tank_shot_velocity(m);")

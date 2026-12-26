@@ -18,6 +18,19 @@ Texture2D<float4> particleDetail:register(t21);
 Texture2D<float4> particleMist:register(t22);
 // Two player colours across, three marker styles down. Premultiplied BGRA.
 Texture2D<float4> markerAtlas:register(t23);
+// Full-resolution effects (fx_layers.hpp): airborne layers under and over the figures, and the room's stain film.
+#include "fx_common.hlsli"
+Texture2D<float4> fxUnder:register(t24);Texture2D<float4> fxOver:register(t25);
+Texture2D<float4> filmSolids:register(t26);Texture2D<float4> filmFluids:register(t27);Texture2D<float2> filmFresh:register(t28);
+Texture2D<float4> filmGround:register(t29);
+Texture2D<float4> fxFire:register(t35);                       // fire and smoke over the figures
+// Full-resolution arena floor (room_layer.hpp).
+Texture2D<float4> roomBase:register(t30);Texture2D<float2> roomFinish:register(t31);Texture2D<float4> roomLight:register(t32);
+Texture2D<float4> roomArt:register(t33);Texture2D<float4> roomLamps:register(t34);
+cbuffer Room:register(b10){
+ float2 roomPage,roomLayer;float4 roomNow,roomThen;float2 roomWorld;uint roomMargin,roomThemes;
+ float2 roomWear,roomWearThen;uint roomLinearPage;float roomOn;uint roomGlides,roomUnused;
+};
 // motion.x: 1 - phase of this video frame; motion.y: 1 when the motion
 // layer describes this picture.
 cbuffer Display:register(b1){float sw,sh,dw,dh;uint mode;float glow,sharpen,curvature;float2 pan,motion;
@@ -38,8 +51,10 @@ cbuffer DisplayFx:register(b8){
  float4 postTemporal;
  float4 postBroadcast;
  float4 postMood;
- float4 footMarker[2]; // xy = tile origin or foot, z = style, w = opacity or palette bank
- float4 rimShift[2]; // xy = subframe offset, z = rim opacity
+ // Players 1 and 2, then the six companion bodies (AI companions, players 3 and 4). Only the pixel rim uses more than two.
+ float4 footMarker[8]; // xy = tile origin or foot, z = style, w = opacity or palette bank
+ float4 rimShift[8]; // xy = subframe offset, z = rim opacity
+ uint4 rimInk[8]; // colours of a rim: lit top, inner band, outer band, dark corner (player_markers.hpp)
 };
 struct V{float4 p:SV_Position;float2 uv:TEXCOORD0;};
 V vs(uint i:SV_VertexID){V v;v.uv=float2((i<<1)&2,i&2);v.p=float4(v.uv*float2(2,-2)+float2(-1,1),0,1);return v;}
@@ -128,6 +143,7 @@ float3 sampleHdrSpriteLayer(float2 uv,uint tag,int2 fallback){
              lerp(hdrSpriteTap(p+int2(0,1),tag,fallback),hdrSpriteTap(p+1,tag,fallback),f.x),f.y);
 }
 bool protectedPixel(float2 uv);
+bool frontWallAt(float2 uv);
 // The first candidate owns this pixel. A stationary turret has negative w,
 // so only sprites in front of its base can glide onto the pixel. Keep the
 // usual draw order between those sprites, including the player's two halves.
@@ -136,7 +152,7 @@ bool protectedPixel(float2 uv);
 // Sets `isSprite` to the displaced sprite mask so post/DXR passes stay locked to
 // the gliding silhouette with zero edge shimmer.
 float3 sampleMoving(float2 uv,out bool isSprite){
- if(motion.y<.5){isSprite=protectedPixel(uv);return sampleLayer(image,uv);}
+ if(motion.y<.5 || frontWallAt(uv)){isSprite=protectedPixel(uv);return sampleLayer(image,uv);}
  float2 xy=uv*float2(sw,sh);
  int2 p=clamp(int2(floor(xy)),int2(0,0),int2(sw-1,sh-1));
  if(sourceMode==2 && (p.x<68 || p.x>=478)){isSprite=false;return sampleLayer(image,uv);}
@@ -168,7 +184,7 @@ float3 sampleMoving(float2 uv,out bool isSprite){
  return sampleLayer(image,uv);
 }
 float3 sampleHdrMoving(float2 uv,out bool isSprite){
- if(motion.y<.5){isSprite=protectedPixel(uv);return sampleHdrLayer(hdrImage,uv);}
+ if(motion.y<.5 || frontWallAt(uv)){isSprite=protectedPixel(uv);return sampleHdrLayer(hdrImage,uv);}
  float2 xy=uv*float2(sw,sh);
  int2 p=clamp(int2(floor(xy)),int2(0,0),int2(sw-1,sh-1));
  if(sourceMode==2 && (p.x<68 || p.x>=478)){isSprite=false;return sampleHdrLayer(hdrImage,uv);}
@@ -216,6 +232,13 @@ bool protectedPixel(float2 uv){
  if(sourceMode==0)return false;
  if(sourceMode==2){p.x-=68;if(p.x<0||p.x>=410)return false;}
  return (arcadePixels.Load(int3(p,0))&4096)!=0;
+}
+// The front wall stands before the floor and everything on it (Machine::front_wall_ink).
+bool frontWallAt(float2 uv){
+ if(sourceMode==0 || sourceMode==3)return false;
+ int2 p=clamp(int2(floor(uv*float2(sw,sh))),int2(0,0),int2(sw-1,sh-1));
+ if(sourceMode==2){p.x-=68;if(p.x<0||p.x>=410)return false;}
+ return (arcadePixels.Load(int3(p,0))&0x9000u)==0x8000u;
 }
 float dHash(float2 p){return frac(sin(dot(p,float2(127.1,311.7)))*43758.5453);}
 float dNoise(float2 p){float2 i=floor(p),f=frac(p);f=f*f*(3-2*f);
@@ -382,23 +405,138 @@ float3 heroSpill(float3 rgb,float2 xy,bool onSprite){
  return rgb*(1.-exp(-best*1.6)*(.08+.26*busy)*(onSprite?1.25:1.)*heroLight.x);
 }
 // Two bands outside the figure. Keep the white key on upward-facing
-// steps. Skip pen 1 so checkerboard shadows cannot light up.
-float3 pixelRim(float3 rgb,int2 q,uint bank,int player){
+// steps. Skip checkerboard shadows and same-palette force fields (sprite bit plus bit 13).
+// opacity: that of the outer bands; the one next to the figure is half as strong again, so that its colour carries.
+float3 pixelRim(float3 rgb,int2 q,uint bank,uint4 ink,float opacity){
  int best=9;
  bool top=false;
  [loop]for(int y=-2;y<=2;++y)[loop]for(int x=-2;x<=2;++x){
   int2 at=q+int2(x,y);
   if(at.y<25)continue;
   uint pen=arcadePixels.Load(int3(at,0));
-  if((pen&0x1fc0u)!=(4096u|bank) || (pen&63u)<=1u)continue;
+  if((pen&0x3fc0u)!=(4096u|bank) || (pen&63u)<=1u)continue;
   best=min(best,x*x+y*y);
   if(x==0 && y==1)top=true;
  }
- if(top)return (player==1?float3(255,244,203):float3(223,255,255))/255.;
- if(best<=2)return (player==1?float3(255,176,48):float3(57,255,255))/255.;
- if(best<=5)return (player==1?float3(255,52,16):float3(0,138,255))/255.;
- if(best<=8)return float3(8,19,42)/255.;
- return rgb;
+ if(best>8)return rgb;
+ if(top || best<=2)return lerp(rgb,unpack(top?ink.x:ink.y),min(1,opacity*1.5));
+ return lerp(rgb,unpack(best<=5?ink.z:ink.w),opacity);
+}
+// Linear light added to a lit surface: faithful while it is dim, then it saturates towards the hot colour of flame.
+float3 fxShoulder(float3 e){return e<.5?e:1-.5*exp(-(max(e,.5)-.5)*2);}
+float3 fxOnto(float3 b,float4 c,float share){
+ b*=1-c.a*share;
+ return b+fxShoulder(c.rgb*share)*saturate(1-b);
+}
+// Thickness of blood (x), oil (y) and soot (z) at a film pixel; blood still on its way counts from its arrival on.
+float3 fluidAt(float2 uv,float now,inout float fell){
+ float4 f=filmFluids.SampleLevel(linearSampler,uv,0);
+ float2 g=filmFresh.SampleLevel(linearSampler,uv,0);
+ float here=g.x*saturate((now-g.y)*FxStampSpan*5);
+ fell=max(fell,here>.05?g.y:f.a);
+ return float3(1-(1-f.x)*(1-here),f.yz);
+}
+// Low, slow unevenness of a liquid's surface, so that a pool catches the lamps in patches instead of all at once.
+float2 fxSwell(float2 p){
+ float2 a=float2(sin(p.x*.31+p.y*.17+1.7*sin(p.y*.11)),sin(p.y*.37-p.x*.13+1.9*sin(p.x*.09+2.)));
+ float2 b=float2(sin(p.x*.93-p.y*.41+a.y*1.3),sin(p.y*.87+p.x*.53+a.x*1.3));
+ return a*.6+b*.4;
+}
+// Blood: dyes the floor where it is thin, hides it where it is deep. The surface levels itself, so only its rim is curved;
+// while it is wet the lamps glance off it, and as it dries it turns brown and dull. No mirror images, no pale outlines.
+float3 filmStains(float3 b,float2 at,float3 light,float show){
+ float2 texel=1/fxFilm,uv=(at-fxAnchor)*fxScale*texel;
+ float now=saturate((fxClock-fxLag)/FxStampSpan),fell=0,none=0;
+ float wide=max(1.25,.5*fxScale*sw/dw);
+ float3 mid=fluidAt(uv,now,fell);
+ float3 l=fluidAt(uv-float2(texel.x*wide,0),now,none),r=fluidAt(uv+float2(texel.x*wide,0),now,none);
+ float3 u=fluidAt(uv-float2(0,texel.y*wide),now,none),d=fluidAt(uv+float2(0,texel.y*wide),now,none);
+ float3 t=mid*.4+(l+r+u+d)*.15;
+ t*=show;
+ // Red marks where the fight is now: fresh blood keeps its colour, old blood turns brown, dull and thin.
+ float age=max(0,now-fell)*FxStampSpan,old=smoothstep(6,40,age);
+ t.x*=1-.35*old;
+ [branch]if(max(t.x,max(t.y,t.z))>.004){
+  float dry=1-pow(1-saturate(age/40),2),wet=exp(-age/14);
+  float4 h=1-exp(-4.2*float4(l.x+l.y,r.x+r.y,u.x+u.y,d.x+d.y));
+  float2 rim=float2(h.y-h.x,h.w-h.z)/wide;
+  float deep=saturate((t.x+t.y-.30)*2.2);
+  float3 n=normalize(float3(-rim*1.15-fxSwell(at)*.15*deep,1));
+  float3 key=float3(-.46,-.58,.673),mid2=normalize(key+float3(0,0,1));
+  float relief=1+(dot(n,key)-key.z)*.42;
+  float nh=saturate(dot(n,mid2));
+  float sheen=pow(nh,26)*.16*wet;
+  // The ceiling lamps stand nearly in the mirror angle of a level pool: its slow swell breaks them into small glints.
+  float gleam=(pow(nh,220)*.45+pow(saturate(dot(n,normalize(float3(-.13,-.19,1)))),900)*deep*.55)*wet;
+  // Soot first, then oil, then blood.
+  b=lerp(b,b*.10+float3(.011,.009,.0075)*light,t.z*.93);
+  b=b*exp(-t.y*float3(4.9,5.0,4.5))+float3(.0060,.0060,.0080)*light*saturate(t.y*2)*relief+(gleam*.62+sheen*.10)*float3(.48,.53,.65)*light*saturate(t.y*1.6);
+  float depth=saturate(t.x*1.25);
+  float3 body=lerp(lerp(float3(.205,.0036,.0032),float3(.055,.0011,.0012),smoothstep(0,.85,depth)),
+                   lerp(float3(.036,.0115,.0090),float3(.020,.0070,.0055),smoothstep(0,.85,depth)),dry*.90);
+  float hide=1-exp(-t.x*3.1);
+  b=b*exp(-t.x*lerp(float3(1.8,7.8,8.2),float3(2.3,3.4,3.6),dry))+body*light*hide*relief;
+  b+=(gleam*float3(.70,.46,.43)+sheen*float3(.42,.012,.010))*light*saturate(t.x*1.35-.10);
+ }
+ float4 lying=filmSolids.SampleLevel(linearSampler,uv,0)*show;
+ lying.rgb*=lerp(float3(1,1,1),float3(.72,.30,.27),saturate(mid.x*.35*(1-.6*old)));
+ return b*(1-lying.a)+lying.rgb*light;
+}
+float3 fullResFx(float3 c,float2 uv,bool sprite,bool panel,float heroShare){
+ sprite=sprite && !panel;                                              // a panel's own digits are part of it
+ float2 at=uv*float2(sw,sh);
+ float lod=max(0,log2(fxLayer.x/dw));
+ [branch]if((fxFlags&2u) && !sprite && !panel && !frontWallAt(uv)){
+  float2 f=(at-fxAnchor)*fxScale;
+  [branch]if(all(f>1) && all(f<fxFilm-1)){
+   float4 g=filmGround.SampleLevel(linearSampler,uv,0);
+   [branch]if(g.a>.01)c=filmStains(c,at,g.rgb,g.a);
+  }
+ }
+ [branch]if(fxFlags&4u){
+  [branch]if(!sprite)c=fxOnto(c,fxUnder.SampleLevel(linearSampler,uv,lod),1);
+  // Fire keeps its full body on the floor and on the score panels let into it. Over a figure (enemy, shot, prize, player) it
+  // thins, so nothing deadly hides in it. Only white-hot gas, told from orange by its weakest channel, still swallows an enemy: thinned,
+  // it would turn to grey milk.
+  float4 f=fxFire.SampleLevel(linearSampler,uv,lod);
+  float2 part=1;float3 cast=1;                                        // cover, glow, and its colour
+  if(sprite)part=heroShare<.5?float2(.24,.24):lerp(float2(.45,.28),float2(.88,.88),smoothstep(.35,.65,min(f.r,min(f.g,f.b))));
+  // Yellow at a third of its strength is olive. Thinned fire lights the figure orange instead.
+  if(sprite)cast=lerp(float3(1,1,1),float3(1.15,.55,.25),saturate((f.r-max(f.g,f.b))*6)*saturate((.88-part.y)*2));
+  c*=1-f.a*part.x;
+  c+=fxShoulder(f.rgb*part.y*cast)*saturate(1-c);
+  float4 o=fxOver.SampleLevel(linearSampler,uv,lod);
+  // The little that shows through white fire would shine through dark blood.
+  c=fxOnto(c,o,!sprite?1:heroShare>.5?lerp(1,heroShare,saturate(dot(o.rgb,.7))):heroShare);
+  // Light the lens and the air scatter round the hottest fire: a small halo, never a haze.
+  float3 wide=(fxOver.SampleLevel(linearSampler,uv,3).rgb+fxFire.SampleLevel(linearSampler,uv,3).rgb)*.5
+             +(fxOver.SampleLevel(linearSampler,uv,4.3).rgb+fxFire.SampleLevel(linearSampler,uv,4.3).rgb)*.5;
+  c+=max(wide-.45,0)*(fxFlags&8u?.03:.07)*saturate(1-c);
+ }
+ return c;
+}
+float3 roomLinear(float3 c){return srgbToLinearDisp(c);}
+#include "room_shade.hlsli"
+// Beside a pixel, the place a gliding figure has in this picture shows what is behind it.
+bool figureLeft(float2 uv){
+ return motion.y>.5 && motionTag.Load(int3(clamp(int2(floor(uv*float2(sw,sh))),int2(0,0),int2(sw-1,sh-1)),0))!=0;
+}
+float3 besideHdr(float2 uv){
+ if(figureLeft(uv))return sampleHdrLayer(hdrBackImage,uv);
+ return sampleHdrLayer(hdrImage,uv);
+}
+float3 besideLayer(float2 uv){
+ if(mode>=8)return sampleStill(uv);                                   // a picture filtered already
+ if(figureLeft(uv))return sampleLayer(backImage,uv);
+ return sampleLayer(image,uv);
+}
+float3 roomSeen(float2 uv,bool useHdr){
+ float3 page;
+ if(!useHdr)page=srgbToLinearDisp(besideLayer(uv));
+ else if(figureLeft(uv))page=sampleHdrLayer(hdrBackImage,uv);
+ else page=sampleHdrLayer(hdrImage,uv);
+ page=roomPixel(uv*float2(sw,sh),page);
+ return useHdr?page:linearToSrgb(page);
 }
 float4 ps(V v):SV_Target{
  float2 baseUv=v.uv;
@@ -418,7 +556,7 @@ float4 ps(V v):SV_Target{
  float2 sampleUv=suv;
  float waveRim=0.0;
  float2 waveDispPx=0;
- [branch]if(useHdr && waveCount>0 && !protectedHud){
+ [branch]if(waveCount>0 && !protectedHud && mode<8){
   float2 sp=suv*float2(sw,sh);
   float2 disp=0;
   [loop]for(uint wi=0;wi<waveCount && wi<8;++wi){
@@ -477,15 +615,29 @@ float4 ps(V v):SV_Target{
  bool isSprite=false;
  float3 rgb=useHdr?sampleHdrMoving(sampleUv,isSprite):sampleImage(sampleUv,isSprite);
  bool protect=protectedHud || isSprite;
+ bool floorHere=!hud && !isSprite && roomFloorAt(sampleUv*float2(sw,sh));
+ bool surfaced=!protect && mode<8 && roomFine(sampleUv*float2(sw,sh)) && abs(sampleUv.x-.5)*roomPage.x<roomPage.x*.5-float(roomMargin);
+ [branch]if(surfaced)rgb=useHdr?roomPixel(sampleUv*float2(sw,sh),rgb):linearToSrgb(roomPixel(sampleUv*float2(sw,sh),srgbToLinearDisp(rgb)));
+ // Modern sharpens the arcade's own pixels. What is drawn finer than the page needs none, and must not get the page's grid.
+ bool finer=surfaced || (fxFlags&6u);
+ [branch]if(finer && !surfaced && !protectedHud && sharpen>0 && mode>=4 && mode<=7){
+  float2 dx=float2(1/sw,0),dy=float2(0,1/sh);
+  float3 around=useHdr?sampleHdrMovingOnly(sampleUv+dx)+sampleHdrMovingOnly(sampleUv-dx)+sampleHdrMovingOnly(sampleUv+dy)+sampleHdrMovingOnly(sampleUv-dy)
+                      :sampleImageOnly(sampleUv+dx)+sampleImageOnly(sampleUv-dx)+sampleImageOnly(sampleUv+dy)+sampleImageOnly(sampleUv-dy);
+  rgb=max(rgb+(rgb-around*.25)*sharpen*.2,0);
+ }
  // Prismatic shockwave dispersion: subtle R/B split along shockwave normal (sprites & HUD exempt).
  [branch]if(postOptics.x>0.001 && !protect && dot(waveDispPx,waveDispPx)>0.02){
   float2 pShift=waveDispPx*(0.16*postOptics.x)/float2(sw,sh);
-  if(useHdr){
-   rgb.r=hdrImage.SampleLevel(linearSampler,saturate(sampleUv+pShift),0).r;
-   rgb.b=hdrImage.SampleLevel(linearSampler,saturate(sampleUv-pShift),0).b;
+  if(surfaced){
+   rgb.r=roomSeen(saturate(sampleUv+pShift),useHdr).r;
+   rgb.b=roomSeen(saturate(sampleUv-pShift),useHdr).b;
+  }else if(useHdr){
+   rgb.r=besideHdr(saturate(sampleUv+pShift)).r;
+   rgb.b=besideHdr(saturate(sampleUv-pShift)).b;
   }else{
-   rgb.r=sampleLayer(image,saturate(sampleUv+pShift)).r;
-   rgb.b=sampleLayer(image,saturate(sampleUv-pShift)).b;
+   rgb.r=besideLayer(saturate(sampleUv+pShift)).r;
+   rgb.b=besideLayer(saturate(sampleUv-pShift)).b;
   }
  }
  // Apply chromatic aberration on source samples before 4K shadows, glints, bloom & tonemap
@@ -494,12 +646,15 @@ float4 ps(V v):SV_Target{
   float edge=smoothstep(.30,.72,length(v.uv-.5));
   float shift=(chromatic*1.15*edge+empPulse*0.65*edge)/max(sw,1);
   if(shift>1e-5){
-   if(useHdr){
-    rgb.r=hdrImage.SampleLevel(linearSampler,saturate(sampleUv+float2(shift,0)),0).r;
-    rgb.b=hdrImage.SampleLevel(linearSampler,saturate(sampleUv-float2(shift,0)),0).b;
+   if(surfaced){
+    rgb.r=roomSeen(saturate(sampleUv+float2(shift,0)),useHdr).r;
+    rgb.b=roomSeen(saturate(sampleUv-float2(shift,0)),useHdr).b;
+   }else if(useHdr){
+    rgb.r=besideHdr(saturate(sampleUv+float2(shift,0))).r;
+    rgb.b=besideHdr(saturate(sampleUv-float2(shift,0))).b;
    }else{
-    rgb.r=sampleLayer(image,saturate(sampleUv+float2(shift,0))).r;
-    rgb.b=sampleLayer(image,saturate(sampleUv-float2(shift,0))).b;
+    rgb.r=besideLayer(saturate(sampleUv+float2(shift,0))).r;
+    rgb.b=besideLayer(saturate(sampleUv-float2(shift,0))).b;
    }
   }
  }
@@ -512,21 +667,24 @@ float4 ps(V v):SV_Target{
   if(rAmt>0.0002){
    float2 stepUv=(toPx/max(rDist,1e-4))*rAmt;
    float3 acc=rgb*0.78;
-   if(useHdr){
-    acc+=hdrImage.SampleLevel(linearSampler,saturate(sampleUv-stepUv*0.45),0).rgb*0.11;
-    acc+=hdrImage.SampleLevel(linearSampler,saturate(sampleUv-stepUv*0.95),0).rgb*0.07;
-    acc+=hdrImage.SampleLevel(linearSampler,saturate(sampleUv-stepUv*1.50),0).rgb*0.04;
+   if(surfaced){
+    acc+=roomSeen(saturate(sampleUv-stepUv*0.45),useHdr)*0.11+roomSeen(saturate(sampleUv-stepUv*0.95),useHdr)*0.07+
+         roomSeen(saturate(sampleUv-stepUv*1.50),useHdr)*0.04;
+   }else if(useHdr){
+    acc+=besideHdr(saturate(sampleUv-stepUv*0.45))*0.11;
+    acc+=besideHdr(saturate(sampleUv-stepUv*0.95))*0.07;
+    acc+=besideHdr(saturate(sampleUv-stepUv*1.50))*0.04;
    }else{
-    acc+=sampleLayer(image,saturate(sampleUv-stepUv*0.45))*0.11;
-    acc+=sampleLayer(image,saturate(sampleUv-stepUv*0.95))*0.07;
-    acc+=sampleLayer(image,saturate(sampleUv-stepUv*1.50))*0.04;
+    acc+=besideLayer(saturate(sampleUv-stepUv*0.45))*0.11;
+    acc+=besideLayer(saturate(sampleUv-stepUv*0.95))*0.07;
+    acc+=besideLayer(saturate(sampleUv-stepUv*1.50))*0.04;
    }
    rgb=acc;
   }
  }
  // Decoupled 2x sub-pixel shadow, specular & 4K wet-liquid micro-glints on arena surfaces:
- // eliminates blocky native-resolution shadow/spec stair-stepping at 1080p/1440p/4K.
- [branch]if(useHdr && hiResDxr>.5 && !hud && !protect){
+ // eliminates blocky native-resolution shadow/spec stair-stepping at 1080p/1440p/4K. Floor only: walls are flat pixels.
+ [branch]if(useHdr && hiResDxr>.5 && floorHere && !surfaced){
   float3 hiL=dxrHiLight.SampleLevel(linearSampler,sampleUv,0).rgb;
   int2 cell=clamp(int2(floor(sampleUv*float2(sw,sh))),int2(0,0),int2(sw-1,sh-1));
   float2 cellUv=(float2(cell)+0.5)/float2(sw,sh);
@@ -555,7 +713,7 @@ float4 ps(V v):SV_Target{
  }
  // Silky display-resolution bilinear volumetric light-shaft smoothing (removes 256p
  // pixel blocks from spotlight cones, doorway god rays & blast mist without softening pixel art).
- if(useHdr && hiResDxr>.5 && volSmoothScale>0.001 && !protectedHud){
+ if(useHdr && hiResDxr>.5 && volSmoothScale>0.001 && floorHere){
   uint vw,vh;dxrVolTex.GetDimensions(vw,vh);
   if(vw>=1152u+uint(sw) && vh>=512u+uint(sh)){
    int2 cell=clamp(int2(floor(sampleUv*float2(sw,sh))),int2(0,0),int2(sw-1,sh-1));
@@ -566,7 +724,13 @@ float4 ps(V v):SV_Target{
   }
  }
  // After the chromatic split above, which resamples R and B straight from the page.
- [branch]if(heroLight.x>0 && !hud && !useHdr)rgb=heroSpill(rgb,sampleUv*float2(sw,sh),isSprite);
+ [branch]if(heroLight.x>0 && !protectedHud && !(hud && isSprite) && !useHdr)rgb=heroSpill(rgb,sampleUv*float2(sw,sh),isSprite);
+ [branch]if((fxFlags&6u) && mode<8 && !protectedHud){
+  // The player stays readable under blood and scrap too.
+  float share=isSprite && (hudFlags&192u)?.24:.88;
+  if(useHdr)rgb=fullResFx(max(rgb,0),sampleUv,isSprite,(hudFlags&32u)!=0,share);
+  else rgb=linearToSrgb(fullResFx(srgbToLinearDisp(rgb),sampleUv,isSprite,(hudFlags&32u)!=0,share));
+ }
  [branch]if(!protectedHud && padding2>=0 && mode!=8 && (!heatScanned || maxHeatScanned>0.004))rgb=hiresFire(rgb,sampleUv,protect && (hudFlags&32)==0,useHdr);
  // Display-resolution 4K analytic vector energy beams & hot impact streaks + shockfront rim.
  [branch]if(useHdr && !protectedHud){
@@ -614,7 +778,7 @@ float4 ps(V v):SV_Target{
   rgb=linearToSrgb(pbrNeutralTonemap(max(rgb,0)));
  }
  [branch]if(mode>=4&&mode<=7){
-  [branch]if(sharpen>0){
+  [branch]if(sharpen>0 && !finer){
    float3 neighbors=useHdr
     ?(linearToSrgb(pbrNeutralTonemap(max(sampleHdrMovingOnly(sampleUv+float2(1/sw,0)),0)))+
       linearToSrgb(pbrNeutralTonemap(max(sampleHdrMovingOnly(sampleUv-float2(1/sw,0)),0)))+
@@ -646,6 +810,10 @@ float4 ps(V v):SV_Target{
   if(ok){
    float4 mist=particleMist.SampleLevel(linearSampler,sampleUv,0);
    float4 fleck=particleDetail.SampleLevel(linearSampler,sampleUv,0);
+   // Only what glows is seen over the front wall.
+   if(frontWallAt(sampleUv)){
+    mist=0;fleck*=smoothstep(.55,.80,max(fleck.r,max(fleck.g,fleck.b))/max(fleck.a,.02));
+   }
    // Bright shots and fire keep priority even on RGB-only pages.
    float fade=postOptics.z*(1.-smoothstep(.63,.96,max(rgb.r,max(rgb.g,rgb.b))));
    float3 base=rgb*(1.-mist.a)+mist.rgb;
@@ -655,7 +823,8 @@ float4 ps(V v):SV_Target{
  float edgeDistance=min(min(v.uv.x,v.uv.y),min(1-v.uv.x,1-v.uv.y));
  if(!protect){
   rgb*=1-vignette*.42*(1-smoothstep(0,.24,edgeDistance));
-  rgb=lerp(rgb,float3(1,.96,.82),hitFlash*.22);
+  // A hit flashes like an overexposed frame: what is lit jumps, black stays black.
+  if(hitFlash>0)rgb=1-pow(1-saturate(rgb),1+hitFlash*float3(.75,.68,.50));
  }
  // Per-room 1990s broadcast color grade (HUD strictly exempt).
  if(!protectedHud && postBroadcast.w>0.001){
@@ -680,15 +849,16 @@ float4 ps(V v):SV_Target{
  }
  // Draw on the floor after grading, under the displaced actor and projectile
  // silhouettes. CRT/Modern final quads already contain the prepass markers.
- [branch]if(mode<8 && !hud && !isSprite && (footMarker[0].z+footMarker[1].z)>0){
-  [unroll]for(int player=0;player<2;++player){
+ // The score panels lie in the floor the players walk on, so the marks cross them too.
+ [branch]if(mode<8 && !protectedHud && !isSprite && !frontWallAt(sampleUv)){
+  [loop]for(int player=0;player<8;++player){
    float4 mark=footMarker[player];
    float2 local=(suv*float2(sw,sh)-mark.xy)*2.;
    [branch]if(mark.z==4){
     int2 q=int2(floor(sampleUv*float2(sw,sh)-rimShift[player].xy));
     float2 d=float2(q)-mark.xy;
-    [branch]if(d.x>=-32 && d.x<32 && d.y>=-60 && d.y<10 && q.y>=25)
-     rgb=lerp(rgb,pixelRim(rgb,q-int2(sourceMode==2?68:0,0),uint(mark.w),player),rimShift[player].z);
+    [branch]if(d.x>=-32 && d.x<32 && d.y>=-60 && d.y<10 && q.y>=25)   // rimBelow in player_markers.hpp
+     rgb=pixelRim(rgb,q-int2(sourceMode==2?68:0,0),uint(mark.w),rimInk[player],rimShift[player].z);
    }else if(mark.z>0 && all(local>=0.) && all(local<float2(56,28))){
     float2 at=local+float2(player*56,(mark.z-1.)*28.);
     float4 ink=dw>=sw*2. && dh>=sh*2. ? markerAtlas.Load(int3(int2(at),0))

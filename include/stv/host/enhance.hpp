@@ -27,6 +27,7 @@ struct ArenaGeometry { float left{},top{},right{},bottom{},gateLeft{},gateRight{
 struct RoomLamp {
     float x{}, y{}, height{}, radius{}, r{}, g{}, b{}, power{};
     float dx{}, dy{}, dz{}, cosOuter{-2.f}, cosInner{1.f}; // spot cone; cosOuter <= -1 is omnidirectional
+    bool blast{}, fire{};   // an explosion, or something burning on the floor
 };
 struct ShadowCaster {
     float x,y,w,h,foot,palette,player,material{};
@@ -102,6 +103,7 @@ private:
     std::vector<EnemyRemains> retired_;
     std::vector<EnemyImpact> impacts_;
 };
+struct WallFlash { uint32_t slot{}; float x{},y{}; bool side{}; };   // where a shot has just met a wall (a side wall)
 struct EffectScene {
     uint64_t frame{}; uint32_t room{}; int width{}, height{}, camera_x{}, camera_y{};
     bool valid{}; std::vector<EffectObject> objects;
@@ -116,6 +118,7 @@ struct EffectScene {
     std::array<DeathPose,2> players{};
     std::vector<EnemyRemains> remains;
     std::vector<EnemyImpact> impacts;
+    std::vector<WallFlash> flashes;
     std::vector<PlayerCorpse> corpses;
     std::vector<gsp::VisibleMuzzle> visible_muzzles;
     bool roomIntro{};
@@ -203,6 +206,10 @@ struct EffectPacket { std::vector<RoomLamp> dxrLights; // ray-traced gameplay li
     std::vector<TankShadow> tankShadows;
 };
 inline constexpr std::size_t MaxGameplayLights = 10;
+// Size of every explosion (fire, sparks, ring, light) against the original film-sized ones; user, 2026-12-26.
+// resident_effects.hlsl has the same number as BlastSize.
+inline constexpr float kBlastSize = .60f;
+inline constexpr float kBlastEmbers = .50f;   // share of the former embers, burning pieces and floor fires
 class EnhanceEffects {
 public:
     static constexpr size_t Capacity = 1024;
@@ -222,7 +229,7 @@ private:
     void reset_weapon_fx();
     void advance_weapon_fx(const EffectScene&, float, const PcSettings&);
     void queue_weapon_fx(WeaponFxKind,WeaponFamily,float,float,float,float,float,uint32_t color=0);
-    void impact(ImpactTier tier, bool camera_motion=false);
+    void impact(ImpactTier tier, bool camera_motion=false, bool whole_picture=false);
     bool has_weapon_fx(WeaponFxKind,WeaponFamily,float,float) const;
     bool resident_{}; EffectPacket packet_{};
     float random();
@@ -245,6 +252,9 @@ private:
     // Chained secondary detonations: next due frame and how many remain per slot.
     std::array<uint64_t,kBlastKeys> blastNext_{};
     std::array<uint8_t,kBlastKeys> blastLeft_{};
+    std::array<uint8_t,kBlastKeys> blastPuff_{};   // 1: only the puff of a shot on a boss, not an explosion
+    struct BossHit { float x{},y{}; uint64_t frame{}; uint32_t room{}; };   // room coordinates
+    std::array<BossHit,16> bossHits_{}; unsigned bossHitNext_{};
     // Ground fires left by blasts, tracked so they can light the room while they burn.
     // Lifetimes match the GPU fire exactly (ground_fire_seconds).
     struct FireGroup{float x{},y{};uint64_t start{};float frames{};uint8_t style{};uint32_t room{};};

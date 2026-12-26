@@ -36,7 +36,7 @@ All 100 playable contestants — the original contestant with outfits plus 99 ne
 - **Encyclopedia** - inspect every enemy and boss in the game on a spotlit TV-studio podium with live animations, threat ratings, attack breakdowns and tips on how to beat them.
 - **Huge widescreen overhaul** - the 16:9 campaign is rebalanced around the new arsenal: bigger, faster waves, armoured bosses, Double Money rooms, killable Spinning Razors, kill chains and room bonuses, with **NORMAL**, **HARD** and **INSANE** difficulties on its own leaderboard ruleset. Classic 4:3 stays arcade-exact.
 - **100 playable characters** - pick your contestant from a fighting-game style portrait grid with podium showcase and per-character kill counts (full list above).
-- **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! pop up right under your character.
+- **Live call-outs** - catchphrases like GODLIKE!, WICKED SICK! and TOTAL CARNAGE! light up on the wall above the arena, clear of the fight.
 - **106 achievements** - 1000 points to earn, unlocked live mid-game.
 - **Post-round slo-mo replay** - relive your biggest kill streak after each room.
 - **3D TV-studio menus** - a live broadcast booth with animated monitors, game-show menus, Quick Join and Xbox/PlayStation/keyboard button prompts.

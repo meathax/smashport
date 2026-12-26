@@ -720,7 +720,7 @@ void blit_rle_turret(Machine& m, const turret_pack::RleFrame& fr, int screen_x, 
                 // Keep floor pen and darken cleanly via shadow bit 13 (DXR ignores it and casts 3D shadows).
                 // Never stamp floor shadows over existing sprites, turrets, or Ultra floor auras.
                 if (has_pres) {
-                    if (m.presentation_frame[off] & 0x1000u) continue;
+                    if (m.presentation_frame[off] & 0x9000u) continue;   // figures and the front wall
                     m.presentation_frame[off] |= 0x2000u;
                 } else {
                     m.frame[off] = out_pen;

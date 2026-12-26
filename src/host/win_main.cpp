@@ -1615,6 +1615,19 @@ static stv::host::markers::Feet player_feet(const Machine& m, const stv::host::E
         }
         if (x>=0 && x<scene.width && y>=24 && y<VIS_H) feet[p]={x,y,tag,true,stv::host::outfit::player_bank(m.ram,p)};
     }
+    // AI companions and players 3/4 are drawn where the camera in RAM puts them (companions_render), each from its own
+    // palette bank. The rim follows drawn pixels, so a blinking or door-clipped body needs no case of its own.
+    const auto cam=[&](u32 at){ return int(s16(m.ram[(at-0x01000000u)>>4])); };
+    for (int i=0;i<kCompanionSlots;++i) {
+        const auto& a=m.companions.actors[i];
+        const auto phase=CompanionPhase(a.state);
+        if (!m.companions.config[i].enabled || (phase!=CompanionPhase::Entering && phase!=CompanionPhase::Active &&
+                                                phase!=CompanionPhase::RoomClearExit)) continue;
+        const int x=int(a.wx_q8>>8)-cam(0x01000280u), y=int(a.wy_q8>>8)-cam(0x01000290u);
+        if (x>=0 && x<scene.width && y>=24 && y<VIS_H)
+            feet[std::size_t(2+i)]={x,y,use_presentation_rows ? unsigned(Machine::companion_tag_base+i) : 0u,true,
+                                    int(companion_pal_bank(i))<<6};
+    }
     return feet;
 }
 
@@ -1703,7 +1716,7 @@ void update_show(const Machine& m, const stv::host::EffectScene& scene, const st
     }
     // Score panels: leftmost belongs to P1, rightmost to P2.
     for (const auto& part : scene.hud) {
-        if (!part.scorePanel) continue;
+        if (!part.scorePanel || (scene.roomIntro && part.backdrop)) continue;   // two rooms' plates glide by
         const sh::Box b{int(part.x), int(part.y), int(part.w), int(part.h), true};
         if (!f.panel[0].valid || b.x < f.panel[0].x) f.panel[0] = b;
         if (!f.panel[1].valid || b.x + b.w > f.panel[1].x + f.panel[1].w) f.panel[1] = b;
@@ -2008,6 +2021,11 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
                                                 m.presentation_camera.valid,
                                                 m.presentation_camera.x, m.presentation_camera.y);
     g_camera.observe(scene);
+    // Tank turrets and wall gunners die with the arcade's human pieces. They are machines: their wreck
+    // (EnemyRemains) sheds oil and steel, so these add no blood.
+    std::erase_if(scene.objects, [&](const stv::host::EffectObject& o) {
+        return (o.kind == stv::host::EffectKind::Blood || o.kind == stv::host::EffectKind::FleshBreak) && m.is_machine_gore(o.slot);
+    });
     scene.playerFeet=player_feet(m,scene,use_presentation_rows);
     update_crosshair(m, scene);
     const auto& pens = display_pens(m);
@@ -2370,6 +2388,8 @@ void present_frame(const Machine& m, bool use_presentation_rows = true) {
                                             ext_span);
     } else
         g_resident_effects.set_motion_layer({}, {}, {});
+    g_resident_effects.set_room_page(use_presentation_rows && m.presentation_back.size() == m.presentation_frame.size() && !m.presentation_back.empty()
+                                         ? std::span<const u16>(m.presentation_back).subspan(start) : std::span<const u16>{});
     g_resident_ready = g_wnd && g_resident_effects.update_arcade(visible, m.vram_w, width, VIS_H, pens,
                                                                 wide, title, g_enhance_effects.packet(), g_settings,
                                                                 use_presentation_rows && !m.presentation_frame.empty(),without_blobs);
@@ -2627,7 +2647,7 @@ void run_one_frame() {
     sync_variant_state();
     // The resident GPU path draws its own explosion animation (Fire on), so the
     // stock explosion disc is left out of the presented picture.
-    g_m.hide_stock_blasts = g_enhanced && g_settings.enhance && g_settings.fire && g_resident_ready;
+    g_m.hide_stock_blasts = g_settings.enhance && g_settings.fire && g_resident_ready;
     apply_characters(g_m);
     apply_companions(g_m);
     // Local play records the roster in force for this frame (before its controls) so the
@@ -4520,7 +4540,7 @@ stv::host::PcMenuContext menu_context() {
     context.set_available(stv::host::PcMenuItem::Vsync, g_dwm_flush != nullptr || g_settings.unlocked_fps);
     context.set_available(stv::host::PcMenuItem::WindowScale, !g_fullscreen);
     // DXR traces actor shadows itself and the renderer disables the 2.5D contact pass.
-    context.set_available(stv::host::PcMenuItem::ContactShadows, !g_settings.hardware_rt);
+    context.set_available(stv::host::PcMenuItem::ContactShadows, !g_settings.hardware_rt || g_settings.native_grid());
     context.set_available(stv::host::PcMenuItem::RtBounce, g_settings.hardware_rt);
     context.set_available(stv::host::PcMenuItem::VolumetricLight, g_settings.hardware_rt);
     const bool in_room = g_lobby && g_lobby->state() != stv::net::LobbyState::Idle &&
@@ -6960,7 +6980,7 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::HeatDistortion: return "SHORT LOCAL WARP AROUND FIRE / NO FULL-SCREEN REFRACTION";
     case I::EmissiveSpill: return "DIRECTIONAL COLOR LEAK FROM BRIGHT SPRITES AND LAMPS";
     case I::CinematicGrade: return "SUBTLE PER-ROOM LUT-LIKE COLOR GRADE / HUD UNCHANGED";
-    case I::RoomCinema: return "OFF / LOW / MEDIUM / HIGH / BOSS + AUDIO ROOM PRESENTATION";
+    case I::RoomCinema: return "WORN STEEL, LAMPS AND BOSS MOOD IN EVERY ROOM / OFF: ARCADE PIXELS";
     case I::PostPrismaticWaves: return "4K CHROMATIC R/B SPLIT ALONG BLAST SHOCKWAVE RINGS / HUD EXEMPT";
     case I::PostHeatHaze: return "4K RISING THERMAL REFRACTION OVER FIRE AND BURNING WRECKS";
     case I::PostRadialBlur: return "BRIEF BLAST-CENTERED RADIAL ZOOM STREAK ON HEAVY EXPLOSIONS";
@@ -6996,7 +7016,7 @@ const char* menu_help(stv::host::PcMenuItem item) {
     case I::ScorePopups: return "KILL STREAK METER";
     case I::Announcer: return "ULTRA KILL! HE'S ON FIRE! / HOW OFTEN THE SHOW SHOUTS";
     case I::RoomClearShow: return "MARQUEE BANNER, ROOM STATS AND CONFETTI CANNONS";
-    case I::PixelRimIntensity: return "ADJUST THE BRIGHTNESS OF BOTH PLAYER OUTLINES. DEFAULT 40%";
+    case I::PixelRimIntensity: return "ADJUST THE BRIGHTNESS OF PLAYER AND COMPANION OUTLINES. DEFAULT 40%";
     case I::PlayerMarker: return "SHOW FOOT MARKERS OR A BRIGHT PIXEL RIM";
     case I::ItemNames: return "NAMES EVERY WEAPON, POWER-UP AND PRIZE YOU PICK UP";
     case I::VisualPreset: return "{LR} LOW / MEDIUM / HIGH / ULTRA / ULTRA+ STUDIO LIGHTING";

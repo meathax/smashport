@@ -257,18 +257,16 @@ void RollbackSession::compose_live(u32 f, const PlayerInput* in, PlayerInput& p1
 // How far behind the host clock a guest's controls may arrive before they are finalized as
 // neutral. A guest's input for frame f reaches the host about a round trip after the host ran
 // f, so the limit follows the lateness measured on that guest's link.
-void RollbackSession::seal_late() {
+void RollbackSession::seal_late(u32& redo) {
     const u32 f = runner_.frame();
     std::array<u32, kMaxPlayers + 1> grace;
     grace.fill(kSealMin);
     for (const auto& p : peers_) grace[std::size_t(p.player)] = p.grace;
-    u32 redo = kNone;
     for (int k = 2; k <= kMaxPlayers; ++k) {
         const u32 g = grace[std::size_t(k)];
         auto& s = st_[std::size_t(k - 1)];
         while (s.contiguous + g < f) learn(k, s.contiguous, 0, redo);
     }
-    if (redo != kNone && !resimulate_from(redo)) throw std::runtime_error("rollback: lost seat snapshot");
 }
 
 void RollbackSession::seal_missing(u32 end, int only) {
@@ -370,7 +368,6 @@ bool RollbackSession::tick(PlayerInput local) {
         // A live room follows the host clock. Missing input gets a bounded
         // rollback interval and never puts the remaining PCs into lockstep.
         const u32 f = runner_.frame();
-        if (local_ == 1) seal_late();
         if (local_ != 1 && (!peers_[0].sequence || f > peers_[0].frame + 3)) {
             pump();
             return false;
@@ -433,10 +430,9 @@ bool RollbackSession::advance_frame(PlayerInput local, bool publish_input) {
     // The input is final as soon as it is sampled. Put it on the wire before
     // taking the rollback snapshot, running the CPU, and hashing this frame.
     if (publish_input) {
-        send_state(f + 1);
         // Correct older predictions before simulating this committed frame.
         // Pause/hold changes apply to the next input, never retract a sent one.
-        receive_inputs();
+        exchange_inputs(f + 1);
     }
     predict(f);
     // A correction can only start at an unknown input. A host repair uses
@@ -515,7 +511,7 @@ void RollbackSession::send_pair(Peer& p, u32 input_end) {
     put(d, epoch_);
     put(d, rx_epoch_);
     put(d, rx_have_);
-    put(d, pumps_ + 1); // frame numbers alone cannot order pause/resume while held
+    put(d, pumps_); // frame numbers alone cannot order pause/resume while held
     if (resync_wait_ && rx_epoch_ > epoch_ && !rx_chunks_.empty()) {
         // Selective ACKs are only needed during a repair. Repeat them with
         // each heartbeat so losing one feedback packet costs no extra round trip.
@@ -575,7 +571,7 @@ void RollbackSession::send_star(Peer& p, u32 input_end) {
     put(d, epoch_);
     put(d, rx_epoch_);
     put(d, rx_have_);
-    put(d, pumps_ + 1);
+    put(d, pumps_);
     if (resync_wait_ && rx_epoch_ > epoch_ && !rx_chunks_.empty()) {
         const auto start = d.size();
         d.resize(start + kAckBytes, 0);
@@ -688,8 +684,7 @@ void RollbackSession::client_apply_resync() {
 }
 
 void RollbackSession::pump() {
-    send_state(runner_.frame());
-    receive_inputs();
+    exchange_inputs(runner_.frame());
     finish_pump();
 }
 
@@ -735,9 +730,13 @@ void RollbackSession::receive_snapshot_chunk(const std::vector<u8>& d) {
         rx_have_ += std::min(kChunk, total - rx_have_);
 }
 
-void RollbackSession::receive_inputs() {
+void RollbackSession::exchange_inputs(u32 input_end) {
     ++pumps_;
-    u32 redo = ~0u;
+    // A relay can include already queued guest inputs in this tick's packet.
+    // Direct peers and guests still send immediately, before polling.
+    const bool relay = local_ == 1 && players_ > 2;
+    if (!relay) send_state(input_end);
+    u32 redo = kNone;
     for (auto& p : peers_) {
         for (const auto& d : p.link->poll()) {
             if (d.empty()) continue;
@@ -746,7 +745,13 @@ void RollbackSession::receive_inputs() {
             else if (type == (live_ ? 'D' : players_ == 2 ? 'I' : 'N')) receive_input(p, d, type, redo);
         }
     }
-    if (redo != ~0u && !resimulate_from(redo))
+    // Give queued controls priority over neutral fallback. Combine corrections
+    // into one replay and put the relay on the wire before doing that work.
+    if (relay) {
+        if (live_) seal_late(redo);
+        send_state(input_end);
+    }
+    if (redo != kNone && !resimulate_from(redo))
         throw std::runtime_error("rollback: invalid local snapshot");
 }
 
@@ -822,6 +827,8 @@ void RollbackSession::receive_input(Peer& p, const std::vector<u8>& d, u8 type, 
     u64 sequence = 0;
     const bool sequenced = get(d, at, sequence);
     if (live_ && (!sequenced || !sequence)) return;
+    if (d.size() != at && !(sequenced && local_ == 1 && hold && rxe > ep && d.size() - at == kAckBytes))
+        return;
     if (live_ && local_ == 1 && sequence > p.sequence) {
         // Lateness of the newest control in this datagram, plus jitter. A guest
         // still catching up from its join snapshot says nothing about its link. Raise the
@@ -831,8 +838,6 @@ void RollbackSession::receive_input(Peer& p, const std::vector<u8>& d, u8 type, 
         if (late < u32(kWindow) && want >= p.grace) p.grace = want, p.grace_since = pumps_;
         else if (late < u32(kWindow) && pumps_ - p.grace_since > 110) --p.grace, p.grace_since = pumps_;
     }
-    if (d.size() != at && !(sequenced && local_ == 1 && hold && rxe > ep && d.size() - at == kAckBytes))
-        return;
     p.last_rx = pumps_;
     p.ack = std::max(p.ack, ack);
     if (type == 'I') p.held[std::size_t(local_ - 1)] = std::max(p.held[std::size_t(local_ - 1)], ack);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stv/gsp/companions.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,7 +16,23 @@ struct Foot {
     bool visible{};
     int bank{-1};  // Live contestant palette, in pen units.
 };
-using Feet = std::array<Foot, 2>;
+// Players 1 and 2, then the companion bodies: the four AI companions and players 3 and 4.
+inline constexpr int fighters=2+gsp::kCompanionSlots;
+using Feet = std::array<Foot, fighters>;
+
+// The pixel rim's colours: the lit top edge, the inner and outer band, and the dark corners. Eight hues that stay apart from
+// each other; a companion's is that of its name tag (gsp::companion_slot_color).
+struct RimInk { unsigned top,inner,outer,corner; };
+inline constexpr std::array<RimInk, fighters> rim_inks{{
+    {0xe2efff,0x4a9cff,0x0a48ff,0x08132a},   // player 1: blue
+    {0xffece4,0xff6a50,0xf01414,0x2a0808},   // player 2: red
+    {0xe0ffff,0x38f0ff,0x00aec8,0x04222a},   // companion 1: cyan
+    {0xe8ffe0,0x7dff5c,0x18c030,0x06260c},   // companion 2: lime
+    {0xfffcd0,0xffe238,0xd8a000,0x2a2004},   // companion 3: gold
+    {0xffe4fa,0xff6cec,0xd018b0,0x2a0826},   // companion 4: magenta
+    {0xfff0d8,0xff9c28,0xe85c00,0x2a1404},   // player 3: orange
+    {0xf0e4ff,0xb884ff,0x7a28f0,0x18082a},   // player 4: violet
+}};
 
 // Each tile uses a 2x grid, matching the sampling in resident_display.hlsl.
 // The middle is open so the floor, shadows and both boots stay visible.
@@ -87,6 +104,9 @@ inline const Atlas& atlas() {
     return pixels;
 }
 
+// Allow room below the boots for motion. Match resident_display.hlsl.
+inline constexpr int rimBelow=10;
+
 // Quantize once for identical software and GPU opacity (40% = 102/255).
 inline int rim_alpha(int percent){
     return (std::clamp(percent,0,100)*255+50)/100;
@@ -98,29 +118,29 @@ inline void draw_software(std::uint32_t* rgb,int w,int h,const std::uint16_t* co
         const int alpha=rim_alpha(intensity);
         if(!alpha)return;
         // Match pixelRim in resident_display.hlsl. Pen 1 includes the
-        // checkerboard shadow. Only the original sprite can seed the rim.
-        for(int p=0;p<2;++p){
+        // checkerboard shadow. Exclude force-field ink even in the player's bank.
+        for(int p=0;p<fighters;++p){
             const auto& f=feet[p];
             if(!f.visible || f.bank<0)continue;
-            for(int y=std::max(25,f.y-60);y<std::min(h,f.y+10);++y)
+            for(int y=std::max(25,f.y-60);y<std::min(h,f.y+rimBelow);++y)
             for(int x=std::max(0,f.x-32);x<std::min(w,f.x+32);++x){
-                if(coverage[y*pitch+x]&0x5000)continue;
+                if(coverage[y*pitch+x]&0xd000)continue;
                 int best=9;
                 bool top=false;
                 for(int j=-2;j<=2;++j)for(int i=-2;i<=2;++i){
                     if(x+i<0 || x+i>=w || y+j<25 || y+j>=h)continue;
                     const auto pen=coverage[(y+j)*pitch+x+i];
-                    if((pen&0x1fc0)!=(0x1000|f.bank) || (pen&63)<=1)continue;
+                    if((pen&0x3fc0)!=(0x1000|f.bank) || (pen&63)<=1)continue;
                     best=std::min(best,i*i+j*j);
                     if(!i && j==1)top=true;
                 }
                 if(best>8)continue;
-                const unsigned rim=top ? (p?0xfff4cb:0xdfffff)
-                    : best<=2 ? (p?0xffb030:0x39ffff)
-                    : best<=5 ? (p?0xff3410:0x008aff) : 0x08132a;
+                const auto& ink=rim_inks[p];
+                const unsigned rim=top?ink.top:best<=2?ink.inner:best<=5?ink.outer:ink.corner;
                 auto& c=rgb[y*w+x];
+                const int cover=top || best<=2?std::min(255,(alpha*3+1)/2):alpha;   // the inner band is stronger
                 auto blend=[&](int shift){
-                    return (alpha*((rim>>shift)&255u)+(255-alpha)*((c>>shift)&255u)+127)/255;
+                    return (cover*((rim>>shift)&255u)+(255-cover)*((c>>shift)&255u)+127)/255;
                 };
                 c=(blend(16)<<16)|(blend(8)<<8)|blend(0);
             }
@@ -134,7 +154,7 @@ inline void draw_software(std::uint32_t* rgb,int w,int h,const std::uint16_t* co
         if(!foot.visible)continue;
         for(int y=0;y<height/2;++y)for(int x=0;x<width/2;++x){
             const int sx=foot.x+x-originX,sy=foot.y+y-originY;
-            if(sx<0 || sy<0 || sx>=w || sy>=h || (coverage && (coverage[sy*pitch+sx]&0x5000)))continue;
+            if(sx<0 || sy<0 || sx>=w || sy>=h || (coverage && (coverage[sy*pitch+sx]&0xd000)))continue;
             const auto i=((style-1)*height+2*y)*stride+p*width+2*x;
             auto average=[&](int shift){
                 unsigned sum=0;

@@ -90,6 +90,14 @@ struct Machine {
     std::vector<QueuedActor> display_queue_torso;
     bool track_player_muzzle(u32 node);
     void object_inserted(u32 node);
+    // Presentation only: objects made by HULKS.ADPCS1, the human death pieces that TANK.TSO_EXP2
+    // also throws out of tank turrets and wall gunners. The enhanced picture shows those as machines.
+    static constexpr u32 machine_gore_process=0xffe4b000u;
+    std::array<u8, 420> machine_gore{};
+    bool is_machine_gore(u32 node) const {
+        const u32 at=node-object_pool_base;
+        return at<object_slots*object_stride && at%object_stride==0 && machine_gore[at/object_stride];
+    }
     std::vector<u16> frame = std::vector<u16>(512 * SCREEN_H);  // pen indices per displayed line (vram_w wide)
     // Video line width. reference_l8: 512 (the Y-unit VRAM). enhanced_l8_16_9: a wider
     // line so DMA can draw past column 511, and vis_extra more displayed columns (PLAN D7).
@@ -97,8 +105,12 @@ struct Machine {
     // and snapshots continue to see the original VRAM words and pen indices.
     // Shifted into the high nibble of the presentation index at scanout.
     // Bit 0 is sprite ink. Bit 2 identifies world ink that a same-palette
-    // HUD object must never claim. Bit 1 is reserved for host shadow blending.
+    // HUD object must never claim. Bit 1 marks a shadow on the floor or
+    // a force field on a sprite (the ring shares the contestant's palette).
     static constexpr u8 overlay_ink=1, world_ink=5;
+    static constexpr u8 shield_ink=world_ink|2;
+    static constexpr u8 gore_ink=world_ink|8; // a world sprite that is one of the arcade's own bodies coming apart
+    static constexpr u8 front_wall_ink=8;     // room art, not a sprite: the wall and ledge between the player and the floor
     std::vector<u8> sprite_coverage, display_queue_coverage;
     std::vector<u16> presentation_frame;
     std::shared_ptr<const std::vector<u8>> retail_shadow_pixels;
@@ -133,6 +145,7 @@ struct Machine {
     // so turrets and companions Y-sort with players, enemies, and shots.
     static constexpr s32 kDepthBackground = (-2147483647 - 1);
     static constexpr s32 kDepthHud = 2147483647;
+    static constexpr s32 kDepthFrontWall = kDepthHud - 2; // hides every body; beams and flashes still cross it
     static constexpr s32 pack_sprite_depth(int z, int world_y) noexcept {
         const int cz = z < -16383 ? -16383 : (z > 16383 ? 16383 : z);
         const int cy = world_y + 32768 < 0 ? 0 : (world_y + 32768 > 65535 ? 65535 : world_y + 32768);
@@ -152,7 +165,13 @@ struct Machine {
                (image >= 0xfffbd2a0u && image <= 0xfffbd5a0u && (image - 0xfffbd2a0u) % 0x80u == 0) ||
                (image >= 0xfffc3ca0u && image <= 0xfffc42a0u && (image - 0xfffc3ca0u) % 0x80u == 0);
     }
-    std::vector<u8> display_queue_blast; // 1 = queued display record is a stock explosion image
+    static constexpr bool is_stock_gore_image(u32 image) noexcept {
+        // Retail L8 death images (0x80 stride): bodies torn apart, the pieces, limbs and splashes of
+        // HULKS.ADDPCS2/ADPCS4, and the blood drops and rings of HULKS BLOOD/BLDOTS.
+        return (image >= 0xfffd13d0u && image <= 0xfffd3050u && (image - 0xfffd13d0u) % 0x80u == 0) ||
+               (image >= 0xfffa8d60u && image <= 0xfffa9860u && (image - 0xfffa8d60u) % 0x80u == 0);
+    }
+    std::vector<u8> display_queue_blast; // queued display record: 1 a stock explosion image, 2 a stock gore image
     // x/y: 16.16 world position (or the camera, in queued_positions);
     // cx/cy: the camera the record was queued against; draw_order: monotonic DMA order.
     struct SlotPosition { s32 x{}, y{}; u64 frame{}; bool valid{}; s16 cx{}, cy{}; u64 draw_order{}; s32 depth{kDepthBackground}; };

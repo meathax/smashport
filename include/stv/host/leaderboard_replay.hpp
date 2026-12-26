@@ -17,8 +17,7 @@
 
 namespace stv::host {
 
-// Viewing only. Ruleset 34 rebalanced the whole Widescreen game, so no Widescreen run from
-// before it replays here.
+// Viewing only. Earlier Widescreen runs can diverge when a moving tank fires.
 constexpr bool compatible_full_rules(int rules) {
     return rules == kWidescreenRuleset;
 }

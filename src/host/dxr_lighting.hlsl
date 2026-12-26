@@ -312,6 +312,9 @@ float3 ggxSpec3(float3 N, float3 L, float roughness, float3 f0) {
 }
 static const float ShadowSkip = .04, ShadowHard = .15;
 bool isDynamicLight(Light L) { return (uint(L.shape.z) & 16u) != 0; }
+// Filmed fire floods the floor and the walls with light, not the room with haze or the figures with white gloss.
+bool isFlame(Light L) { return (uint(L.shape.z) & 32u) != 0; }
+bool isBlast(Light L) { return (uint(L.shape.z) & 64u) != 0; }
 // Lightweight diffuse-only importance estimate for shadow budgeting, plus
 // activeMask of lights that can contribute at P (and dynP when !sameDynPos).
 float lightBudget(uint first, uint limit, float3 P, float3 N, bool sameDynPos, out uint2 activeMask) {
@@ -382,6 +385,7 @@ void shadeLight(uint i, float3 P, float3 N, float3 dynP, float3 dynN, uint self,
         att *= smoothstep(L.dir.w, L.shape.x, dot(-dir, L.dir.xyz));
         if (att <= 0) return;
     }
+    if (rimBackscatter && isFlame(L)) att *= .5;   // a figure keeps its own colours
     float wrap = isDyn
         ? saturate((dot(sN, dir) + (rimBackscatter ? .28 : .14)) / (rimBackscatter ? 1.28 : 1.14))
         : saturate((dot(sN, dir) + .12) / 1.12);
@@ -417,8 +421,15 @@ void shadeLight(uint i, float3 P, float3 N, float3 dynP, float3 dynN, uint self,
         float3 t1 = normalize(cross(dir, abs(dir.z) < .95 ? float3(0, 0, 1) : float3(1, 0, 0)));
         float3 t2 = cross(dir, t1);
         float rot = blueNoise(seed, time) * Tau, radius = samples > 1 ? L.shape.y * .82 : 0;
+        // A fireball swallows whatever is blown up in it: only what stands outside it casts a shadow.
+        float3 lamp = L.pos.xyz;
+        if (isFlame(L)) {
+            float ball = min(dist * .8, isBlast(L) ? 18. : 8.);
+            lamp -= dir * ball;
+            dist -= ball;
+        }
         if (radius <= 0) {
-            vis = shadowRay(sP, sN, L.pos.xyz, self, occluders);
+            vis = shadowRay(sP, sN, lamp, self, occluders);
         } else {
             // Area light: Vogel disk with contact hardening (blockerT).
             float bt = blockerT(sP + sN * .35, dir, dist - .5, self, occluders);
@@ -430,16 +441,16 @@ void shadeLight(uint i, float3 P, float3 N, float3 dynP, float3 dynN, uint self,
             float sum = bt < 0 ? 1 : 0;
             uint k = 0;
             for (; k + 1 < samples; ++k)
-                sum += shadowRay(sP, sN, L.pos.xyz + rt1 * diskUnit[k].x + rt2 * diskUnit[k].y, self, occluders);
+                sum += shadowRay(sP, sN, lamp + rt1 * diskUnit[k].x + rt2 * diskUnit[k].y, self, occluders);
             if (sum > 0 && sum < float(k + 1))
                 for (; k < 8; ++k)
-                    sum += shadowRay(sP, sN, L.pos.xyz + rt1 * diskUnit[k].x + rt2 * diskUnit[k].y, self, occluders);
+                    sum += shadowRay(sP, sN, lamp + rt1 * diskUnit[k].x + rt2 * diskUnit[k].y, self, occluders);
             vis = sum / float(k + 1);
         }
     }
     if (isDyn) {
         dynDiffuse += L.color.rgb * att * wrap * vis;
-        dynSpec += L.color.rgb * att * (s + rim) * vis;
+        dynSpec += L.color.rgb * att * (s + rim) * vis * (!isFlame(L) ? 1. : rimBackscatter ? .36 : .18);
     } else {
         diffuse += L.color.rgb * att * wrap * vis;
         spec += L.color.rgb * att * (s + rim) * vis;
@@ -505,8 +516,8 @@ float3 keepChroma(float3 e, float k) {
 }
 // Swirling world-locked 3D studio mist density: turbulent wispy ribbons and
 // height-stratified low-lying atmosphere (Neon/Toxic/Boss sets hug the lower air
-// so bullets and enemies stay razor-crisp), carved by active explosion shells.
-float volMedia(float3 P, float t, uint theme, uint first, uint2 blastMask) {
+// so bullets and enemies stay razor-crisp).
+float volMedia(float3 P, float t, uint theme) {
     float2 w = P.xy + world.xy;
     float2 drift = float2(t * .022, -t * .014) + float2(P.z * .09, -P.z * .06);
     float2 warp = float2(vnoise(w * .018 + drift), vnoise(w * .018 + drift + float2(7.3, 13.1))) - .5;
@@ -516,21 +527,6 @@ float volMedia(float3 P, float t, uint theme, uint first, uint2 blastMask) {
     bool mistyTheme = (theme == 1 || theme == 3 || theme >= 7);
     float lowLayer = mistyTheme ? exp(-P.z * .055) * .38 : 0.0;
     float base = lerp(.52, 1.38, smoothstep(.24, .78, wisps)) + lowLayer;
-    // Blast-carved air cavities: strong explosions punch a clear core surrounded by
-    // a bright compressed dust/vapor shell that catches volumetric firelight!
-    uint2 bm = blastMask;
-    while (bm.x != 0 || bm.y != 0) {
-        uint k;
-        if (bm.x != 0) { k = firstbitlow(bm.x); bm.x &= bm.x - 1u; }
-        else { k = 32u + firstbitlow(bm.y); bm.y &= bm.y - 1u; }
-        Light L = lights[first + k];
-        float dist = length(P - L.pos.xyz);
-        float shellR = clamp(L.pos.w * .24, 14.0, 38.0);
-        float cavity = smoothstep(shellR * .55, shellR * .95, dist);
-        float dr = (dist - shellR) / max(shellR * .28, 4.0);
-        float rim = exp(-(dr * dr));
-        base = base * lerp(.35, 1.0, cavity) + rim * saturate(L.color.w * .75) * .72;
-    }
     return clamp(base, .15, 2.2);
 }
 // Volumetric in-scatter along the cabinet eye ray, focused on spotlights, doorway
@@ -539,7 +535,7 @@ float3 inscatter(float2 pixel) {
     uint first, limit, occluders;
     float time;
     roomSelect(pixel, first, limit, time, occluders);
-    uint2 volMask = 0, blastMask = 0;
+    uint2 volMask = 0;
     uint count = min(limit - first, 64u);
     for (uint k = 0; k < count; ++k) {
         Light L = lights[first + k];
@@ -550,14 +546,6 @@ float3 inscatter(float2 pixel) {
         float3 dc = Q - float3(0, zc, zc);
         float minDist2 = dot(dc, dc);
         uint bit = 1u << (k & 31u);
-        if (isDyn && !isSpot && L.color.w >= .55) {
-            float shellR = clamp(L.pos.w * .24, 14.0, 38.0);
-            float blastR = shellR + 4.0 * max(shellR * .28, 4.0);
-            if (minDist2 < blastR * blastR) {
-                if (k < 32u) blastMask.x |= bit;
-                else blastMask.y |= bit;
-            }
-        }
         if (!isSpot && !isDyn && (L.pos.z > 42.0 || L.color.w < 0.35)) continue;
         if (isDyn && L.color.w < 0.14) continue;
         if (minDist2 < L.pos.w * L.pos.w) {
@@ -602,7 +590,7 @@ float3 inscatter(float2 pixel) {
                 // Doorway corridor spots (isDyn && isSpot) carve super-crisp volumetric wedges!
                 att *= cone * cone * (isDyn ? 2.10 : 1.55);
             } else {
-                att *= isDyn ? 0.50 : 0.85;
+                att *= isFlame(L) ? 0.075 : isDyn ? 0.50 : 0.85;
             }
             if (att < .004) continue;
             uint pattern = uint(L.shape.z) & 15u;
@@ -617,7 +605,7 @@ float3 inscatter(float2 pixel) {
             else stepStatic += contrib;
         }
         if (any(stepStatic + stepDyn > 0)) {
-            float wm = w * volMedia(P, time, theme, first, blastMask);
+            float wm = w * volMedia(P, time, theme);
             sumStatic += stepStatic * wm;
             sumDyn += stepDyn * wm;
         }
@@ -694,7 +682,10 @@ void main(uint3 id : SV_DispatchThreadID) {
         // so orange fire and cyan plasma illuminate floors and walls in true color.
         float3 dynGround = dynDiffuse * (isWallOrMargin ? 0.68 : 0.60);
         float dynPeak = max(dynGround.r, max(dynGround.g, dynGround.b));
-        if (dynPeak > 0.95) dynGround *= (0.95 + (dynPeak - 0.95) / (1.0 + (dynPeak - 0.95) * 0.85)) / dynPeak;
+        // Beside a blast the floor is several times as bright as under the lamps; the tone map takes care of the rest.
+        // The walls are pale metal: that much would burn them out to white.
+        float2 shoulder = isWallOrMargin ? float2(0.35, 1.70) : float2(0.95, 0.09);
+        if (dynPeak > shoulder.x) dynGround *= (shoulder.x + (dynPeak - shoulder.x) / (1.0 + (dynPeak - shoulder.x) * shoulder.y)) / dynPeak;
         float3 ground = staticGround + dynGround;
         lightMap[id.xy] = stabilise(id.xy, float4(ground, ao));
         if (specRows) {
@@ -858,9 +849,22 @@ void main(uint3 id : SV_DispatchThreadID) {
             float3 staticActor = max(keepChroma((base + diff) * actorMatch, chroma), roomTone.x * 0.85);
             float3 dynActor = dynDiff * (isTurret ? 0.25 : 0.62);
             float dynActorPeak = max(dynActor.r, max(dynActor.g, dynActor.b));
-            if (dynActorPeak > 0.90) dynActor *= (0.90 + (dynActorPeak - 0.90) / (1.0 + (dynActorPeak - 0.90) * 0.85)) / dynActorPeak;
+            if (dynActorPeak > 0.90) dynActor *= (0.90 + (dynActorPeak - 0.90) / (1.0 + (dynActorPeak - 0.90) * 0.60)) / dynActorPeak;
+            float most = 1e3;
+            if (hasSpriteCol && !isTurret) {
+                // Light paint has little left to gain, and the arcade's white hit flash nothing at all:
+                // lit several times over it would bloom into a white veil over the fire.
+                float3 paint = spriteCol * spriteCol;
+                float bright = max(paint.r, max(paint.g, paint.b)), white = min(paint.r, min(paint.g, paint.b));
+                float room = max(1.15 - bright * max(staticActor.r, max(staticActor.g, staticActor.b)), .04) / max(bright, .30);
+                dynActorPeak = max(dynActor.r, max(dynActor.g, dynActor.b));
+                dynActor *= room / sqrt(room * room + dynActorPeak * dynActorPeak);
+                dynActorSpec *= 1 - smoothstep(.55, .95, white);
+                most = .95 / max(bright, .30);   // paint times light stays below the bloom
+            }
             float3 finalActor = staticActor + dynActor;
             if (isTurret) finalActor = min(finalActor, float3(0.92, 0.92, 0.92));
+            finalActor = min(finalActor, most);
             actorLight = float4(finalActor,
                                 (info.x + (polished ? 128 : 0)) / 255.);
         }
