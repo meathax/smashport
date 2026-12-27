@@ -194,7 +194,8 @@ std::vector<PcMenuRow> PcMenu::make_rows(const PcMenuContext& context) const {
         add(Item::CinematicGrade, "Room color grade", Kind::Adjustment);
         add(Item::RoomCinema, "Room cinema", Kind::Adjustment);
         add(Item::PostPrismaticWaves, "Post: prismatic shockwaves", Kind::Adjustment,
-            !context.reduce_flashing, "Disabled by Reduce flashing");
+            !context.reduce_motion && !context.reduce_flashing,
+            context.reduce_motion ? "Disabled by Reduce motion" : "Disabled by Reduce flashing");
         add(Item::PostHeatHaze, "Post: 4K thermal heat haze", Kind::Adjustment,
             !context.reduce_motion, "Disabled by Reduce motion");
         add(Item::PostRadialBlur, "Post: blast radial zoom blur", Kind::Adjustment,

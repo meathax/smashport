@@ -1616,7 +1616,10 @@ struct ResidentEffects::Impl {
  void quad(ID3D11RenderTargetView* rtv,int x,int y,int w,int h,const PcSettings& s,float dx=0,float dy=0,
            bool combatPresentation=true,bool allowMotion=true,float zoom=0.f,bool panActive=false){
   const bool testGfx=s.native_grid();
-  const bool useHdr=!testGfx && composedHdr && s.filter<8;
+  // Internal modes 8 and 9 copy the finished CRT/Modern image. The prepass
+  // has already applied the room grade, grain, dither and fire to that image.
+  const bool prefiltered=s.filter>=8;
+  const bool useHdr=!testGfx && composedHdr && !prefiltered;
   if(useHdr && bloomSerial!=hdrSerial){
    runBloom(s);
    bloomSerial=hdrSerial;
@@ -1637,7 +1640,7 @@ struct ResidentEffects::Impl {
   d.hiResDxr=(useHdr && sw<=560 && sh<=256 && dxrDenoiseSRV[1])?1.f:0.f;
   const bool fireLive=fireLiveUntil>0.f;
   const bool fullRes=composedParams->fullResFx && s.filter<8;
-  d.padding2=(!testGfx && s.enhance && s.fire && fireLive && !fullRes)?float(fxTick%65536u)+phase:-1.f; // blast fire clock for hiresFire
+  d.padding2=(!prefiltered && !testGfx && s.enhance && s.fire && fireLive && !fullRes)?float(fxTick%65536u)+phase:-1.f; // blast fire clock for hiresFire
   d.zoom=std::max(zoom,0.f);
   static constexpr float volHaze[]{0.f,.012f,.020f,.028f};
   d.volSmoothScale=(useHdr && d.hiResDxr>.5f && s.vol_light>0)?volHaze[std::clamp(s.vol_light,0,3)]:0.f;
@@ -1674,7 +1677,7 @@ struct ResidentEffects::Impl {
   }
   fx.anamorphicStrength=(useHdr && s.enhance && !s.reduce_flashing)?(.10f+float(s.glow)*.05f):0.f;
   fx.eyeExposure=(useHdr && s.enhance && !s.reduce_flashing)?eyeExposure:1.f;
-  if((useHdr || (fullRes && !s.reduce_motion)) && s.enhance && s.shockwaves && !activeWaves.empty()){
+  if((useHdr || fullRes) && !s.reduce_motion && s.enhance && s.shockwaves && !activeWaves.empty()){
    for(const auto& wv:activeWaves){
     if(fx.waveCount>=8)break;
     const float t=std::clamp(wv.age/std::max(wv.maxAge,1e-3f),0.f,1.f);
@@ -1705,16 +1708,16 @@ struct ResidentEffects::Impl {
    fx.postBroadcast={
     (combatPresentation && !s.reduce_flashing)?lvl(s.post_broadcast_glitch):0.f,
     useHdr?lvl(s.post_halation_grain):0.f,
-    lvl(s.post_halation_grain),
-    lvl(s.post_room_grade)
+    prefiltered?0.f:lvl(s.post_halation_grain),
+    prefiltered?0.f:lvl(s.post_room_grade)
    };
    fx.postMood={
     float(currentRoomTheme),
     postClock,
-    1.f,
+    prefiltered?0.f:1.f,
     (combatPresentation && !s.reduce_flashing)?empPulse:0.f
    };
-  }else if(testGfx){
+  }else if(testGfx && !prefiltered){
    fx.postMood={float(currentRoomTheme),postClock,1.f,0.f};
   }
   if(fine.visible() && s.enhance && s.particle_budget && s.filter<8){

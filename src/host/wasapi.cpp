@@ -362,7 +362,13 @@ void AudioOut::pump() {
         started_ = false;
         underrun_latched_ = false;
     } else {
-        if (!pad && !priming_) {
+        // Before the first submission the endpoint holds only startup silence.
+        // If a whole arcade tick already fits, a slow first draw can exhaust
+        // that silence and the first block together. Collect the same reserve
+        // as for a drained start. Keep online confirmation latency unchanged.
+        const bool partial_start = !started_ && !online_mode_ && pending_.queued() &&
+            buffer_frames_ - pad >= (pending_target_ + 2u) / 3u;
+        if ((!pad || partial_start) && !priming_) {
             priming_ = true;
             priming_since_ms_ = last_service_ms_;
             if (started_) ++underrun_reprimes_;
@@ -371,9 +377,7 @@ void AudioOut::pump() {
             set_ratio_both(1.0); // keep phase and every source sample
         }
         if (priming_) {
-            // The real gap was already counted above. While its confirmed PCM
-            // is unavailable, do not replay it, manufacture it or trickle out
-            // single blocks that immediately empty the endpoint again.
+            // Wait for real PCM. A gap during playback was counted above.
             if (pending_.available(priming_target_frames_) < priming_target_frames_) return;
             newly_queued_ = 0;
         } else if (newly_queued_) {

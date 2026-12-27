@@ -66,8 +66,8 @@ inline constexpr std::size_t kMaxReplayBytes = 900'000;
 // Ruleset 34 (22 December 2026): measured balance of the whole game - enemy counts and floor limits by difficulty,
 // circuit and team, the tank and Shrapnel limits at their real addresses, every weapon variant, turret and companion
 // gun levelled, boss endurance, pickups over the whole 16:9 floor (docs/WIDESCREEN_BALANCE.md).
-// Ruleset 35 gives tank cannonballs their stationary launch velocity for every direction.
-inline constexpr std::uint8_t kWidescreenRuleset = 35;
+// Ruleset 36 starts the v1.0.36 board with the same gameplay as Ruleset 35.
+inline constexpr std::uint8_t kWidescreenRuleset = 36;
 
 class ReplayProof {
 public:

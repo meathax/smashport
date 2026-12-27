@@ -582,7 +582,7 @@
     },
     {
       "path": "shaders/smash/hyllian.slangp",
-      "sha256": "180e45e60aebbc37b37897db09398ef417064d95f6cf2554b50748485b245f0b"
+      "sha256": "91d8a66b6c0d33f0254e3d77691809c1f88c7843cd59221085a8820a05a8eb78"
     },
     {
       "path": "shaders/smash/lottes.slangp",
@@ -590,7 +590,7 @@
     },
     {
       "path": "shaders/smash/README.md",
-      "sha256": "86fa2b076d426038cfafb48463bc84b23195b27a4c7037ada52d0d7ab95ec3fc"
+      "sha256": "5441e4051f15476aa4eb64c877109ac03dd7ee9bb3ffbab3e7270eca652f9848"
     },
     {
       "path": "shaders/smash/royale.slangp",
