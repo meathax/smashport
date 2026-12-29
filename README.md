@@ -1,6 +1,6 @@
 **[Visit the Smash TV game page](https://meathax.github.io/smash-tv.html)**
 
-# Smash T.V. Enhanced
+# Smash T.V. Remaster
 
 > [Visit my Patreon](https://www.patreon.com/cw/Meathax) for updates on my projects! Your support keeps these ports coming!
 >
@@ -75,7 +75,7 @@ The original code, art and audio belong to their rights holders; this source gra
 
 ## My other PC Recompilation projects
 
-- **Smash T.V. Enhanced PC Recompilation** — https://github.com/meathax/smashport
-- **Sin & Punishment: Star Successor PC Recompiled** — https://github.com/meathax/sinandpun
+- **Smash T.V. Remaster** — https://github.com/meathax/smashport
+- **Sin & Punishment Remaster** — https://github.com/meathax/sinandpun
 - **In the Hunt Enhanced PC Recompilation** — https://github.com/meathax/inthehunt
-- **Gauntlet: Dark Legacy - Enhanced, Native PC Recompilation** — https://github.com/meathax/gauntletdarkleg
+- **Gauntlet: Dark Legacy Remaster** — https://github.com/meathax/gauntletdarkleg
